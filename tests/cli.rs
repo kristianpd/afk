@@ -661,7 +661,7 @@ fn files_are_measured_again_when_afk_learns_more() {
     let p = b.dir.join("home/facts.tsv");
     let t = std::fs::read_to_string(&p).unwrap();
     // as an older afk left it: no tags, no print, no version
-    let old: String = t.lines().map(|l| { let mut c: Vec<&str> = l.split('\t').collect(); if c.len() > 6 { c.truncate(c.len() - 4); } c.join("\t") + "\n" }).collect();
+    let old: String = t.lines().map(|l| { let mut c: Vec<&str> = l.split('\t').collect(); if c.len() > 6 { c.truncate(c.len() - 5); } c.join("\t") + "\n" }).collect();
     assert!(t.contains("noisy") && !old.contains("noisy"));
     std::fs::write(&p, old).unwrap();
     b.ok(&["index"]);
@@ -808,4 +808,42 @@ fn other_forms_of_a_word_are_found() {
     b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
     b.ok(&["index"]);
     for (q, want) in [("ambient", "Ambience"), ("closing", "Closed"), ("wooden", "Wood")] { assert!(first(&b.ok(&["find", q])).contains(want), "{q}"); }
+}
+#[test]
+fn copies_are_told_by_what_is_in_them() {
+    let b = Box_::new("same");
+    let art = |n: u32| fixture::png(16, 16, move |x, y| [(x * 16) as u8, (y * 16) as u8, (n * 40) as u8, 255]);
+    // as large as one another, and not the same
+    b.put("lib/ui/a-pack/ICON_Star.png", &art(1));
+    b.put("lib/ui/b-pack/ICON_Star.png", &art(2));
+    // the same file again, in a third pack; and under another name in a fourth
+    b.put("lib/ui/c-pack/ICON_Star.png", &art(1));
+    b.put("lib/ui/d-pack/ICON_Night_Star.png", &art(2));
+    // models: one shape saved in two sizes of file, another that only shares the name
+    b.put("lib/models/a-pack/FBX/Post.fbx", &fixture::cube(50.0, 300.0, 100.0, 1.0, true, true));
+    b.put("lib/models/b-pack/FBX/Post.fbx", &fixture::cube(50.0, 300.0, 100.0, 1.0, false, false));
+    b.put("lib/models/c-pack/FBX/Post.fbx", &fixture::cube(50.0, 900.0, 100.0, 1.0, true, true));
+    b.put("game/art/ICON_Star.png", &art(2));
+    b.put("game/art/Post.fbx", &fixture::cube(50.0, 900.0, 100.0, 1.0, false, false));
+    b.put("game/art/renamed.png", &art(1));
+    b.put("game/art/Star_Own.png", &art(5));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["add", b.dir.join("game").to_str().unwrap(), "--name", "mygame", "--game"]);
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "star", "-k", "ui", "-n", "9"]);
+    let has = |s: &str| o.lines().find(|l| l.contains(s)).unwrap_or("").to_string();
+    assert_eq!(o.matches("ICON_Star").count(), 2, "{o}");
+    assert!(!o.contains("Night"), "one picture under two names is one answer: {o}");
+    assert!(has("b-pack").contains("in game: mygame"), "{o}");
+    let o = b.ok(&["show", "ICON_Night_Star"]);
+    assert!(o.contains("  copy  ") && o.contains("b-pack"), "{o}");
+    let o = b.ok(&["find", "icon star", "-p", "c-pack"]);
+    assert!(o.contains("ICON_Star") && o.contains("c-pack"), "{o}");
+    let o = b.ok(&["find", "post", "-k", "model"]);
+    assert_eq!(o.matches("  Post  ").count(), 2, "{o}");
+    assert!(o.lines().any(|l| l.contains("c-pack") && l.contains("in game")) && o.matches("in game").count() == 1, "{o}");
+    assert!(!b.ok(&["find", "post"]).contains("  mygame  "));
+    // nothing changed, nothing read again
+    let o = b.ok(&["index"]);
+    assert!(!o.contains("to measure") && !o.contains("compared"), "{o}");
 }

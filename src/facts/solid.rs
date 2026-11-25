@@ -51,8 +51,8 @@ pub fn point(m: Option<&Mat>, pic: Option<&Pic>, uv: [f32; 2]) -> [f32; 4] {
     o
 }
 /// Numbers that stay the same when a model is moved, turned or made larger, and when its triangles come in another
-/// order: how many triangles, the root of its surface (its own scale), then six of its form and three of where its
-/// corners fall on its picture. The same model saved twice is a hair off in each, so they are compared, never hashed.
+/// order: how many triangles, the root of its surface (its own scale), then six of its form, three of where its
+/// corners fall on its picture, and one whose sign is turned about in its mirror image. The same model saved twice is a hair off in each, so they are compared, never hashed.
 pub fn core(s: &Solid) -> Option<Vec<f64>> {
     let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -73,13 +73,15 @@ pub fn core(s: &Solid) -> Option<Vec<f64>> {
     let root = area.sqrt();
     let mid = mid.map(|x| x / area);
     // the spread of its surface about its middle; what of it no turn changes
-    let (mut m, mut four, mut vol) = ([[0f64; 3]; 3], 0f64, 0f64);
+    let (mut m, mut four, mut vol, mut lean) = ([[0f64; 3]; 3], 0f64, 0f64, [0f64; 3]);
     for (a, q) in &on {
         let q = q.map(|x| sub(x, mid));
         let c = [0, 1, 2].map(|k| (q[0][k] + q[1][k] + q[2][k]) / 3.0);
         for x in q.iter().chain([&c]) {
             for i in 0..3 { for j in 0..3 { m[i][j] += a * x[i] * x[j] / 4.0; } }
             four += a * len(*x).powi(4) / 4.0;
+            let far = len(*x).powi(2);
+            for k in 0..3 { lean[k] += a * far * x[k] / 4.0; }
         }
         let z = cross(q[1], q[2]);
         vol += q[0][0] * z[0] + q[0][1] * z[1] + q[0][2] * z[2];
@@ -93,7 +95,13 @@ pub fn core(s: &Solid) -> Option<Vec<f64>> {
     let turn = (det / 2.0).clamp(-1.0, 1.0).acos() / 3.0;
     let (one, three) = (t + 2.0 * r * turn.cos(), t + 2.0 * r * (turn + 2.0 * std::f64::consts::FRAC_PI_3).cos());
     let two = area * area;
-    let o = vec![n as f64, root, edges / root / n as f64, one / two, (3.0 * t - one - three) / two, three / two, (four / (two * area)).sqrt(), vol.abs() / 6.0 / (area * root), uv[0] / area / 3.0, uv[1] / area / 3.0, uv[2] / area / 3.0];
+    // which way it leans, against its three main ways: a thing with two like halves has no hand
+    let lean = lean.map(|x| x / (area * area * root));
+    let by = |v: [f64; 3]| [0, 1, 2].map(|i| b(i, 0) * v[0] + b(i, 1) * v[1] + b(i, 2) * v[2]);
+    let (l1, w) = (by(lean), len(lean));
+    let z = cross(l1, by(l1));
+    let hand = (lean[0] * z[0] + lean[1] * z[1] + lean[2] * z[2]) / (w * w * w + 1e-9);
+    let o = vec![n as f64, root, edges / root / n as f64, one / two, (3.0 * t - one - three) / two, three / two, (four / (two * area)).sqrt(), vol.abs() / 6.0 / (area * root), uv[0] / area / 3.0, uv[1] / area / 3.0, uv[2] / area / 3.0, hand];
     o.iter().all(|x| x.is_finite()).then_some(o)
 }
 pub fn shape(s: &Solid, pics: &[Option<Arc<Pic>>]) -> Option<Shape> {
@@ -418,10 +426,16 @@ pub mod tests {
         let (s, c) = 0.7f32.sin_cos();
         let mut o = odd.clone();
         o.tris.reverse();
-        for t in &mut o.tris { t.p.rotate_left(1); t.uv.rotate_left(1); for p in &mut t.p { *p = [p[0] * c - p[1] * s, p[2], p[0] * s + p[1] * c].map(|x| x * 100.0 + 7.0); } }
+        for t in &mut o.tris { t.p.rotate_left(1); t.uv.rotate_left(1); for p in &mut t.p { *p = [p[0] * c - p[1] * s, -p[2], p[0] * s + p[1] * c].map(|x| x * 100.0 + 7.0); } }
         let is = core(&o).unwrap();
         assert!(near(&was, &is), "{was:?} {is:?}");
         assert!((is[1] / was[1] - 100.0).abs() < 0.01);
+        // its mirror image differs in its hand alone
+        let mut o = odd.clone();
+        for t in &mut o.tris { for p in &mut t.p { p[0] = -p[0]; } }
+        let is = core(&o).unwrap();
+        assert!(was[11].abs() > 0.004 && (was[11] + is[11]).abs() < 1e-5 && near(&was[..11], &is[..11]), "{was:?} {is:?}");
+        assert!(core(&block(3.0, 1.0, 0.4)).unwrap()[11].abs() < 1e-5, "two like halves have no hand");
         // a corner moved a little, or a picture's place, is another thing
         let mut o = odd.clone();
         o.tris[20].p[0][1] += 0.05;

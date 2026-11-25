@@ -13,6 +13,7 @@ mod get;
 mod index;
 mod kin;
 mod project;
+mod same;
 mod search;
 mod util;
 mod words;
@@ -195,7 +196,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             }
             if a.on("related") {
                 for (r, ..) in todo.clone() {
-                    for (k, v) in kin::each(&r.kin) { if k == "part of" { continue; } for (id, _) in v { if let Some(n) = ix.by_id(id).first() { let o = ix.rec(*n); if !todo.iter().any(|t| t.0.id == o.id) { todo.push((o.clone(), project::plain(&o.name), all, None)); } } } }
+                    for (k, v) in kin::each(&r.kin) { if k == "part of" || same::ALIKE.contains(&k) { continue; } for (id, _) in v { if let Some(n) = ix.by_id(id).first() { let o = ix.rec(*n); if !todo.iter().any(|t| t.0.id == o.id) { todo.push((o.clone(), project::plain(&o.name), all, None)); } } } }
                 }
             }
             if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, out)?; return Ok(0); }
@@ -647,7 +648,8 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     let mut any = false;
     if a.on("json") { out.push('['); }
     for (i, q) in qs.iter().enumerate() {
-        let r = if a.words.is_empty() { ix.every(&f, n) } else { ix.find(q, &f, n) };
+        let mut r = if a.words.is_empty() { ix.every(&f, n * 2) } else { ix.find(q, &f, n * 2) };
+        once(&ix, &mut r, n);
         any |= r.verdict != "none";
         if a.on("json") {
             let _ = write!(out, "{}{{\"question\":{},\"match\":{},\"unknown\":[{}],\"results\":[", if i > 0 { "," } else { "" }, json_str(q), json_str(r.verdict), r.unknown.iter().map(|u| json_str(u)).collect::<Vec<_>>().join(","));
@@ -671,6 +673,19 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     Ok(if any { 0 } else { 1 })
 }
 
+/// One thing under two names, in two packs, is one answer: the better one is kept.
+fn once(ix: &Index, r: &mut search::Answer, n: usize) {
+    let mut shown: HashMap<u32, String> = HashMap::new();
+    let all = r.hits.len();
+    r.hits.retain(|h| {
+        let x = ix.rec(h.rec);
+        let twice = kin::each(&x.kin).iter().filter(|k| k.0 == "copy").flat_map(|k| &k.1).any(|c| u32::from_str_radix(c.0, 16).ok().and_then(|c| shown.get(&c)).is_some_and(|p| *p != x.pack));
+        shown.insert(x.id, x.pack);
+        !twice
+    });
+    r.designs -= (all - r.hits.len()).min(r.designs);
+    r.hits.truncate(n);
+}
 /// A file shipped in several packs is listed under one; when a pack was asked for, under that one.
 fn asked(a: &Args, mut r: Rec) -> Rec {
     let Some(p) = a.get("pack") else { return r };
@@ -703,7 +718,8 @@ fn line(r: &Rec) -> String {
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
     if r.kind == "model" { put(format!("[{}]", r.builds)); }
     if scene_only(r) { put(SCENE_ONLY.into()); }
-    if !r.kin.is_empty() { put(format!("has: {}", kin::each(&r.kin).iter().map(|(k, v)| if *k == "part" { format!("{} parts", v.len()) } else { k.to_string() }).collect::<Vec<_>>().join(", "))); }
+    let has: Vec<String> = kin::each(&r.kin).iter().filter(|x| !same::ALIKE.contains(&x.0)).map(|(k, v)| if *k == "part" { format!("{} parts", v.len()) } else { k.to_string() }).collect();
+    if !has.is_empty() { put(format!("has: {}", has.join(", "))); }
     if !r.games.is_empty() { put(format!("in game: {}", r.games)); }
     s
 }
@@ -808,7 +824,8 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
         for (id, how) in v {
             let Some(o) = ix.by_id(id).first().map(|n| ix.rec(*n)) else { continue };
             let than = if o.facts.tris > 0 && r.facts.tris > 0 && k != "part" && k != "part of" && o.facts.tris != r.facts.tris { format!("  {}% of the triangles", o.facts.tris * 100 / r.facts.tris) } else { String::new() };
-            let _ = writeln!(out, "  {k}  {:08x}  {}{}{than}{}", o.id, o.name, metres(&o.facts).map(|m| format!("  {m}")).unwrap_or_default(), if how.is_empty() { String::new() } else { format!("  (by {how})") });
+            let from = if same::ALIKE.contains(&k) && o.pack != r.pack { format!("  {}", o.pack) } else { String::new() };
+            let _ = writeln!(out, "  {k}  {:08x}  {}{from}{}{than}{}", o.id, o.name, metres(&o.facts).map(|m| format!("  {m}")).unwrap_or_default(), if how.is_empty() { String::new() } else { format!("  (by {how})") });
         }
     }
     let mine = ix.by_id(&format!("{:08x}", r.id)).first().map(|n| ix.row(*n).design);
