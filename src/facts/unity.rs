@@ -254,7 +254,7 @@ pub struct Read { pub thing: Thing, pub name: String, ids: HashMap<i64, String>,
 type Seen<T> = Mutex<HashMap<String, Option<Arc<T>>>>;
 /// A project's files by guid. What is read of them is kept for the next that asks.
 #[derive(Default)]
-pub struct Project { pub guid: Arc<HashMap<String, PathBuf>>, models: Seen<Model>, loose: Seen<Vec<(i64, Mesh)>>, things: Mutex<HashMap<PathBuf, Result<Arc<Read>, String>>>, stems: OnceLock<HashMap<String, Key>>, mats: Mutex<HashMap<String, Option<Mat>>> }
+pub struct Project { pub guid: Arc<HashMap<String, PathBuf>>, also: Arc<HashMap<String, PathBuf>>, models: Seen<Model>, loose: Seen<Vec<(i64, Mesh)>>, things: Mutex<HashMap<PathBuf, Result<Arc<Read>, String>>>, stems: OnceLock<HashMap<String, Key>>, mats: Mutex<HashMap<String, Option<Mat>>> }
 fn kept<T>(m: &Seen<T>, k: &str, most: usize, get: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
     if let Some(x) = m.lock().unwrap_or_else(|e| e.into_inner()).get(k) { return x.clone(); }
     let x = get().map(Arc::new);
@@ -266,11 +266,14 @@ fn kept<T>(m: &Seen<T>, k: &str, most: usize, get: impl FnOnce() -> Option<T>) -
 fn ending(p: &Path) -> String { p.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase() }
 impl Project {
     pub fn new(guid: Arc<HashMap<String, PathBuf>>) -> Project { Project { guid, ..Default::default() } }
-    pub fn model(&self, g: &str) -> Option<Arc<Model>> { kept(&self.models, g, 300, || { let f = self.guid.get(g).filter(|f| ending(f) == "fbx")?; Model::read(f) }) }
+    /// With the files of other packs, for what this one does not have.
+    pub fn with(self, also: Arc<HashMap<String, PathBuf>>) -> Project { Project { also, ..self } }
+    pub fn file(&self, g: &str) -> Option<&PathBuf> { self.guid.get(g).or_else(|| self.also.get(g)) }
+    pub fn model(&self, g: &str) -> Option<Arc<Model>> { kept(&self.models, g, 300, || { let f = self.file(g).filter(|f| ending(f) == "fbx")?; Model::read(f) }) }
     /// The meshes of a file Unity wrote out as text.
     pub fn loose(&self, g: &str) -> Option<Arc<Vec<(i64, Mesh)>>> {
         kept(&self.loose, g, 60, || {
-            let f = self.guid.get(g).filter(|f| ending(f) == "asset")?;
+            let f = self.file(g).filter(|f| ending(f) == "asset")?;
             if std::fs::metadata(f).map_or(true, |m| m.len() > 256 << 20) { return None; }
             let l: Vec<(i64, Mesh)> = docs(&std::fs::read_to_string(f).ok()?).iter().filter(|d| d.class == 43).filter_map(|d| Some((d.id, Mesh::read(d)?))).collect();
             (!l.is_empty()).then_some(l)
@@ -311,9 +314,9 @@ impl Project {
     /// A material, its pictures those the project has.
     fn material(&self, g: &str) -> Option<Mat> {
         if let Some(m) = self.mats.lock().unwrap_or_else(|e| e.into_inner()).get(g) { return m.clone(); }
-        let m = self.guid.get(g).filter(|f| ending(f) == "mat").and_then(|f| {
+        let m = self.file(g).filter(|f| ending(f) == "mat").and_then(|f| {
             let mut m = super::material(f).ok()?;
-            let there = |t: &str| t.strip_prefix("guid:").is_none_or(|g| self.guid.contains_key(g));
+            let there = |t: &str| t.strip_prefix("guid:").is_none_or(|g| self.file(g).is_some());
             m.settle(there);
             m.name = f.file_stem()?.to_string_lossy().into_owned();
             Some(m)
@@ -515,7 +518,7 @@ impl<'a> Reader<'a> {
     fn inst(&mut self, doing: &mut Vec<PathBuf>, d: &'a Doc, up: Option<&str>) -> Result<(), String> {
         if !self.seen.insert(d.id) { return Ok(()); }
         let src = d.older("m_SourcePrefab", "m_ParentPrefab").guid;
-        let Some(f) = self.p.guid.get(&src) else { return Err("not in the project".into()) };
+        let Some(f) = self.p.file(&src) else { return Err("not in the project".into()) };
         let list = changes(d);
         let (inside, root_t, root, held_name) = match (self.p.model(&src), ending(f).as_str()) {
             (Some(m), _) => {
@@ -645,8 +648,8 @@ impl Sum<'_> {
         let (pc, p) = (&x.pieces[i], self.p);
         let wears: Vec<usize> = pc.slots.iter().enumerate().map(|(k, s)| {
             let n = pc.mats.get(*s).map_or("", |n| n);
-            let tie = || x.ties.iter().find(|t| t.0 == n).map(|t| t.1.clone()).filter(|g| p.guid.contains_key(g)).or_else(|| p.named(n).cloned());
-            match mats.get(k).filter(|g| p.guid.contains_key(*g)).cloned().or_else(tie) {
+            let tie = || x.ties.iter().find(|t| t.0 == n).map(|t| t.1.clone()).filter(|g| p.file(g).is_some()).or_else(|| p.named(n).cloned());
+            match mats.get(k).filter(|g| p.file(g).is_some()).cloned().or_else(tie) {
                 Some(k) => self.by_guid(&k).unwrap_or(usize::MAX),
                 None => match x.mats.iter().find(|m| m.name == n && !n.is_empty()) { Some(own) => self.mat(format!("{g}#{n}"), || Some(own.clone())), None => usize::MAX },
             }
@@ -715,7 +718,7 @@ impl Sum<'_> {
                     let v = over(mats);
                     if !v.is_empty() { inner.entry(".".into()).or_default().mats = v; }
                     if *model { self.model(what, &m, &inner); }
-                    else if let Some(h) = self.p.guid.get(what).and_then(|f| self.p.thing(f).ok()) { self.add(&h, &m, &inner, deep + 1); }
+                    else if let Some(h) = self.p.file(what).and_then(|f| self.p.thing(f).ok()) { self.add(&h, &m, &inner, deep + 1); }
                 }
                 _ => {}
             }
@@ -749,7 +752,7 @@ pub fn placed(path: &Path, c: &Cache) -> Result<Vec<(String, [f64; 3])>, String>
         let up = n.up.as_ref().and_then(|u| at.get(u)).copied().unwrap_or(ID);
         let m = n.at.map_or(up, |o| mul(&up, &o));
         if let (Is::Held { what, .. } | Is::Mesh { mesh: Of::Piece(what, _), .. }, Some(_)) = (&n.is, &n.up) {
-            if let Some(f) = p.guid.get(what) { out.push((f.file_stem().unwrap_or_default().to_string_lossy().into_owned(), [m[0][3], m[1][3], m[2][3]])); }
+            if let Some(f) = p.file(what) { out.push((f.file_stem().unwrap_or_default().to_string_lossy().into_owned(), [m[0][3], m[1][3], m[2][3]])); }
         }
         if !matches!(n.is, Is::Within { .. }) { at.insert(n.path(), m); }
     }

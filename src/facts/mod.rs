@@ -111,7 +111,7 @@ pub fn pics(path: &Path, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Pics
     s.mats.iter().map(|m| {
         let t = m.base_tex.as_deref()?;
         if let Some(i) = t.strip_prefix("image:") { return c.inside(path, i.parse().ok()?); }
-        if let Some(g) = t.strip_prefix("guid:") { return c.pic(c.guids(path).get(g)?); }
+        if let Some(g) = t.strip_prefix("guid:") { return c.pic(&c.guid(path, g)?); }
         if let Some(r) = t.strip_prefix("res://") {
             let f = (!r.split('/').any(|x| x == "..")).then(|| godot::root(path, r, c).join(r)).filter(|f| f.is_file());
             return c.pic(&f.or_else(|| c.texture(pack, t))?);
@@ -149,7 +149,7 @@ pub fn material(path: &Path) -> Result<mat::Mat, String> {
 }
 /// The file a material means by a texture.
 pub fn texture_of(material: &Path, pack: &str, t: &str, c: &godot::Cache) -> Option<std::path::PathBuf> {
-    if let Some(g) = t.strip_prefix("guid:") { return c.guids(material).get(g).cloned(); }
+    if let Some(g) = t.strip_prefix("guid:") { return c.guid(material, g); }
     let Some(rel) = t.strip_prefix("res://") else { return c.texture(pack, t) };
     if rel.split('/').any(|x| x == "..") { return None; }
     let p = godot::root(material, rel, c).join(rel);

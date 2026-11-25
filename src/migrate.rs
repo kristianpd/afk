@@ -57,20 +57,24 @@ pub fn one(file: &Path, job: &mut Job) -> Result<(), String> {
 /// is the same file on disk. Gives how many files there are and how many of them are shared.
 pub fn keep(pkg: &Path, into: &Path, name: &str, force: bool) -> Result<(usize, usize), String> {
     let io = |e: std::io::Error| format!("{}: {e}", pkg.display());
-    const MARK: &str = ".afk-package";
+    const MARK: &str = godot::PACKAGE;
     let at = into.join(name);
     if at.exists() {
         if !force { return Err("already there; --force unpacks it again".into()); }
         if !at.join(MARK).is_file() { return Err(format!("{} was not made by afk add", at.display())); }
     }
     let t = Temp::new(into)?;
-    unpack(pkg, &t.0)?;
+    let mut held = unpack(pkg, &t.0)?;
+    held.sort();
+    let list: String = held.iter().map(|(g, r)| format!("{}\t{r}\n", g.to_ascii_lowercase())).collect();
+    std::fs::write(t.0.join(godot::GUIDS), list).map_err(io)?;
     let others: Vec<PathBuf> = crate::dir::list(into).into_iter().filter(|e| e.dir && e.name != name && !e.name.starts_with('.')).map(|e| into.join(e.name)).filter(|p| p.join(MARK).is_file()).collect();
     let (mut todo, mut n, mut shared) = (vec![PathBuf::new()], 0, 0);
     while let Some(d) = todo.pop() {
         let near: Vec<&PathBuf> = others.iter().filter(|o| o.join(&d).is_dir()).collect();
         for e in crate::dir::list(&t.0.join(&d)) {
             let p = d.join(&e.name);
+            if e.name.starts_with(".afk") { continue; }
             if e.dir { todo.push(p); continue; }
             n += 1;
             let f = t.0.join(&p);
@@ -155,7 +159,7 @@ impl Read for Gz {
         Ok(0)
     }
 }
-fn unpack(p: &Path, into: &Path) -> Result<(), String> {
+fn unpack(p: &Path, into: &Path) -> Result<Vec<(String, String)>, String> {
     let mut z = Gz::open(p)?;
     let io = |e: std::io::Error| format!("{}: {e}", p.display());
     let mut names: HashMap<String, String> = HashMap::new();
@@ -186,6 +190,7 @@ fn unpack(p: &Path, into: &Path) -> Result<(), String> {
         z.read_exact(&mut buf[..pad as usize]).map_err(io)?;
         if let Some((g, "pathname")) = out { if names.len() < FILES { names.insert(g.into(), String::from_utf8_lossy(&held).lines().next().unwrap_or("").into()); } }
     }
+    let mut out = Vec::new();
     for (g, n) in names {
         // every part is made a plain name, so none can lead out of the folder
         let parts: Vec<String> = n.split('/').filter(|x| !x.is_empty() && *x != "." && *x != "..").map(file).collect();
@@ -193,11 +198,11 @@ fn unpack(p: &Path, into: &Path) -> Result<(), String> {
         let dir = parts[..parts.len() - 1].iter().fold(into.to_path_buf(), |d, x| d.join(x));
         std::fs::create_dir_all(&dir).map_err(io)?;
         let a = into.join(format!("{g}.asset"));
-        if a.is_file() { std::fs::rename(a, dir.join(last)).map_err(io)?; } 
+        if a.is_file() { std::fs::rename(a, dir.join(last)).map_err(io)?; out.push((g.clone(), parts.join("/"))); }
         let m = into.join(format!("{g}.asset.meta"));
         if m.is_file() { std::fs::rename(m, dir.join(format!("{last}.meta"))).map_err(io)?; }
     }
-    Ok(())
+    Ok(out)
 }
 
 /// A model file carried: where it is now, where each of its meshes is saved, and which material file each of its own stands for.

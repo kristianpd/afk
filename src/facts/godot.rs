@@ -18,6 +18,7 @@ pub struct Cache {
     meant: Mutex<HashMap<(String, String), Option<PathBuf>>>,
     pics: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<Pic>>>>>>,
     projects: Mutex<HashMap<PathBuf, Arc<super::unity::Project>>>, roots: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
+    others: Mutex<HashMap<PathBuf, Arc<HashMap<String, PathBuf>>>>,
     solid: Mutex<HashMap<PathBuf, Arc<Vec<Surface>>>>,
     parts: Mutex<HashMap<PathBuf, Option<Arc<(Solid, Vec<fbx::Part>)>>>>,
     worn: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<super::worn::List>>>>>>,
@@ -89,6 +90,29 @@ impl Cache {
     }
     /// Every file of a Unity project by its guid.
     pub fn guids(&self, file: &Path) -> Arc<HashMap<String, PathBuf>> { self.project(file).map(|p| p.guid.clone()).unwrap_or_default() }
+    /// The file a guid means, in the file's project or a pack unpacked beside it.
+    pub fn guid(&self, file: &Path, g: &str) -> Option<PathBuf> { self.project(file)?.file(g).cloned() }
+    /// The files of the packs `afk add` unpacked beside this one, by guid: a pack may use what another holds.
+    fn beside(&self, root: &Path) -> Arc<HashMap<String, PathBuf>> {
+        let Some(top) = root.ancestors().take(2).find(|a| a.join(PACKAGE).is_file()).and_then(Path::parent) else { return Default::default() };
+        let mut m = self.others.lock().unwrap_or_else(|e| e.into_inner());
+        m.entry(top.to_path_buf()).or_insert_with(|| {
+            let mut all = HashMap::new();
+            for e in crate::dir::list(top).into_iter().filter(|e| e.dir && !e.name.starts_with('.')) {
+                let d = top.join(&e.name);
+                if !d.join(PACKAGE).is_file() { continue; }
+                match std::fs::read_to_string(d.join(GUIDS)) {
+                    Ok(t) => for l in t.lines().take(400_000) {
+                        let Some((g, rel)) = l.split_once('\t') else { continue };
+                        if rel.split('/').all(|x| !x.is_empty() && x != "." && x != "..") { all.entry(g.to_string()).or_insert_with(|| d.join(rel)); }
+                    },
+                    Err(_) => for (g, p) in guids(&d) { all.entry(g).or_insert(p); },
+                }
+                if all.len() > 4_000_000 { break; }
+            }
+            Arc::new(all)
+        }).clone()
+    }
     /// The Unity project a file is in.
     pub fn project(&self, file: &Path) -> Option<Arc<super::unity::Project>> {
         let dir = file.parent()?.to_path_buf();
@@ -97,9 +121,15 @@ impl Cache {
         let mut m = self.projects.lock().unwrap_or_else(|e| e.into_inner());
         // a project takes memory for as long as it is kept
         if !m.contains_key(&root) && m.len() >= 12 { m.clear(); }
-        Some(m.entry(root.clone()).or_insert_with(|| Arc::new(super::unity::Project::new(Arc::new(guids(&root))))).clone())
+        if let Some(p) = m.get(&root) { return Some(p.clone()); }
+        drop(m);
+        let p = Arc::new(super::unity::Project::new(Arc::new(guids(&root))).with(self.beside(&root)));
+        Some(self.projects.lock().unwrap_or_else(|e| e.into_inner()).entry(root).or_insert(p).clone())
     }
 }
+/// Marks a folder `afk add` made, and lists what is in it by guid.
+pub const PACKAGE: &str = ".afk-package";
+pub const GUIDS: &str = ".afk-guids";
 /// The outermost folder above that Unity keeps a `.meta` file for; where folders lost theirs, the project's `Assets`.
 pub fn unity_root(file: &Path) -> Option<PathBuf> {
     let meta = |p: &Path| { let mut s = p.as_os_str().to_owned(); s.push(".meta"); PathBuf::from(s).is_file() };

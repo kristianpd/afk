@@ -1084,7 +1084,13 @@ fn a_package_is_added_found_and_got_with_only_what_it_needs() {
     let left: Vec<String> = std::fs::read_dir(&b.dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     assert!(left.iter().all(|n| matches!(n.as_str(), "game" | "p.unitypackage" | "home")), "{left:?}");
     assert!(!b.dir.parent().unwrap().join("evil.png").exists());
+    // a pack that holds what another pack has
+    let camp = format!("%YAML 1.1\n--- !u!1001 &50\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications: []\n  m_SourcePrefab: {{fileID: 100100000, guid: {HUT}, type: 3}}\n");
+    let g = "12".repeat(16);
+    b.put("camp.unitypackage", &package(&[(format!("{g}/asset"), camp.into_bytes()), (format!("{g}/asset.meta"), format!("fileFormatVersion: 2\nguid: {g}\n").into_bytes()), (format!("{g}/pathname"), b"Assets/Camp/Camp_01.prefab\n00".to_vec())]));
+    b.ok(&["add", "../camp.unitypackage"]);
     b.ok(&["index"]);
+    assert!(first(&b.ok(&["find", "camp", "-k", "model"])).contains("Camp_01  camp  0.5x1.0x1.0m"));
     // the prefab is measured as Unity would build it, and the scene is found as a scene
     let o = b.ok(&["find", "hut", "-k", "model", "-p", "farm"]);
     assert!(first(&o).contains("Hut  farm  0.5x1.0x1.0m") && first(&o).contains("col: 1 box") && first(&o).contains("[fbx prefab]"), "{o}");
