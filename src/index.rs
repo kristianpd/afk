@@ -147,11 +147,11 @@ fn design(name: &str, kind: &str) -> String {
 #[derive(Default, Clone)]
 pub struct Rec {
     pub id: u32, pub kind: String, pub name: String, pub pack: String, pub facts: Facts, pub flags: String, pub builds: String,
-    pub variants: u32, pub also: String, pub games: String, pub src: String, pub paths: Vec<String>,
+    pub variants: u32, pub also: String, pub games: String, pub src: String, pub paths: Vec<String>, pub beside: String,
 }
 impl Rec {
     /// Column order of index.tsv; its first line repeats it.
-    pub const HEAD: &'static str = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint\tparts";
+    pub const HEAD: &'static str = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint\tparts\tbeside";
     pub fn line(&self) -> String {
         let f = &self.facts;
         let n = |x: f32| if x > 0.0 { format!("{x:.2}") } else { String::new() };
@@ -159,7 +159,7 @@ impl Rec {
         let px = if f.px[0] > 0 { format!("{}x{}", f.px[0], f.px[1]) } else { String::new() };
         [format!("{:08x}", self.id), self.kind.clone(), self.name.clone(), self.pack.clone(), n(f.size[0]), n(f.size[1]), n(f.size[2]), u(f.tris),
             f.colliders.clone(), u(f.lods), u(f.ms), px, u(self.variants), self.flags.clone(), self.builds.clone(), self.games.clone(),
-            self.also.clone(), self.src.clone(), f.textures.clone(), self.paths.join("|"), f.tags.clone(), f.print.clone(), f.parts.clone()].join("\t")
+            self.also.clone(), self.src.clone(), f.textures.clone(), self.paths.join("|"), f.tags.clone(), f.print.clone(), f.parts.clone(), self.beside.clone()].join("\t")
     }
     pub fn parse(l: &str) -> Option<Rec> {
         let c: Vec<&str> = l.trim_end_matches('\n').split('\t').collect();
@@ -170,7 +170,7 @@ impl Rec {
         Some(Rec { id: u32::from_str_radix(c[0], 16).ok()?, kind: c[1].into(), name: c[2].into(), pack: c[3].into(),
             facts: Facts { size: [f(4), f(5), f(6)], tris: u(7), colliders: c[8].into(), lods: u(9), ms: u(10), px, textures: c[18].into(), err: String::new(), tags: c.get(20).unwrap_or(&"").to_string(), print: c.get(21).unwrap_or(&"").to_string(), parts: c.get(22).unwrap_or(&"").to_string(), ver: 0 },
             variants: u(12), flags: c[13].into(), builds: c[14].into(), games: c[15].into(), also: c[16].into(), src: c[17].into(),
-            paths: c[19].split('|').map(|s| s.into()).collect() })
+            paths: c[19].split('|').map(|s| s.into()).collect(), beside: c.get(23).unwrap_or(&"").to_string() })
     }
     pub fn has(&self, flag: &str) -> bool { self.flags.split(' ').any(|f| f == flag) }
 }
@@ -240,7 +240,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         for i in &g.files {
             let f = &files[*i];
             let e = ext(&f.rel).unwrap_or("").to_ascii_lowercase();
-            if !facts::can_read(&e) || (e == "obj" && measured) || g.kind == "scene" { continue; }
+            if !facts::can_read(&e) || (e == "obj" && measured) { continue; }
             let base = f.rel.rsplit('/').next().unwrap_or("");
             if stem(base).1 { continue; }
             if known.get(&key(f)).is_some_and(|k| k.0 == f.size && k.1 == f.mtime && k.2.ver >= facts::ver(&e)) { continue; }
@@ -253,8 +253,8 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&fpath).map_err(|e| e.to_string())?;
         let mut cache = godot::Cache::default();
         let mut pack = vec![""; files.len()];
-        let mut anim = vec![false; files.len()];
-        for g in &groups { for i in &g.files { pack[*i] = &g.pack; anim[*i] = g.kind == "anim"; } }
+        let mut what = vec![""; files.len()];
+        for g in &groups { for i in &g.files { pack[*i] = &g.pack; what[*i] = g.kind; } }
         for (i, f) in files.iter().enumerate() {
             let Some(e) = ext(&f.rel) else { continue };
             if !matches!(e.to_ascii_lowercase().as_str(), "png" | "tga") { continue; }
@@ -263,7 +263,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         let (mut buf, mut done, mut last) = (String::new(), 0usize, Instant::now());
         par(&todo, threads().max(8) * 2, |i| {
             let f = &files[*i];
-            facts::read(&src[f.src].path.join(&f.rel), &ext(&f.rel).unwrap_or("").to_ascii_lowercase(), pack[*i], anim[*i], &cache)
+            facts::read(&src[f.src].path.join(&f.rel), &ext(&f.rel).unwrap_or("").to_ascii_lowercase(), pack[*i], what[*i], &cache)
         }, |k, r| {
             let f = &files[todo[k]];
             buf.push_str(&format!("{}\t{}\t{}\t{}\n", key(f), f.size, f.mtime, r.line()));
@@ -374,11 +374,12 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known) -> Res
         let id = id_of(&format!("{}/{}/{}/{}/{}", src[g.src].name, g.pack, g.kind, place, bare(&g.name)));
         folders.push(first.rsplit_once('/').map(|x| x.0).unwrap_or("").replacen(g.pack.as_str(), "", 1));
         recs.push(Rec { id, kind: g.kind.into(), name: g.name.clone(), pack: g.pack.clone(), facts, flags: flags.join(" "), builds: builds.join(" "),
-            variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().map(|f| f.rel.clone()).collect() });
+            variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().map(|f| f.rel.clone()).collect(), beside: String::new() });
     }
     scales(&mut recs);
     for r in recs.iter_mut() { let w = sized(r); if !w.is_empty() { if !r.facts.tags.is_empty() { r.facts.tags.push(' '); } r.facts.tags += &w.join(" "); } }
     felt(&mut recs);
+    near(&mut recs);
     store(&recs, &folders, &labels())
 }
 /// How big a model is to a person. Not said where the file's scale is in doubt.
@@ -390,6 +391,27 @@ fn sized(r: &Rec) -> Vec<&'static str> {
     v.push(match most { x if x < 0.06 => "coin-sized", x if x < 0.45 => "hand-sized", x if x < 1.3 => "furniture-sized", x if x < 2.6 => "person-sized", x if x < 7.0 => "car-sized", x if x < 30.0 => "building-sized", _ => "terrain-sized" });
     if most >= 0.45 { match h { x if (0.3..0.65).contains(&x) => v.push("knee-high"), x if (0.75..1.35).contains(&x) => v.push("waist-high"), x if (1.5..2.2).contains(&x) => v.push("head-high"), x if x < 0.12 && side > 0.9 => v.push("ground-level"), _ => {} } }
     v
+}
+/// What demo scenes put beside each model, the packs' own scenes voting. A scene keeps only what it holds.
+fn near(recs: &mut [Rec]) {
+    let mut votes: HashMap<(String, String), HashMap<String, f32>> = HashMap::new();
+    for r in recs.iter_mut().filter(|r| r.kind == "scene") {
+        let said = std::mem::take(&mut r.facts.parts);
+        let mut held = vec![];
+        for l in said.split(';') {
+            let Some((a, n)) = l.split_once('>') else { continue };
+            held.push(a);
+            let e = votes.entry((r.pack.clone(), bare(a))).or_default();
+            for (k, b) in n.split(',').enumerate() { *e.entry(b.to_string()).or_default() += 1.0 / (k + 2) as f32; }
+        }
+        r.facts.parts = held.into_iter().take(200).collect::<Vec<_>>().join(";");
+    }
+    for r in recs.iter_mut().filter(|r| r.kind == "model") {
+        let Some(v) = votes.get(&(r.pack.clone(), bare(&r.name))) else { continue };
+        let mut v: Vec<(&String, &f32)> = v.iter().collect();
+        v.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
+        r.beside = v.into_iter().take(6).map(|x| x.0.as_str()).collect::<Vec<_>>().join(",");
+    }
 }
 /// A surface's picture takes the words its normal, roughness and metal pictures got: they are one surface.
 fn felt(recs: &mut [Rec]) {
@@ -603,11 +625,11 @@ mod tests {
     }
     #[test]
     fn records_survive_the_file() {
-        let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into(), tags: "red tiling".into(), print: "ab".into(), parts: "turret;wheel".into(), ver: 0 },
+        let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into(), tags: "red tiling".into(), print: "ab".into(), parts: "turret;wheel".into(), ver: 0 }, beside: "b,c".into(),
             flags: "twin".into(), builds: "fbx tscn".into(), variants: 3, also: "q".into(), games: "g".into(), src: "s".into(), paths: vec!["x/a.fbx".into(), "y/a.tscn".into()] };
         let l = r.line();
         assert_eq!(l.split('\t').count(), Rec::HEAD.split('\t').count());
-        let want = ["00000007", "model", "a", "p", "1.00", "2.00", "3.50", "9", "1 box", "2", "3", "4x5", "3", "twin", "fbx tscn", "g", "q", "s", "t.png", "x/a.fbx|y/a.tscn", "red tiling", "ab", "turret;wheel"];
+        let want = ["00000007", "model", "a", "p", "1.00", "2.00", "3.50", "9", "1 box", "2", "3", "4x5", "3", "twin", "fbx tscn", "g", "q", "s", "t.png", "x/a.fbx|y/a.tscn", "red tiling", "ab", "turret;wheel", "b,c"];
         assert_eq!(l.split('\t').collect::<Vec<_>>(), want);
         assert_eq!(Rec::parse(&l).unwrap().line(), l);
     }

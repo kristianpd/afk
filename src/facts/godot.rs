@@ -264,6 +264,65 @@ fn whole(path: &Path, c: &Cache, by: &M, depth: u32, o: &mut Solid, mats: &mut H
     }
     Ok(())
 }
+/// What a scene holds and where: the file name of each scene it places, or of a mesh that lies in it bare.
+pub fn placed(text: &str) -> Vec<(&str, [f64; 3])> {
+    let tags = tags(text);
+    let ext: HashMap<&str, &str> = tags.iter().filter(|t| t.tag == "ext_resource").filter_map(|t| Some((attr(t.head, "id")?, attr(t.head, "path")?))).collect();
+    let (mut at, mut out) = (HashMap::<String, M>::new(), vec![]);
+    for t in tags.iter().filter(|t| t.tag == "node") {
+        let (name, parent) = (attr(t.head, "name").unwrap_or(""), attr(t.head, "parent"));
+        let m = t.body.iter().find(|(k, _)| *k == "transform").and_then(|(_, v)| xform(v)).unwrap_or(ID);
+        let key = match parent { None => ".".into(), Some(".") => name.to_string(), Some(p) => format!("{p}/{name}") };
+        let m = match parent.and_then(|p| at.get(p)) { Some(w) => mul(w, &m), None => m };
+        at.insert(key, m);
+        let by = t.head.split_once("instance=ExtResource(").map(|x| x.1).or_else(|| t.body.iter().find(|(k, v)| *k == "mesh" && v.starts_with("ExtResource")).map(|x| x.1));
+        let Some(p) = by.and_then(quoted).and_then(|id| ext.get(id)) else { continue };
+        let file = p.rsplit('/').next().unwrap_or(p);
+        if parent.is_some() { out.push((file.rsplit_once('.').map_or(file, |x| x.0), [m[0][3], m[1][3], m[2][3]])); }
+    }
+    out
+}
+/// For each thing a scene places, what stands near it more often than chance: `thing>near,near;thing>near`.
+/// A showroom, where most things stand once, says nothing.
+pub fn beside(text: &str) -> Option<String> {
+    let p = placed(text);
+    let mut names: Vec<&str> = p.iter().map(|x| x.0).collect();
+    names.sort_unstable();
+    names.dedup();
+    if names.len() < 6 || p.len() < names.len() * 2 || p.len() > 60_000 { return None; }
+    let of: Vec<usize> = p.iter().map(|x| names.binary_search(&x.0).unwrap()).collect();
+    let mut times = vec![0f64; names.len()];
+    for k in &of { times[*k] += 1.0; }
+    const NEAR: f64 = 6.0;
+    let cell = |q: &[f64; 3]| q.map(|x| (x / NEAR).floor() as i64);
+    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+    for (i, x) in p.iter().enumerate() { grid.entry(cell(&x.1)).or_default().push(i); }
+    let mut met: HashMap<(usize, usize), f64> = HashMap::new();
+    for (i, x) in p.iter().enumerate() {
+        let c = cell(&x.1);
+        let mut best: Vec<(f64, usize)> = vec![];
+        for a in -1..=1 { for b in -1..=1 { for d in -1..=1 {
+            for j in grid.get(&[c[0] + a, c[1] + b, c[2] + d]).into_iter().flatten().take(400) {
+                if of[*j] == of[i] { continue; }
+                let y = &p[*j].1;
+                let s: f64 = (0..3).map(|k| (x.1[k] - y[k]).powi(2)).sum();
+                if s < NEAR * NEAR { best.push((s, of[*j])); }
+            }
+        } } }
+        best.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut seen = vec![];
+        for (_, k) in best { if !seen.contains(&k) { seen.push(k); } if seen.len() == 8 { break; } }
+        for k in seen { *met.entry((of[i], k)).or_default() += 1.0; }
+    }
+    let mut by: Vec<Vec<(f64, usize)>> = vec![vec![]; names.len()];
+    // what is everywhere, like floor tiles, counts for less
+    for ((a, b), n) in met { if n >= 2.0 || times[a] < 2.0 { by[a].push((n / times[b].sqrt(), b)); } }
+    let said: Vec<String> = by.iter_mut().enumerate().filter(|x| !x.1.is_empty()).map(|(a, v)| {
+        v.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+        format!("{}>{}", names[a], v.iter().take(6).map(|x| names[x.1]).collect::<Vec<_>>().join(","))
+    }).collect();
+    (!said.is_empty()).then(|| said.join(";").replace(['\t', '\n'], " "))
+}
 struct Out { bb: Bounds, tris: u32, cols: Vec<String>, mats: BTreeSet<String> }
 pub fn read(path: &Path, c: &Cache) -> Result<Facts, String> {
     let o = scene(path, c, 0).map_err(|e| e.to_string())?;
@@ -388,6 +447,25 @@ shape = SubResource("Box_1")
         for b in [&b"RSCC"[..], b"RSCC\x02\0\0\0\0\x10\0\0\xff\xff\0\0\x05\0\0\0abcde"] { let _ = plain(b.to_vec()); }
         let b = mesh_bytes();
         for n in 0..b.len() { let _ = mesh(&b[..n]); }
+    }
+    #[test]
+    fn neighbours_in_a_scene() {
+        let mut t = String::from("[gd_scene]\n");
+        for (i, n) in ["table", "chair", "floor", "lamp", "tree", "rock"].iter().enumerate() { t += &format!("[ext_resource type=\"PackedScene\" path=\"res://x/{n}.tscn\" id=\"{i}\"]\n"); }
+        t += "[node name=\"R\" type=\"Node3D\"]\n[node name=\"Room\" type=\"Node3D\" parent=\".\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1000, 0, 0)\n";
+        let mut n = 0;
+        let mut put = |k: usize, x: f32, room: bool| { n += 1; t += &format!("[node name=\"n{n}\" parent=\"{}\" instance=ExtResource(\"{k}\")]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, {x}, 0, 0)\n", if room { "Room" } else { "." }); };
+        for s in 0..4 { let x = s as f32 * 50.0; put(0, x, true); put(1, x + 1.0, true); put(2, x + 2.0, true); put(4, x, false); put(5, x + 1.0, false); put(2, x + 2.0, false); }
+        put(3, 0.5, true);
+        let b = beside(&t).unwrap();
+        let of = |n: &str| b.split(';').find_map(|l| l.strip_prefix(&format!("{n}>"))).unwrap_or("").to_string();
+        assert!(of("table").starts_with("chair,"), "{b}");
+        assert!(of("tree").starts_with("rock,"), "{b}");
+        assert!(!of("table").contains("tree") && of("lamp").contains("table"), "{b}");
+        // everything once, in rows: a showroom
+        let once: String = t.lines().scan(0, |n, l| { if l.contains("instance=") { *n += 1; } Some(if *n <= 6 { format!("{l}\n") } else { String::new() }) }).collect();
+        assert_eq!(beside(&once), None);
+        for k in 0..t.len() { let _ = beside(&t[..k]); }
     }
     #[test]
     fn attributes() {

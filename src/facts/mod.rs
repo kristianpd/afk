@@ -181,12 +181,12 @@ pub fn tinted(p: &crate::art::Pic, by: [f32; 4]) -> crate::art::Pic {
 
 /// `pack`: the pack its textures are looked for in.
 /// `anim`: it is kept as an animation, so what moves in it matters more than what it is drawn as.
-pub fn read(path: &Path, ext: &str, pack: &str, anim: bool, cache: &godot::Cache) -> Facts {
+pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache) -> Facts {
     let go = || match ext {
         "fbx" => {
             let b = bytes(path)?;
             let o = fbx::both(&b).map(|(f, s)| shaped(path, f, &s, pack, cache)).map_err(|e| e.to_string());
-            if !anim { return o; }
+            if what != "anim" { return o; }
             let f = o.unwrap_or_default();
             match fbx::motion(&b) {
                 Some((m, _)) => Ok(Facts { tags: m.tags().join(" "), print: hex(&m.print), ms: f.ms.max((m.secs * 1000.0) as u32), ..f }),
@@ -197,6 +197,10 @@ pub fn read(path: &Path, ext: &str, pack: &str, anim: bool, cache: &godot::Cache
         "glb" | "gltf" => gltf::read(path).map(|f| match gltf::solid(path) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
         "obj" => media::obj(path).map(|f| match solid(path, cache) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
         "tres" | "mat" => surface(path, pack, cache),
+        "tscn" if what == "scene" => {
+            if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big a scene".into()); }
+            Ok(Facts { parts: godot::beside(&String::from_utf8_lossy(&bytes(path)?)).unwrap_or_default(), ..Default::default() })
+        }
         "tscn" => godot::read(path, cache).map(|f| match solid(path, cache) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
         _ => media::read(path, ext).map(|f| described(path, ext, f)),
     };

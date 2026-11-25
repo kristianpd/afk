@@ -611,10 +611,10 @@ fn json(r: &Rec, score: Option<f32>) -> String {
     let f = &r.facts;
     let l = |v: Vec<&str>| v.iter().filter(|s| !s.is_empty()).map(|s| json_str(s)).collect::<Vec<_>>().join(",");
     let paths = full(r);
-    format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"tags\":[{}],\"parts\":[{}],\"paths\":[{}]}}",
+    format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"tags\":[{}],\"parts\":[{}],\"beside\":[{}],\"paths\":[{}]}}",
         r.id, json_str(&r.kind), json_str(&r.name), json_str(&r.pack), score.map(|s| format!("\"score\":{s:.2},")).unwrap_or_default(), f.size[0], f.size[1], f.size[2], f.tris,
         json_str(&f.colliders), f.lods, f.ms, f.px[0], f.px[1], r.variants, l(r.flags.split(' ').collect()), l(r.builds.split(' ').collect()), l(r.games.split(',').collect()),
-        l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(f.tags.split(' ').collect()), l(f.parts.split(';').collect()), l(paths.iter().map(|s| s.as_str()).collect()))
+        l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(f.tags.split(' ').collect()), l(f.parts.split(';').collect()), l(r.beside.split(',').collect()), l(paths.iter().map(|s| s.as_str()).collect()))
 }
 /// An id, or an asset's whole name.
 fn named(a: &Args, ix: &Index, w: &str) -> Result<u32, String> {
@@ -681,6 +681,13 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     for p in full(r) { let _ = writeln!(out, "  {p}"); }
     if !r.facts.tags.is_empty() { let _ = writeln!(out, "  tags: {}", r.facts.tags); }
     if !r.facts.parts.is_empty() { let _ = writeln!(out, "  parts: {}", r.facts.parts.replace(';', ", ")); }
+    if !r.beside.is_empty() {
+        let near: Vec<String> = r.beside.split(',').map(|b| {
+            let id = ix.called(b).into_iter().map(|n| ix.rec(n)).find(|o| o.kind == "model" && o.pack == r.pack).map(|o| format!(" {:08x}", o.id));
+            format!("{b}{}", id.unwrap_or_default())
+        }).collect();
+        let _ = writeln!(out, "  demo scenes place it beside: {}", near.join(", "));
+    }
     if matches!(r.kind.as_str(), "ui" | "texture") {
         if let Some(Ok(p)) = picture(r).map(|p| art::load(&p)) { let _ = writeln!(out, "  {}", told(r, &p)); }
     }
