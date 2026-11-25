@@ -115,6 +115,18 @@ impl Index {
             for s in groups.get(w).into_iter().flatten() { if let Some(i) = self.exact(s) { put(i, 0.8); } }
             for (s, long) in words::SHORT { if *s == w { for l in long.split(' ') { if let Some(i) = self.exact(l) { put(i, 0.8); } } } }
         }
+        // other forms of the word: only terms that start the same can be one, and they stand together
+        if w.len() >= 4 && w.is_ascii() {
+            let mine = words::forms(w);
+            let mut i = self.lower(&w.as_bytes()[..3]);
+            while i < self.terms() && self.term(i).0.starts_with(&w.as_bytes()[..3]) {
+                if let Ok(t) = std::str::from_utf8(self.term(i).0) {
+                    if t != w { if let Some(bends) = words::meet(&mine, &words::forms(t)) { put(i, if bends { 0.85 } else { 0.7 }); } }
+                }
+                i += 1;
+            }
+            if !plain { for f in mine.0.iter().skip(1) { for s in groups.get(f).into_iter().flatten() { if let Some(i) = self.exact(s) { put(i, 0.65); } } } }
+        }
         if w.len() >= 3 {
             let mut i = self.lower(w.as_bytes());
             while i < self.terms() && self.term(i).0.starts_with(w.as_bytes()) {

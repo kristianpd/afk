@@ -801,3 +801,11 @@ fn the_thing_asked_for_is_what_comes_before_for() {
     let (_, o) = b.afk(&["find", "gloomy orchestral soundtrack with choir for a dungeon"]);
     assert!(o.contains("short questions"), "{o}");
 }
+#[test]
+fn other_forms_of_a_word_are_found() {
+    let b = Box_::new("forms");
+    for f in ["Cave_Ambience_01", "Crate_Closed_01", "Beam_Wood_01", "Crater_01"] { b.put(&format!("lib/models/fort/FBX/{f}.fbx"), &fixture::cube(50.0, 100.0, 100.0, 1.0, true, true)); }
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    for (q, want) in [("ambient", "Ambience"), ("closing", "Closed"), ("wooden", "Wood")] { assert!(first(&b.ok(&["find", q])).contains(want), "{q}"); }
+}

@@ -43,8 +43,49 @@ pub const GROUPS: &[&str] = &[
     // what is measured, in other words
     "shiny glossy polished reflective chrome", "matte dull", "bumpy textured rugged", "rough coarse", "metallic metal", "see transparent translucent", "glowing emissive neon luminous",
     "tiling seamless tileable repeating", "greyscale grayscale monochrome desaturated", "muted faded washed", "vivid saturated bright colourful colorful", "beige tan cream sand", "olive khaki", "navy blue", "teal cyan turquoise",
-    "rumbling rumble bassy bass", "deep low", "bright crisp sharp tinny", "noisy hissy", "tonal pitched", "rapid fast quick", "loop looping looped ambience", "ambient ambience ambiance atmosphere atmospheric", "soundtrack music bgm", "dungeon crypt catacomb cave cavern", "dark darkness gloomy", "menacing ominous sinister eerie spooky creepy ghostly scary haunted horror", "punchy snappy", "energetic lively", "worn weathered aged rusty dirty grimy gritty grunge", "autocannon chaingun minigun gatling cannon", "gunship helicopter", "retro arcade 8bit pixel vintage", "futuristic scifi cyber", "calm relaxed gentle",
+    "rumbling rumble bassy bass", "deep low", "bright crisp sharp tinny", "noisy hissy", "tonal pitched", "rapid fast quick", "loop ambience", "ambient atmosphere atmospheric", "soundtrack music bgm", "dungeon crypt catacomb cave cavern", "dark gloomy", "menacing ominous sinister eerie spooky creepy ghostly scary haunted horror", "punchy snappy", "energetic lively", "worn weathered aged rusty dirty grimy gritty grunge", "autocannon chaingun minigun gatling cannon", "gunship helicopter", "retro arcade 8bit pixel vintage", "futuristic scifi cyber", "calm relaxed gentle",
 ];
+
+/// What a word may be a form of, and whether the ending only bends it (`true`: closed, closing, ambience) or makes
+/// a looser relative (`false`: rusty, wooden). Two words are one when their forms meet. The dropped `e` is tried
+/// both ways rather than taken off, so plan and plane stay apart; endings that make another thing (crater,
+/// soldier, portal, question) are left alone.
+pub fn forms(w: &str) -> (Vec<String>, bool) {
+    let mut out = vec![w.to_string()];
+    if w.len() < 5 || !w.is_ascii() { return (out, true); }
+    let vowel = |s: &str| s.bytes().any(|b| b"aeiouy".contains(&b));
+    for (end, to) in [("iness", "y"), ("ied", "y"), ("ily", "y")] {
+        if let Some(s) = w.strip_suffix(end).filter(|s| s.len() >= 3) { out.push(format!("{s}{to}")); return (out, end == "ied"); }
+    }
+    for end in ["ation", "ating", "ated"] {
+        if let Some(s) = w.strip_suffix(end).filter(|s| s.len() >= 3 && vowel(s)) { out.push(format!("{s}ate")); return (out, true); }
+    }
+    for end in ["ience", "iance", "ient", "iant", "ence", "ance", "ent", "ant"] {
+        // not a word, so it meets only its own kind
+        if let Some(s) = w.strip_suffix(end).filter(|s| s.len() >= 3 && vowel(s)) { out.push(format!("{s}{}nt-", if end.starts_with('i') { "i" } else { "" })); return (out, true); }
+    }
+    for (end, bends) in [("ing", true), ("ed", true), ("ness", false), ("ly", false), ("en", false), ("y", false)] {
+        let Some(s) = w.strip_suffix(end) else { continue };
+        if s.len() < if bends { 3 } else { 4 } || !vowel(s) || (end == "ed" && s.ends_with('e')) { continue; }
+        out.push(s.to_string());
+        if end != "ness" && end != "ly" { out.push(format!("{s}e")); }
+        let b = s.as_bytes();
+        if b.len() >= 4 && b[b.len() - 1] == b[b.len() - 2] && !b"sl".contains(&b[b.len() - 1]) { out.push(s[..s.len() - 1].to_string()); }
+        return (out, bends);
+    }
+    (out, true)
+}
+
+/// Whether two words are forms of one, from what `forms` says of each: `Some(true)` when an ending only bends it.
+pub fn meet(a: &(Vec<String>, bool), b: &(Vec<String>, bool)) -> Option<bool> {
+    let mut best = None;
+    for (i, x) in a.0.iter().enumerate() {
+        for (j, y) in b.0.iter().enumerate() {
+            if x == y { best = best.max(Some((i == 0 || a.1) && (j == 0 || b.1))); }
+        }
+    }
+    best
+}
 
 /// Words that say a thing is the broken version of something.
 pub const BROKEN: &[&str] = &["destroyed", "damaged", "broken", "wreck", "wrecked", "burnt", "burned", "ruined", "crashed", "dmg"];
@@ -64,3 +105,22 @@ pub const THEN: &[&str] = &["for", "of", "with", "in", "on", "from", "at", "by",
 pub fn sound_named(w: &str) -> bool { matches!(w, "music" | "soundtrack" | "ambience" | "ambiance" | "bgm" | "song" | "jingle") }
 /// The kind of asset a question's word names outright.
 pub fn kind_named(w: &str) -> Option<&'static str> { Some(match w { "texture" => "texture", "material" => "material", "sound" | "audio" | "sfx" => "sound", "animation" | "anim" => "anim", "icon" | "sprite" => "ui", "font" => "font", _ => return None }) }
+
+#[cfg(test)]
+mod tests {
+    use super::forms;
+    fn same(a: &str, b: &str) -> Option<bool> {
+        super::meet(&forms(a), &forms(b))
+    }
+    #[test]
+    fn forms_of_one_word_meet() {
+        for (a, b) in [("ambient", "ambience"), ("ambient", "ambiance"), ("distant", "distance"), ("resonant", "resonance"), ("silent", "silence"), ("close", "closing"), ("closed", "closing"), ("stop", "stopped"),
+            ("loop", "looping"), ("rotate", "rotation"), ("rotating", "rotation"), ("carry", "carried"), ("run", "running"), ("crouched", "crouching"), ("wreck", "wrecked"), ("explode", "exploding")] {
+            assert_eq!(same(a, b), Some(true), "{a} {b}");
+        }
+        for (a, b) in [("rust", "rusty"), ("rusted", "rusty"), ("noise", "noisy"), ("wood", "wooden"), ("dark", "darkness"), ("smooth", "smoothness"), ("ghost", "ghostly"), ("rustiness", "rusty")] { assert_eq!(same(a, b), Some(false), "{a} {b}"); }
+        for (a, b) in [("plan", "plane"), ("crate", "crater"), ("sold", "soldier"), ("strip", "stripe"), ("slim", "slime"), ("state", "station"), ("port", "portal"), ("quest", "question"), ("miss", "mission"), ("spin", "spine"),
+            ("general", "generator"), ("moth", "mother"), ("flow", "flower"), ("pla", "plant"), ("str", "string"), ("spe", "speed"), ("cent", "center"), ("army", "arm"), ("win", "wing"), ("plant", "planet"), ("strong", "string"), ("monk", "monkey"), ("corn", "corner"), ("mast", "master"), ("part", "party_"), ("sand", "sandal"), ("crow", "crown"), ("tank", "tanker"), ("shade", "shadow"), ("fair", "fairing_")] { assert_eq!(same(a, b), None, "{a} {b}"); }
+        for w in ["", "é", "ééééing", "ing", "ating", "ence", "eeeeed"] { forms(w); }
+    }
+}
