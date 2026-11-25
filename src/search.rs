@@ -179,7 +179,7 @@ impl Index {
             if !keep(&row, f, kind) || pack.as_ref().is_some_and(|p| !p.contains(&r)) || f.hide.contains(&r) { continue; }
             let k = row.bits & 15;
             let minor = kind.is_none() && matches!(KINDS[k as usize], "texture" | "material" | "scene" | "font");
-            let order = s + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 };
+            let order = s + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 };
             let e = best.entry(row.design).or_insert((f32::MIN, 0.0, 0));
             if order > e.0 + 1e-6 || ((order - e.0).abs() <= 1e-6 && r < e.2) { *e = (order, s, r); }
         }
@@ -197,7 +197,10 @@ impl Index {
 pub fn keep(row: &Row, f: &Filter, kind: Option<u32>) -> bool {
     let long = row.size.iter().copied().fold(0.0, f32::max);
     kind.is_none_or(|k| row.bits & 15 == k)
-        && f.size.is_none_or(|(a, b)| long > 0.0 && long >= a && long <= b)
+        && f.size.is_none_or(|(a, b)| {
+            let fits = |m: f32| m > 0.0 && m >= a && m <= b;
+            match row.bits >> 16 & 7 { 1 => fits(long * 100.0), 2 => fits(long * 0.01), 4 => fits(long) || fits(long * 100.0), _ => fits(long) }
+        })
         && f.tris.is_none_or(|t| row.tris > 0 && row.tris <= t)
         && (!f.collider || row.bits & 16 != 0)
         && (!f.twin || row.bits & 32 != 0)

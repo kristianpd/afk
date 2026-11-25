@@ -33,7 +33,8 @@ well says so, shows the closest three and exits with 1.
 
 Builds of one model in one pack (`.fbx` + `.prefab` + `.tscn`) are one asset. `_01 _02 _03` are variants
 of one design and take one line. The same file shipped in several packs is listed once.
-`scale?` marks a pack whose models are far from life size, so its sizes are not to be trusted.
+Files are often saved a hundred times too small. Such a model is marked `x100?` (or `x0.01?`) by what its name
+measures in other packs, and `-s` uses the corrected size; `scale?` means its pack has some and this one is unclear.
 
 ## Files
 

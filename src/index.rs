@@ -362,26 +362,68 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known) -> Res
         recs.push(Rec { id, kind: g.kind.into(), name: g.name.clone(), pack: g.pack.clone(), facts, flags: flags.join(" "), builds: builds.join(" "),
             variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().map(|f| f.rel.clone()).collect() });
     }
-    tiny_packs(&mut recs);
+    scales(&mut recs);
     store(&recs, &folders, &labels())
 }
 /// Which build speaks for an asset: the one an engine would load as it is comes first.
 fn rank(rel: &str) -> u32 {
     match ext(rel).unwrap_or("").to_ascii_lowercase().as_str() { "tscn" => 0, "fbx" => 1, "glb" | "gltf" => 2, "prefab" => 4, "uasset" => 5, "obj" => 3, "png" => 0, _ => 6 }
 }
-/// A pack whose models are nearly all centimetres tall was made in other units; say so rather than guess the scale.
-fn tiny_packs(recs: &mut [Rec]) {
-    let mut h: HashMap<String, Vec<f32>> = HashMap::new();
-    for r in recs.iter().filter(|r| r.kind == "model") {
+/// Files are often saved a hundred times too small or too big, one pack mixing both. Each model is held against
+/// what its name's words measure in other packs. Where a tenth of a pack is far out, its far models are marked
+/// `x100?` or `x0.01?`, and those it cannot tell `scale?`. The size itself stays as the file has it.
+fn scales(recs: &mut [Rec]) {
+    struct M { rec: usize, pack: usize, words: Vec<String>, log: f32, fix: f32, off: Option<f32> }
+    let mut packs: HashMap<String, usize> = HashMap::new();
+    let mut models: Vec<M> = Vec::new();
+    for (rec, r) in recs.iter().enumerate().filter(|(_, r)| r.kind == "model") {
         let m = r.facts.size.iter().copied().fold(0.0, f32::max);
-        if m > 0.0 { h.entry(r.pack.clone()).or_default().push(m); }
+        if m <= 0.0 { continue; }
+        let n = packs.len();
+        let pack = *packs.entry(r.pack.clone()).or_insert(n);
+        let mut words: Vec<String> = crate::util::words(&r.name).into_iter().filter(|w| w.len() > 2 && !is_num(w)).collect();
+        words.sort();
+        words.dedup();
+        models.push(M { rec, pack, words, log: m.ln(), fix: 0.0, off: None });
     }
-    let odd: HashSet<String> = h.into_iter().filter_map(|(p, mut v)| {
-        v.sort_by(f32::total_cmp);
-        let mid = v[v.len() / 2];
-        (v.len() >= 8 && !(0.08..=200.0).contains(&mid)).then_some(p)
+    let mid = |v: &mut Vec<f32>| { v.sort_by(f32::total_cmp); v[v.len() / 2] };
+    let (hundred, far, ten) = (100f32.ln(), 25f32.ln(), 10f32.ln());
+    for _ in 0..3 {
+        let mut by: HashMap<&str, HashMap<usize, Vec<f32>>> = HashMap::new();
+        for m in &models { for w in &m.words { by.entry(w).or_default().entry(m.pack).or_default().push(m.log + m.fix); } }
+        // one vote a pack, so a big pack does not decide what a word means
+        let usual: HashMap<String, f32> = by.into_iter().filter(|(_, p)| p.len() >= 4)
+            .map(|(w, p)| (w.to_string(), mid(&mut p.into_values().map(|mut v| mid(&mut v)).collect()))).collect();
+        for m in models.iter_mut() {
+            let t: Vec<f32> = m.words.iter().filter_map(|w| usual.get(w).copied()).collect();
+            m.off = (!t.is_empty()).then(|| m.log - t.iter().sum::<f32>() / t.len() as f32);
+            m.fix = match m.off { Some(d) if d < -far => hundred, Some(d) if d > far => -hundred, _ => 0.0 };
+        }
+    }
+    let mut seen: Vec<(usize, usize, usize, Vec<f32>)> = vec![Default::default(); packs.len()];
+    for m in &models {
+        let s = &mut seen[m.pack];
+        s.0 += 1;
+        if m.fix > 0.0 { s.1 += 1; }
+        if m.fix < 0.0 { s.2 += 1; }
+        s.3.push(m.log.exp());
+    }
+    let odd: Vec<(bool, bool, bool)> = seen.iter_mut().map(|(n, up, down, v)| {
+        let most = mid(v);
+        (*up >= 3 && *up * 10 >= *n, *down >= 3 && *down * 10 >= *n, *n >= 8 && !(0.08..=200.0).contains(&most))
     }).collect();
-    for r in recs.iter_mut().filter(|r| r.kind == "model" && odd.contains(&r.pack)) { r.flags = format!("{} scale?", r.flags).trim().into(); }
+    for m in &models {
+        let (up, down, far_out) = odd[m.pack];
+        let mark = match m.off {
+            Some(d) if up && d < -ten => "x100?",
+            Some(d) if down && d > ten => "x0.01?",
+            Some(d) if up && d < 0.0 => "scale?",
+            None if up || far_out => "scale?",
+            _ => continue,
+        };
+        let r = &mut recs[m.rec];
+        r.flags = format!("{} {mark}", r.flags).trim().into();
+    }
 }
 
 /// Words the user gave packs: `labels.tsv`, pack then words.
@@ -444,7 +486,8 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         let d = *designs.entry(key).or_insert(dn);
         let k = KINDS.iter().position(|k| *k == r.kind).unwrap_or(0) as u32;
         let flag = |b: bool, s: u32| (b as u32) << s;
-        let bits = k | flag(!r.facts.colliders.is_empty(), 4) | flag(r.has("twin"), 5) | flag(!r.games.is_empty(), 6) | flag(r.has("broken"), 7) | (all.len().min(255) as u32) << 8;
+        let bits = k | flag(!r.facts.colliders.is_empty(), 4) | flag(r.has("twin"), 5) | flag(!r.games.is_empty(), 6) | flag(r.has("broken"), 7) | (all.len().min(255) as u32) << 8
+            | flag(r.has("x100?"), 16) | flag(r.has("x0.01?"), 17) | flag(r.has("scale?"), 18);
         rows.extend((tsv.len() as u64).to_le_bytes());
         let line = r.line();
         tsv.extend(line.as_bytes());

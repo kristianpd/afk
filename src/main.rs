@@ -230,7 +230,7 @@ fn line(r: &Rec) -> String {
     if f.tris > 0 { put(if f.tris >= 1000 { format!("{:.1}k tri", f.tris as f32 / 1000.0) } else { format!("{} tri", f.tris) }); }
     if !f.colliders.is_empty() { put(format!("col: {}", f.colliders)); }
     if f.lods > 1 { put(format!("{} lods", f.lods)); }
-    if f.ms > 0 { put(format!("{:.1}s", f.ms as f32 / 1000.0)); }
+    if f.ms > 0 && r.kind != "model" { put(format!("{:.1}s", f.ms as f32 / 1000.0)); }
     if f.px[0] > 0 { put(format!("{}x{}px", f.px[0], f.px[1])); }
     if !r.flags.is_empty() { put(r.flags.clone()); }
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
@@ -261,7 +261,12 @@ fn one(ix: &Index, id: &str) -> Result<u32, String> {
 fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if as_json { let _ = writeln!(out, "{}", json(r, None)); return; }
     let _ = writeln!(out, "{}", line(r));
-    if r.has("scale?") { out.push_str("  scale?  most models of this pack are far from life size; the engine may need a scale factor\n"); }
+    if r.has("x100?") { out.push_str("  x100?  far smaller than such things are in other packs: scale it by 100
+"); }
+    if r.has("x0.01?") { out.push_str("  x0.01?  far bigger than such things are in other packs: scale it by 0.01
+"); }
+    if r.has("scale?") { out.push_str("  scale?  its pack has models saved at the wrong scale; check this one's size
+"); }
     if r.has("unmeasured") { out.push_str("  unmeasured  its file could not be read for a size\n"); }
     if !r.also.is_empty() { let _ = writeln!(out, "  the same file is in: {}", r.also.replace(',', ", ")); }
     if !r.facts.textures.is_empty() { let _ = writeln!(out, "  textures: {}", r.facts.textures.replace(';', ", ")); }

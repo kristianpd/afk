@@ -213,3 +213,29 @@ fn mistakes_are_explained() {
     std::fs::write(b.dir.join("home/index.bin"), b"AFKIDX02 cut short").unwrap();
     assert!(b.afk(&["find", "crate"]).1.contains("run afk index"));
 }
+
+#[test]
+fn models_saved_at_the_wrong_scale_are_marked() {
+    let b = Box_::new("scale");
+    let things = [("Barrel", 100.0), ("Crate", 120.0), ("Tower", 900.0), ("Fence", 200.0), ("Truck", 600.0)];
+    // sizes differ a little, so no two packs hold the same file
+    for i in 0..6 {
+        for (n, h) in things { b.put(&format!("lib/models/pack{i}/S{i}/{n}.fbx"), &fixture::cube(50.0 + i as f64, h, 60.0, 1.0, true, true)); }
+    }
+    for (n, h) in things { b.put(&format!("lib/models/tiny/T/{n}.fbx"), &fixture::cube(0.5, h / 100.0, 0.6, 1.0, true, true)); }
+    b.put("lib/models/tiny/Crate_Right.fbx", &fixture::cube(90.0, 130.0, 60.0, 1.0, true, true));
+    b.put("lib/models/tiny/Oddity.fbx", &fixture::cube(1.0, 1.0, 1.0, 1.0, true, true));
+    b.put("lib/models/pack1/Tower_Toy.fbx", &fixture::cube(1.0, 2.0, 1.0, 1.0, true, true));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let all = b.ok(&["find", "tower", "-n", "20"]);
+    let of = |p: &str, n: &str| b.ok(&["find", n, "-n", "20", "-p", p]).lines().find(|l| l.split("  ").nth(1) == Some(n)).unwrap().to_string();
+    assert!(of("tiny", "Tower").contains("x100?"), "{all}");
+    assert!(!of("pack1", "Tower_Toy").contains('?') && !of("pack1", "Tower").contains('?'), "one small model in a good pack is not a wrong scale");
+    assert!(!of("tiny", "Crate_Right").contains('?'), "a right one in a mixed pack is left alone");
+    assert!(of("tiny", "Oddity").contains("scale?"));
+    // the size asked for is the size it should be, and a model at the right size comes first
+    assert!(b.ok(&["find", "tower", "-p", "tiny", "-s", "8..10"]).contains("Tower"));
+    assert_eq!(b.afk(&["find", "tower", "-p", "tiny", "-s", "0.05..0.2"]).0, 1);
+    assert!(!all.lines().nth(1).unwrap().contains("x100?"), "{all}");
+}
