@@ -150,8 +150,15 @@ impl Index {
             if !keep.is_empty() { q = keep; }
         }
         // a kind named in the question ("glossy metal material") puts that kind first
-        let named = if f.kind.is_some() || q.len() < 2 { None } else { q.last().and_then(|w| words::kind_named(w)).and_then(|k| KINDS.iter().position(|x| *x == k)) };
-        if named.is_some() { let keep: Vec<String> = q[..q.len() - 1].to_vec(); q = keep; }
+        // ("soundtrack for a dungeon" is after a soundtrack, not a dungeon)
+        let spot = |w: &String| if words::sound_named(w) { Some("sound") } else { words::kind_named(w) };
+        let cut = raw.iter().position(|w| words::THEN.contains(&w.as_str())).unwrap_or(raw.len());
+        let lead = raw[..cut].iter().rev().find(|w| !words::STOP.contains(&w.as_str())).map(|w| singular(w));
+        let mut head = lead.as_ref().and_then(|w| q.iter().position(|x| x == w)).unwrap_or(q.len().saturating_sub(1));
+        if q.last().is_some_and(|w| spot(w).is_some()) && !lead.as_ref().is_some_and(|w| spot(w).is_some()) { head = q.len() - 1; }
+        let said = if f.kind.is_some() || q.len() < 2 { None } else { q.get(head).and_then(spot) };
+        let named = said.and_then(|k| KINDS.iter().position(|x| *x == k));
+        if named.is_some() && !words::sound_named(&q[head]) { q.remove(head); head = q.len() - 1; }
         let icon = f.kind.as_deref() == Some("ui") && raw.iter().any(|w| w == "icon" || w == "icons");
         let mut total = vec![0f32; self.n];
         let mut now = vec![0f32; self.n];
@@ -169,7 +176,7 @@ impl Index {
             // rarer words say more, within limits; a word nothing carries counts as a rare one
             let rare = ((self.n as f32 + 1.0) / (direct as f32 + 1.0)).ln().clamp(1.0, 9.0);
             let mut weight = 0.7 + 0.06 * rare;
-            let last = i + 1 == q.len();
+            let last = i == head;
             if last && q.len() > 1 { weight *= 1.15; }
             if words::kind_word(w) && q.len() > 1 { weight *= 0.35; }
             if list.is_empty() { unknown.push(w.clone()); }
@@ -220,7 +227,7 @@ impl Index {
         let top = v.iter().map(|x| x.1 .1).fold(0.0, f32::max);
         let designs = v.iter().filter(|x| x.1 .1 >= if top >= 0.75 { 0.75 } else { 0.5 }).count();
         let verdict = if top >= 0.75 { "strong" } else if top >= 0.5 { "fair" } else { "none" };
-        if verdict == "none" { v.truncate(3); }
+        if verdict == "none" { v.truncate(if q.len() >= 4 { 6 } else { 3 }); }
         v.truncate(want);
         Answer { hits: v.into_iter().map(|(_, (_, score, rec))| Hit { rec, score }).collect(), verdict, unknown, designs }
     }

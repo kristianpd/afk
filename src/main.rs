@@ -658,6 +658,8 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
         let head = match r.verdict {
             "none" if r.hits.is_empty() => match &f.kind { Some(k) if none_of(&ix, k) => format!("there is no {k} in the library"), _ => "nothing matches".into() },
             "all" => format!("{} designs{}", r.designs, if r.designs > r.hits.len() { format!(", the first {}; -n for more", r.hits.len()) } else { String::new() }),
+            // an agent that asks for everything at once does better with a few short questions
+            "none" if q.split_whitespace().count() >= 5 => "no one thing is all of that; closest (ask 2-3 short questions in one go):".into(),
             "none" => "no good match; closest:".into(),
             v => format!("{v} match, {} designs", r.designs),
         };

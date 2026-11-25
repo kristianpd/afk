@@ -787,3 +787,17 @@ fn things_are_made_ready_for_an_engine() {
     }
     assert_eq!(b.afk(&["get", &id("post", "model"), "x", "--for", "quake"]).0, 2);
 }
+#[test]
+fn the_thing_asked_for_is_what_comes_before_for() {
+    let b = Box_::new("head");
+    for f in ["music_darkness_falls", "cave_ambience_loop", "ICE_dungeon"] { b.put(&format!("lib/audio/din/{f}.wav"), &fixture::tone(0.2, 0.2)); }
+    b.put("lib/models/fort/FBX/SM_Bld_Dungeon_Dark_01.fbx", &fixture::cube(50.0, 100.0, 100.0, 1.0, true, true));
+    b.put("lib/ui/hud/ICON_Dungeon_Dark.png", &fixture::png(64, 64, |x, _| [x as u8, 0, 0, 255]));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    assert!(first(&b.ok(&["find", "soundtrack for a dark dungeon"])).contains("music_darkness_falls"));
+    assert!(first(&b.ok(&["find", "icon of a dark dungeon"])).contains("ICON_Dungeon"));
+    assert!(first(&b.ok(&["find", "ambient dungeon", "-k", "sound"])).contains("cave_ambience"));
+    let (_, o) = b.afk(&["find", "gloomy orchestral soundtrack with choir for a dungeon"]);
+    assert!(o.contains("short questions"), "{o}");
+}

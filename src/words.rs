@@ -43,7 +43,7 @@ pub const GROUPS: &[&str] = &[
     // what is measured, in other words
     "shiny glossy polished reflective chrome", "matte dull", "bumpy textured rugged", "rough coarse", "metallic metal", "see transparent translucent", "glowing emissive neon luminous",
     "tiling seamless tileable repeating", "greyscale grayscale monochrome desaturated", "muted faded washed", "vivid saturated bright colourful colorful", "beige tan cream sand", "olive khaki", "navy blue", "teal cyan turquoise",
-    "rumbling rumble bassy bass", "deep low", "bright crisp sharp tinny", "noisy hissy", "tonal pitched", "rapid fast quick", "loop looping looped ambience", "punchy snappy", "energetic lively", "worn weathered aged rusty dirty grimy gritty grunge", "autocannon chaingun minigun gatling cannon", "gunship helicopter", "retro arcade 8bit pixel vintage", "futuristic scifi cyber", "calm relaxed gentle",
+    "rumbling rumble bassy bass", "deep low", "bright crisp sharp tinny", "noisy hissy", "tonal pitched", "rapid fast quick", "loop looping looped ambience", "ambient ambience ambiance atmosphere atmospheric", "soundtrack music bgm", "dungeon crypt catacomb cave cavern", "dark darkness gloomy", "menacing ominous sinister eerie spooky creepy ghostly scary haunted horror", "punchy snappy", "energetic lively", "worn weathered aged rusty dirty grimy gritty grunge", "autocannon chaingun minigun gatling cannon", "gunship helicopter", "retro arcade 8bit pixel vintage", "futuristic scifi cyber", "calm relaxed gentle",
 ];
 
 /// Words that say a thing is the broken version of something.
@@ -58,5 +58,9 @@ pub const FOLDERS: &[&str] = &["assets", "models", "model", "fbx", "obj", "prefa
 pub const KIND_DIRS: &[&str] = &["models", "audio", "sounds", "sfx", "music", "ui", "textures", "animation", "animations", "vfx", "fonts", "materials"];
 /// Query words that name a kind of asset rather than a thing.
 pub fn kind_word(w: &str) -> bool { matches!(w, "icon" | "sprite" | "sound" | "audio" | "model" | "mesh" | "prop" | "texture" | "material" | "animation" | "anim" | "font" | "sfx" | "building") }
+/// Words before which a question has said what it is after: "soundtrack for a dungeon", "barrel of oil".
+pub const THEN: &[&str] = &["for", "of", "with", "in", "on", "from", "at", "by", "to", "that"];
+/// Kinds of sound that are also what the sound is, so they stay in the question.
+pub fn sound_named(w: &str) -> bool { matches!(w, "music" | "soundtrack" | "ambience" | "ambiance" | "bgm" | "song" | "jingle") }
 /// The kind of asset a question's word names outright.
 pub fn kind_named(w: &str) -> Option<&'static str> { Some(match w { "texture" => "texture", "material" => "material", "sound" | "audio" | "sfx" => "sound", "animation" | "anim" => "anim", "icon" | "sprite" => "ui", "font" => "font", _ => return None }) }
