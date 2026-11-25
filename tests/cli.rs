@@ -826,7 +826,15 @@ fn copies_are_told_by_what_is_in_them() {
     b.put("game/art/ICON_Star.png", &art(2));
     b.put("game/art/Post.fbx", &fixture::cube(50.0, 900.0, 100.0, 1.0, false, false));
     b.put("game/art/renamed.png", &art(1));
-    b.put("game/art/Star_Own.png", &art(5));
+    // called as the library's, and another picture
+    b.put("lib/ui/a-pack/ICON_Sun.png", &art(3));
+    b.put("game/art/ICON_Sun.png", &art(4));
+    // nothing can be read in these, and the name alone could be either
+    b.put("lib/models/a-pack/FBX/Blob.fbx", b"x");
+    b.put("lib/models/b-pack/GLB/Blob.glb", b"yy");
+    b.put("game/art/Blob.obj", b"zzz");
+    b.put("lib/fonts/a-pack/Plain.ttf", &[b'a'; 5000]);
+    b.put("lib/fonts/b-pack/Plain.ttf", &[b'b'; 5000]);
     b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
     b.ok(&["add", b.dir.join("game").to_str().unwrap(), "--name", "mygame", "--game"]);
     b.ok(&["index"]);
@@ -835,6 +843,14 @@ fn copies_are_told_by_what_is_in_them() {
     assert_eq!(o.matches("ICON_Star").count(), 2, "{o}");
     assert!(!o.contains("Night"), "one picture under two names is one answer: {o}");
     assert!(has("b-pack").contains("in game: mygame"), "{o}");
+    assert!(has("a-pack").contains("in game: mygame"), "the same file, renamed: {o}");
+    assert!(!o.contains("has:"), "{o}");
+    let o = b.ok(&["find", "sun"]);
+    assert!(o.lines().any(|l| l.contains("a-pack") && !l.contains("in game")) && o.lines().any(|l| l.contains("  mygame  ")), "{o}");
+    let o = b.ok(&["find", "blob"]);
+    assert!(o.matches("  Blob  ").count() == 3 && o.matches("in game").count() == 1, "{o}");
+    b.ok(&["get", "ICON_Night_Star", b.dir.join("got").to_str().unwrap(), "--related"]);
+    assert_eq!(std::fs::read_dir(b.dir.join("got")).unwrap().filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|e| e == "png")).count(), 1);
     let o = b.ok(&["show", "ICON_Night_Star"]);
     assert!(o.contains("  copy  ") && o.contains("b-pack"), "{o}");
     let o = b.ok(&["find", "icon star", "-p", "c-pack"]);
@@ -846,4 +862,8 @@ fn copies_are_told_by_what_is_in_them() {
     // nothing changed, nothing read again
     let o = b.ok(&["index"]);
     assert!(!o.contains("to measure") && !o.contains("compared"), "{o}");
+    // sums lost: made again, and used
+    std::fs::remove_file(b.dir.join("home/sums.tsv")).unwrap();
+    assert!(b.ok(&["index"]).contains("compared"));
+    assert_eq!(b.ok(&["find", "plain", "-k", "font"]).matches("  Plain  ").count(), 2);
 }
