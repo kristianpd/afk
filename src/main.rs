@@ -12,6 +12,7 @@ mod fit;
 mod get;
 mod index;
 mod kin;
+mod learn;
 mod project;
 mod same;
 mod search;
@@ -63,6 +64,7 @@ const REST: &str = "  afk find \"guard tower\" \"sandbag wall\"   search; each q
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
       --related   with its other states and its parts (the wreck, the open lid, the wheels)
   afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   (experimental) a whole project for another engine; Unity prefabs and scenes become Godot scenes
+  afk learn FILE.unitypackage... [-p PACK]   read which picture each model of a pack wears, for models taken out of it without (the pack: its folder's name)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
       --within 0.1  or how close in metres
@@ -161,6 +163,22 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             need(1, "show ID...")?;
             let ix = Index::open()?;
             for w in &a.words { let r = ix.rec(named(a, &ix, w)?); show(&ix, &r, a.on("json"), out); }
+        }
+        "learn" => {
+            need(1, "learn FILE.unitypackage... [-p PACK]")?;
+            if a.on("pack") && a.words.len() > 1 { return Err("-p names one package's pack".into()); }
+            let mut bad = 0;
+            for w in &a.words {
+                let p = Path::new(w);
+                let pack = a.get("pack").map(String::from).or_else(|| Some(std::path::absolute(p).ok()?.parent()?.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+                match learn::learn(p, &pack) {
+                    Ok(0) => { let _ = writeln!(out, "{pack}: nothing in it says what its models wear"); }
+                    Ok(n) => { let _ = writeln!(out, "{pack}: what {n} models wear"); }
+                    Err(e) => { eprintln!("afk: {e}"); bad += 1; }
+                }
+            }
+            let _ = writeln!(out, "afk index measures them again");
+            if bad > 0 { return Ok(2); }
         }
         "migrate" => { need(2, "migrate PROJECT|FILE.unitypackage DEST --to ENGINE")?; carry(a, out)?; }
         "collider" => { need(1, "collider ID|FILE")?; fit_collider(a, out)?; }

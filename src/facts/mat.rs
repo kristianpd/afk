@@ -193,7 +193,7 @@ pub fn from_unity(text: &str) -> Result<Mat, String> {
     let known = urp || shader.contains("0000000000000000f000000000000000");
     if !known { m.shader = Some(guid(&shader).map(|g| format!("guid:{g}")).unwrap_or_else(|| "its own".into())); }
     let base = if urp { t(&["_BaseMap", "_MainTex"]) } else { t(&["_MainTex", "_BaseMap", "_BaseColorMap", "_Albedo", "_Albedo_Map", "_Texture", "_Base_Texture"]) }
-        .or_else(|| if known { None } else { tex.iter().find(|x| { let k = x.0.to_ascii_lowercase(); !x.1.is_empty() && ["albedo", "base", "main", "diffuse"].iter().any(|w| k.contains(w)) && !k.contains("mask") }) });
+        .or_else(|| if known { None } else { tex.iter().find(|x| { let k = x.0.to_ascii_lowercase(); !x.1.is_empty() && ["albedo", "base", "main", "diffuse", "colormap", "texture_map", "leaf_texture", "trunk_texture", "texture_side"].iter().any(|w| k.contains(w)) && !k.contains("mask") }) });
     if let Some(x) = base { m.base_tex = Some(name(x)); m.uv = [x.2[0], x.2[1], x.2[2], 1.0 - x.2[1] - x.2[3]]; }
     if let Some(v) = if urp { c(&["_BaseColor", "_Color"]) } else { c(&["_Color", "_BaseColor", "_Color_Tint"]) } { m.base.copy_from_slice(&v[..4]); }
     m.normal = t(&["_BumpMap", "_NormalMap", "_Normal_Map"]).map(name);

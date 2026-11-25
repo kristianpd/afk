@@ -58,9 +58,9 @@ impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.
 
 // ---- a .unitypackage: a gzipped tar of guid/asset, guid/asset.meta and guid/pathname
 
-struct Gz { f: std::fs::File, buf: Vec<u8>, at: usize, end: usize, state: Box<miniz_oxide::inflate::stream::InflateState>, over: bool }
+pub(crate) struct Gz { f: std::fs::File, buf: Vec<u8>, at: usize, end: usize, state: Box<miniz_oxide::inflate::stream::InflateState>, over: bool }
 impl Gz {
-    fn open(p: &Path) -> Result<Gz, String> {
+    pub(crate) fn open(p: &Path) -> Result<Gz, String> {
         let bad = |e: &str| format!("{}: {e}", p.display());
         let mut f = std::fs::File::open(p).map_err(|e| bad(&e.to_string()))?;
         let mut h = [0u8; 10];

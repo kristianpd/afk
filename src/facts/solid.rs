@@ -5,7 +5,7 @@ use super::mat::{Alpha, Mat};
 use crate::art::Pic;
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Tri { pub p: [[f32; 3]; 3], pub uv: [[f32; 2]; 3], pub mat: usize }
 /// Metres, y up. A corner's place on its picture is counted from the picture's top left.
 #[derive(Clone, Debug, Default)]
