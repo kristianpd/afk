@@ -670,7 +670,7 @@ mesh = SubResource("Mesh_none")
         std::fs::write(d.join("red.tres"), "[gd_resource type=\"StandardMaterial3D\" format=3]\n[resource]\nalbedo_color = Color(1, 0, 0, 1)\n").unwrap();
         let scene = |name: &str, over: &str| {
             let f = d.join(name);
-            std::fs::write(&f, format!("[gd_scene format=3]\n[ext_resource type=\"PackedScene\" path=\"res://box.fbx\" id=\"1\"]\n[ext_resource type=\"Material\" path=\"res://red.tres\" id=\"2\"]\n[node name=\"A\" type=\"Node3D\"]\n[node name=\"rig\" instance=ExtResource(\"1\") parent=\".\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0)\n{over}")).unwrap();
+            std::fs::write(&f, format!("[gd_scene format=3]\n[ext_resource type=\"PackedScene\" path=\"res://box.fbx\" id=\"1\"]\n[ext_resource type=\"Material\" path=\"res://red.tres\" id=\"2\"]\n[node name=\"A\" type=\"Node3D\"]\n[node name=\"rig\" instance=ExtResource(\"1\") parent=\".\"]\n{}{over}", if over.starts_with("transform") { "" } else { "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0)\n" })).unwrap();
             let c = Cache::default();
             let a = read(&f, &c).unwrap();
             (a.size, a.tris, solid(&f, &c))
@@ -683,6 +683,20 @@ mesh = SubResource("Mesh_none")
         assert_eq!(worn(&s), ["paint", "paint", "two"]);
         let on = "[node name=\"Cube\" parent=\"rig/Root\"]\nsurface_material_override/1 = ExtResource(\"2\")\n";
         assert_eq!(worn(&scene("worn.tscn", on).2.unwrap()), ["paint", "paint", "red"]);
+        assert_eq!(worn(&scene("cover.tscn", &on.replace("surface_material_override/1", "material_override")).2.unwrap()), ["red", "red", "red"]);
+        // turned inside out it still faces out
+        let flat = |s: &Solid| { let [a, b, c] = s.tris[0].p; let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k])); [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]].map(|x| x.round()) };
+        let (a, b) = (flat(&s), flat(&scene("mirror.tscn", "transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)\n").2.unwrap()));
+        assert_eq!([-a[0], a[1], a[2]].map(|x| x + 0.0), b.map(|x| x + 0.0));
+        // Godot writes a name with a dot as one with an underscore
+        let b = std::fs::read(d.join("box.fbx")).unwrap();
+        let at = b.windows(9).position(|w| w == b"S\x04\0\0\0Cube").unwrap();
+        let mut z = b.clone();
+        z[at + 6] = b'.';
+        std::fs::write(d.join("box.fbx"), z).unwrap();
+        let (_, n, s) = scene("dot.tscn", "[node name=\"C_be\" parent=\"rig/Root\"]\nvisible = false\n");
+        assert_eq!((n, s.is_err()), (0, true));
+        std::fs::write(d.join("box.fbx"), b).unwrap();
         // one with no material of its own has a surface all the same
         std::fs::rename(d.join("box.fbx"), d.join("kept.fbx")).unwrap();
         std::fs::rename(d.join("bare.fbx"), d.join("box.fbx")).unwrap();

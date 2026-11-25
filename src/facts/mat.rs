@@ -386,6 +386,14 @@ mod tests {
         let s = from_godot("[gd_resource type=\"ShaderMaterial\" format=3]\n[ext_resource type=\"Shader\" path=\"res://s.gdshader\" id=\"1\"]\n[ext_resource type=\"Texture2D\" path=\"res://b.png\" id=\"2\"]\n[resource]\nshader = ExtResource(\"1\")\nshader_parameter/Main_Texture = ExtResource(\"2\")\nshader_parameter/Smoothness = 0.25\nshader_parameter/Wind = 3.0\n").unwrap();
         assert_eq!((s.base_tex.as_deref(), s.rough, s.shader.as_deref(), &s.left[..]), (Some("res://b.png"), 0.75, Some("res://s.gdshader"), &["Wind".to_string()][..]));
     }
+    #[test]
+    fn a_shader_of_one_picture_is_that_colour() {
+        let s = |l: &[&str]| shader_picture(&format!("[gd_resource type=\"VisualShader\" format=3]\n{}", l.iter().enumerate().map(|(k, p)| format!("[ext_resource type=\"Texture2D\" path=\"res://{p}\" id=\"{k}\"]\n")).collect::<String>()));
+        assert_eq!(s(&["bark.png", "bark.png"]).as_deref(), Some("res://bark.png"));
+        assert_eq!(s(&["bark.png", "bark_normal.png"]).as_deref(), Some("res://bark.png"));
+        assert_eq!(s(&["bark.png", "leaf.png"]), None);
+        assert_eq!(s(&[]), None);
+    }
     pub const U: &str = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  serializedVersion: 6\n  m_Name: Crate\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n  m_ShaderKeywords: _EMISSION _NORMALMAP\n  m_SavedProperties:\n    serializedVersion: 3\n    m_TexEnvs:\n    - _BumpMap:\n        m_Texture: {fileID: 2800000, guid: 11111111111111111111111111111111, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: 22222222222222222222222222222222, type: 3}\n        m_Scale: {x: 2, y: 4}\n        m_Offset: {x: 0.5, y: 0.25}\n    - _MetallicGlossMap:\n        m_Texture: {fileID: 2800000, guid: 33333333333333333333333333333333, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    - _DetailMask:\n        m_Texture: {fileID: 0}\n    m_Floats:\n    - _BumpScale: 0.7\n    - _Cutoff: 0.3\n    - _Glossiness: 0.4\n    - _Mode: 1\n    m_Colors:\n    - _Color: {r: 1, g: 0.5, b: 0.25, a: 1}\n    - _EmissionColor: {r: 4, g: 2, b: 0, a: 1}\n";
     #[test]
     fn unity_is_read_and_written() {

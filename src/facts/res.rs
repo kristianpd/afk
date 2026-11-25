@@ -402,6 +402,7 @@ pub mod tests {
     }
     #[test]
     fn damage_never_panics() {
+        for o in ["[", "{1:", "{"] { let t = o.repeat(90_000); let (mut e, mut u) = (vec![], vec![]); let _ = T { s: &t, at: 0, left: 100_000, ext: &mut e, sub: &mut u }.value(0); }
         let b = square(true);
         for n in 0..b.len() { let _ = surfaces(&b[..n]); }
         for n in 4..b.len() { for x in [0, 0x7f, 0xff] { let mut c = b.clone(); c[n] = x; let _ = surfaces(&c); } }
