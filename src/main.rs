@@ -117,6 +117,9 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             for p in &g.copied { let _ = writeln!(out, "copied {}", p.display()); }
             for p in &g.kept { let _ = writeln!(out, "already there {}", p.display()); }
             for m in &g.missing { let _ = writeln!(out, "not found in the pack: {m}"); }
+            if !g.missing.is_empty() { let _ = writeln!(out, "  what it has: afk list {} -k texture", r.pack); }
+            if g.rooted && !dest.join("project.godot").exists() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is the project's root"); }
+            for (f, n) in [("x100?", "100"), ("x0.01?", "0.01")] { if r.has(f) { let _ = writeln!(out, "likely saved at the wrong scale: import it scaled by {n}"); } }
             credit(dest, &g.credit)?;
             let _ = writeln!(out, "credit {}: {}", dest.join("CREDITS.md").display(), g.credit);
         }

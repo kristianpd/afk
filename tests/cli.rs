@@ -127,7 +127,10 @@ fn godot_get(name: &str, project: bool) {
     b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
     b.ok(&["index"]);
     let o = b.ok(&["get", &b.id("hut"), "art"]);
+    assert!(o.contains("project's root"), "{o}");
     for f in ["Prefabs/Hut.tscn", "Meshes/hut.res", "Mat/wood.tres", "Tex/wood.png"] { assert!(b.dir.join("game/art").join(f).is_file(), "{f}: {o}"); }
+    b.put("game/proj/project.godot", b"");
+    assert!(!b.ok(&["get", &b.id("hut"), "proj"]).contains("project's root"));
     assert!(!b.dir.join("secret.gd").exists() && !b.dir.join("game/secret.gd").exists() && !o.contains("copied art/../"), "{o}");
 }
 

@@ -5,7 +5,7 @@ use crate::search::Index;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-pub struct Got { pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub missing: Vec<String>, pub credit: String }
+pub struct Got { pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub missing: Vec<String>, pub rooted: bool, pub credit: String }
 
 pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) -> Result<Got, String> {
     let src = sources().into_iter().find(|s| s.name == r.src).ok_or("its source folder is no longer listed")?;
@@ -68,7 +68,7 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
     let pack = pack_dir(&src.path, main, &r.pack);
     let licence = std::fs::read_dir(&pack).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).find(|n| { let n = n.to_lowercase(); n.contains("licen") || n.contains("eula") || n == "pack.md" })).unwrap_or(None);
     let credit = format!("- {} from {}{}", r.name, r.pack, licence.map(|l| format!(" (see {} in the pack)", l)).unwrap_or_else(|| " (licence not found in the pack)".into()));
-    Ok(Got { copied, kept, missing, credit })
+    Ok(Got { copied, kept, missing, rooted: has(main, "tscn"), credit })
 }
 pub fn pack_dir(root: &Path, rel: &str, pack: &str) -> PathBuf {
     let mut d = root.to_path_buf();
