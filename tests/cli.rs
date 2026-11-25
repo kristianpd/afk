@@ -745,6 +745,18 @@ fn a_package_is_carried_and_cannot_write_outside() {
 }
 
 #[test]
+fn a_sheet_shows_models_where_no_sprite_is_meant() {
+    let b = Box_::new("sheetkind");
+    b.library();
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    let o = b.ok(&["sheet", "guard tower", "-o", "../s.png"]);
+    assert!(o.contains("SM_Bld_GuardTower_01") && !o.contains("showing the closest"), "{o}");
+    let o = b.ok(&["sheet", "skull", "-o", "../s.png"]);
+    assert!(o.contains("ICON_Skull"), "{o}");
+    assert!(b.afk(&["sheet", "guard tower", "-k", "ui", "-o", "../s.png"]).1.contains("nothing"));
+}
+#[test]
 fn a_model_has_the_colours_of_the_file_that_shows_them() {
     let b = Box_::new("colours");
     b.put("lib/yard-pack/FBX/Barrow_01.fbx", &fixture::cube(50.0, 100.0, 100.0, 1.0, true, true));

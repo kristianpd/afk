@@ -489,14 +489,16 @@ fn textures(ix: &Index, recs: &[Rec]) -> Cache {
     c
 }
 /// The file of a model its triangles can be read from.
-fn meshed(r: &Rec) -> Option<PathBuf> { ["fbx", "glb", "gltf", "tscn", "obj"].iter().find_map(|e| built(r, e)) }
 fn surfaced(r: &Rec) -> Option<PathBuf> { built(r, "tres").or_else(|| built(r, "mat")) }
 fn solid(r: &Rec, c: &Cache) -> Result<(facts::solid::Solid, Vec<Option<std::sync::Arc<art::Pic>>>), String> {
-    let f = meshed(r).ok_or("no file of it that can be drawn")?;
-    let mut s = facts::solid(&f, c)?;
-    facts::worn::dress(&mut s, &f, &r.pack, c);
-    let p = facts::pics(&f, &s, &r.pack, c);
-    Ok((s, p))
+    let mut first = Err("no file of it that can be drawn".to_string());
+    for f in ["fbx", "glb", "gltf", "tscn", "obj"].iter().filter_map(|e| built(r, e)) {
+        let o = facts::solid(&f, c).map(|mut s| { facts::worn::dress(&mut s, &f, &r.pack, c); let p = facts::pics(&f, &s, &r.pack, c); (s, p) });
+        // the first with a picture to wear, else the first that can be read
+        if o.as_ref().is_ok_and(|o| o.1.iter().any(Option::is_some)) { return o; }
+        if first.is_err() { first = o; }
+    }
+    first
 }
 fn material(r: &Rec, c: &Cache) -> Result<(facts::mat::Mat, Option<std::sync::Arc<art::Pic>>), String> {
     let p = surfaced(r).ok_or("no tres or mat of it to show")?;
@@ -574,7 +576,12 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     for w in &a.words {
         let id = if w.len() == 8 && w.bytes().all(|b| b.is_ascii_hexdigit()) { ix.by_id(w) } else { vec![] };
         if !id.is_empty() { rows.extend(id); continue; }
-        let r = ix.find(w, &f, n);
+        let mut r = ix.find(w, &f, n);
+        // sprites are meant, unless none is it and something else is
+        if !a.on("kind") && r.verdict != "strong" {
+            let o = ix.find(w, &Filter { kind: None, ..filter(a, &ix)? }, n);
+            if r.hits.is_empty() || o.verdict == "strong" { r = o; }
+        }
         if matches!(r.verdict, "none" | "near" | "fair") { let _ = writeln!(out, "nothing has every word of {w}; showing the closest"); }
         rows.extend(r.hits.iter().map(|h| h.rec));
     }
@@ -860,7 +867,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
         let mut j = json(r, None);
         if matches!(r.kind.as_str(), "ui" | "texture") { if let Some(s) = picture(r).and_then(|p| art::load(&p).ok()).and_then(|p| art::sprite(&p)) { j.pop(); j += &format!(",\"sprite\":{{{}}}}}", s.json()); } }
         if r.kind == "material" { if let Ok((m, _)) = material(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"material\":{}}}", m.json()); } }
-        if r.kind == "model" { if let Some(Ok(s)) = meshed(r).map(|p| facts::solid(&p, &textures(ix, std::slice::from_ref(r)))) { j.pop(); j += &format!(",\"materials\":[{}]}}", s.mats.iter().map(|m| m.json()).collect::<Vec<_>>().join(",")); } }
+        if r.kind == "model" { if let Ok((s, _)) = solid(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"materials\":[{}]}}", s.mats.iter().map(|m| m.json()).collect::<Vec<_>>().join(",")); } }
         let _ = writeln!(out, "{j}");
         return;
     }
