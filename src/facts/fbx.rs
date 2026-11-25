@@ -298,6 +298,15 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
     let takes = takes.into_iter().map(|t| t.1).collect();
     Ok(Scene { geo, models, parent, inst, skin, unit, z_up, ms, textures, mats, uses, sort, morphs, takes, curves })
 }
+impl Geo {
+    /// Where a corner lies on the picture.
+    fn uv_of(&self, vi: usize, corner: usize) -> [f32; 2] {
+        let k = if self.corner { corner } else { vi };
+        let k = if self.uvix.is_empty() { k } else { self.uvix.get(k).copied().unwrap_or(0).max(0) as usize };
+        let q = |j: usize| self.uv.get(k.saturating_mul(2).saturating_add(j)).copied().unwrap_or(0.0) as f32;
+        [q(0), 1.0 - q(1)]
+    }
+}
 impl Scene {
     /// A node and what it lies in, from the top.
     fn line(&self, m: i64) -> Vec<i64> {
@@ -477,12 +486,6 @@ fn drawn(s: &Scene, g: i64, m: i64, out: &mut Vec<Tri>) {
             let p = [0, 1, 2].map(|i| ((w[i][0] * q(0) + w[i][1] * q(1) + w[i][2] * q(2) + w[i][3]) * s.unit) as f32);
             if s.z_up { [p[0], p[2], -p[1]] } else { p }
         };
-        let uv = |vi: usize, corner: usize| {
-            let k = if geo.corner { corner } else { vi };
-            let k = if geo.uvix.is_empty() { k } else { geo.uvix.get(k).copied().unwrap_or(0).max(0) as usize };
-            let q = |j: usize| geo.uv.get(k.saturating_mul(2).saturating_add(j)).copied().unwrap_or(0.0) as f32;
-            [q(0), 1.0 - q(1)]
-        };
         for (c, i) in geo.ix.iter().enumerate() {
             poly.push((if *i < 0 { !*i } else { *i } as usize, c));
             if *i >= 0 { continue; }
@@ -491,7 +494,7 @@ fn drawn(s: &Scene, g: i64, m: i64, out: &mut Vec<Tri>) {
             for j in 1..poly.len().saturating_sub(1) {
                 let t = if turn { [poly[0], poly[j + 1], poly[j]] } else { [poly[0], poly[j], poly[j + 1]] };
                 let p = t.map(|(v, _)| at(v));
-                if p.iter().flatten().all(|x| x.is_finite()) { out.push(Tri { p, uv: t.map(|(v, c)| uv(v, c)), mat }); }
+                if p.iter().flatten().all(|x| x.is_finite()) { out.push(Tri { p, uv: t.map(|(v, c)| geo.uv_of(v, c)), mat }); }
             }
             poly.clear();
             face += 1;
@@ -500,7 +503,12 @@ fn drawn(s: &Scene, g: i64, m: i64, out: &mut Vec<Tri>) {
 
 /// One mesh of a file: the names from the top down to it, the materials it uses in order, whether bones move it.
 /// `bone` is how far along its path the last bone is, if it hangs on one; `rig` how many of its path lie above the skeleton that moves it.
-pub struct Piece { pub path: Vec<String>, pub bone: Option<usize>, pub rig: Option<Vec<String>>, pub mesh: String, pub mats: Vec<String>, pub skinned: bool, pub scale: [f64; 3], pub tris: Vec<[[f32; 3]; 3]> }
+pub struct Piece { pub path: Vec<String>, pub bone: Option<usize>, pub rig: Option<Vec<String>>, pub mesh: String, pub mats: Vec<String>, pub skinned: bool, pub scale: [f64; 3], pub tris: Vec<[[f32; 3]; 3]>,
+    /// Which of its `slots` each triangle is, and where it lies on that one's picture. A slot is one of `mats` that has triangles.
+    pub faces: Vec<(usize, [[f32; 2]; 3])>, pub slots: Vec<usize>,
+    /// Where it stands in the file, in metres, y up.
+    pub place: M,
+}
 impl Piece {
     /// Where Godot puts it: what bones move lies in their skeleton, what hangs on one in a holder of its own name there.
     pub fn at(&self) -> Vec<String> {
@@ -526,15 +534,26 @@ pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool, f64), &'static str> {
             .reduce(|a, b| a.iter().zip(&b).take_while(|x| x.0 == x.1).map(|x| *x.0).collect()).map(|l| l.iter().map(|q| s.nm(q).to_string()).collect());
         let geo = &s.geo[g];
         let at = |i: usize| [0, 1, 2].map(|k| (geo.v.get(i.saturating_mul(3).saturating_add(k)).copied().unwrap_or(0.0) * s.unit) as f32);
-        let (mut tris, mut poly) = (Vec::new(), Vec::new());
-        for i in &geo.ix {
-            poly.push(if *i < 0 { !*i } else { *i } as usize);
+        let (mut tris, mut faces, mut poly, mut face) = (Vec::new(), Vec::new(), Vec::<(usize, usize)>::new(), 0);
+        let mats: Vec<String> = s.uses.get(m).into_iter().flatten().filter_map(|k| s.mats.get(*k)).map(|m| m.name.clone()).collect();
+        for (c, i) in geo.ix.iter().enumerate() {
+            poly.push((if *i < 0 { !*i } else { *i } as usize, c));
             if *i >= 0 { continue; }
-            for j in 1..poly.len().saturating_sub(1) { tris.push([at(poly[0]), at(poly[j]), at(poly[j + 1])]); }
+            let k = geo.mat.get(if geo.mat.len() == 1 { 0 } else { face }).copied().unwrap_or(0).max(0) as usize;
+            for j in 1..poly.len().saturating_sub(1) {
+                let t = [poly[0], poly[j], poly[j + 1]];
+                tris.push(t.map(|x| at(x.0)));
+                faces.push((if k < mats.len() { k } else { 0 }, t.map(|x| geo.uv_of(x.0, x.1))));
+            }
             poly.clear();
+            face += 1;
         }
+        let slots: Vec<usize> = if mats.is_empty() { vec![0] } else { (0..mats.len()).filter(|k| faces.iter().any(|f| f.0 == *k)).collect() };
+        for f in &mut faces { f.0 = slots.iter().position(|k| *k == f.0).unwrap_or(0); }
+        let w = s.place(*m);
+        let w: M = std::array::from_fn(|i| { let (r, n) = if s.z_up { [(0, 1.0), (2, 1.0), (1, -1.0)][i] } else { (i, 1.0) }; [w[r][0] * n, w[r][1] * n, w[r][2] * n, w[r][3] * n * s.unit] });
         let scale = s.models.get(m).and_then(|x| x.1.get(b"Lcl Scaling".as_slice())).and_then(|v| v.get(..3)?.try_into().ok()).unwrap_or([1.0; 3]);
-        Piece { path, bone, rig, scale, mesh: geo.name.clone(), tris, mats: s.uses.get(m).into_iter().flatten().filter_map(|k| s.mats.get(*k)).map(|m| m.name.clone()).collect(), skinned: s.skin.contains_key(g) }
+        Piece { path, bone, rig, scale, mesh: geo.name.clone(), tris, faces, slots, place: w, mats, skinned: s.skin.contains_key(g) }
     }).collect();
     Ok((out, s.z_up, s.unit))
 }

@@ -11,6 +11,8 @@ pub mod res;
 pub mod worn;
 pub mod solid;
 pub mod sound;
+pub mod thing;
+pub mod unity;
 use std::path::Path;
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -51,7 +53,7 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "mat" | "wav" => 2, "png" | "tga" => 4, "fbx" | "glb" | "gltf" | "obj" => 5, "tscn" => 7, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "mat" | "wav" => 2, "png" | "tga" => 4, "fbx" | "glb" | "gltf" | "obj" => 5, "tscn" => 7, "prefab" | "unity" => 1, _ => 0 } }
 /// A print as it is kept in a line.
 pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<[u8; 32]> {
@@ -98,6 +100,7 @@ pub fn solid(path: &Path, c: &godot::Cache) -> Result<solid::Solid, String> {
         "fbx" => fbx::solid(&bytes(path)?).map_err(|e| e.into()),
         "glb" | "gltf" => gltf::solid(path),
         "tscn" => godot::solid(path, c),
+        "prefab" => unity::solid(path, c),
         "obj" => Ok(solid::Solid { tris: media::obj_mesh(path)?.into_iter().flat_map(|g| g.1).map(|t| solid::Tri { p: t.map(|p| p.map(|x| x as f32)), uv: [[0.0; 2]; 3], mat: usize::MAX }).collect(), ..Default::default() }),
         _ => Err("no triangles can be read from it".into()),
     }
@@ -108,6 +111,7 @@ pub fn pics(path: &Path, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Pics
     s.mats.iter().map(|m| {
         let t = m.base_tex.as_deref()?;
         if let Some(i) = t.strip_prefix("image:") { return c.inside(path, i.parse().ok()?); }
+        if let Some(g) = t.strip_prefix("guid:") { return c.pic(c.guids(path).get(g)?); }
         if let Some(r) = t.strip_prefix("res://") {
             let f = (!r.split('/').any(|x| x == "..")).then(|| godot::root(path, r, c).join(r)).filter(|f| f.is_file());
             return c.pic(&f.or_else(|| c.texture(pack, t))?);
@@ -207,6 +211,7 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
             if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big a scene".into()); }
             Ok(Facts { parts: godot::beside(&String::from_utf8_lossy(&bytes(path)?)).unwrap_or_default(), ..Default::default() })
         }
+        "prefab" if what != "scene" => unity::whole(path, cache).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)),
         "tscn" => godot::read(path, cache).map(|f| match solid(path, cache) { Ok(mut s) => shaped(path, f, &mut s, pack, cache), _ => f }),
         _ => media::read(path, ext).map(|f| described(path, ext, f)),
     };

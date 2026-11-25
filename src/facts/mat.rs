@@ -337,6 +337,11 @@ pub fn from_gltf(j: &Json) -> Vec<Mat> {
 }
 
 impl Mat {
+    /// A shader changed for another keeps the pictures of the one before: its colour picture is the first that is there.
+    pub fn settle(&mut self, there: impl Fn(&str) -> bool) {
+        let others = std::mem::take(&mut self.others);
+        if self.base_tex.as_deref().is_some_and(|t| !there(t)) { if let Some((t, uv)) = others.into_iter().find(|o| there(&o.0)) { self.base_tex = Some(t); self.uv = uv; } }
+    }
     /// Every texture it uses, and what for.
     pub fn textures(&self) -> Vec<(&'static str, &str)> {
         [("colour", self.base_tex.as_deref()), ("normal", self.normal.as_deref()), ("metal", self.metal_tex.as_ref().map(|s| s.tex.as_str())), ("roughness", self.rough_tex.as_ref().map(|s| s.tex.as_str())),

@@ -17,7 +17,7 @@ pub struct Cache {
     textures: HashMap<String, BTreeMap<String, PathBuf>>,
     meant: Mutex<HashMap<(String, String), Option<PathBuf>>>,
     pics: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<Pic>>>>>>,
-    guids: Mutex<HashMap<PathBuf, Arc<HashMap<String, PathBuf>>>>,
+    projects: Mutex<HashMap<PathBuf, Arc<super::unity::Project>>>, roots: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
     solid: Mutex<HashMap<PathBuf, Arc<Vec<Surface>>>>,
     parts: Mutex<HashMap<PathBuf, Option<Arc<(Solid, Vec<fbx::Part>)>>>>,
     worn: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<super::worn::List>>>>>>,
@@ -88,12 +88,16 @@ impl Cache {
         cell.get_or_init(|| get().map(|p| Arc::new(art::points(&p, 256)))).clone()
     }
     /// Every file of a Unity project by its guid.
-    pub fn guids(&self, file: &Path) -> Arc<HashMap<String, PathBuf>> {
-        let Some(root) = unity_root(file) else { return Default::default() };
-        if let Some(g) = self.guids.lock().unwrap_or_else(|e| e.into_inner()).get(&root) { return g.clone(); }
-        let g = Arc::new(guids(&root));
-        self.guids.lock().unwrap_or_else(|e| e.into_inner()).insert(root, g.clone());
-        g
+    pub fn guids(&self, file: &Path) -> Arc<HashMap<String, PathBuf>> { self.project(file).map(|p| p.guid.clone()).unwrap_or_default() }
+    /// The Unity project a file is in.
+    pub fn project(&self, file: &Path) -> Option<Arc<super::unity::Project>> {
+        let dir = file.parent()?.to_path_buf();
+        let known = self.roots.lock().unwrap_or_else(|e| e.into_inner()).get(&dir).cloned();
+        let root = match known { Some(r) => r, None => { let r = unity_root(file); self.roots.lock().unwrap_or_else(|e| e.into_inner()).insert(dir, r.clone()); r } }?;
+        let mut m = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        // a project takes memory for as long as it is kept
+        if !m.contains_key(&root) && m.len() >= 12 { m.clear(); }
+        Some(m.entry(root.clone()).or_insert_with(|| Arc::new(super::unity::Project::new(Arc::new(guids(&root))))).clone())
     }
 }
 /// The outermost folder above that Unity keeps a `.meta` file for; where folders lost theirs, the project's `Assets`.
