@@ -462,3 +462,44 @@ fn a_kind_alone_is_listed() {
     assert!(c == 1 && o.contains("nothing matches") && !o.contains("in the library"), "{o}");
     assert_eq!(b.afk(&["find"]).0, 2, "with no kind either, it asks for words");
 }
+
+#[test]
+fn borders_set_by_hand_are_kept() {
+    let b = Box_::new("border");
+    b.put("lib/ui/hud-pack/Frames/SPR_Frame_Steel.png", &fixture::frame_png(64, 32, 6));
+    b.put("lib/ui/hud-pack/Frames/SPR_Frame_Rust.png", &fixture::frame_png(64, 32, 4));
+    b.put("lib/ui/hud-pack/Frames/SPR_Broken.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x40\0\0\0\x40");
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let bad = |v: &str, why: &str| { let (c, o) = b.afk(&["pick", "SPR_Frame_Steel", "--look", "hud", "--border", v]); assert!(c == 2 && o.contains(why), "{v}: {o}"); };
+    for v in ["8,8,8", "8,8,8,x", "8,8,8,8,8", "-1,8,8,8"] { bad(v, "left,top,right,bottom"); }
+    bad("40,4,30,4", "larger than the picture, 64x32");
+    bad("4,20,4,20", "larger than the picture, 64x32");
+    bad("18446744073709551615,1,1,1", "larger than the picture");
+    bad("32,4,32,4", "nothing to stretch");
+    let (c, o) = b.afk(&["pick", "SPR_Broken", "--look", "hud", "--border", "1,1,1,1"]);
+    assert!(c == 2 && o.contains("not a picture"), "{o}");
+    assert!(!b.dir.join("game/.afk/log.tsv").exists(), "nothing bad is picked");
+    b.ok(&["pick", "SPR_Frame_Steel", "--look", "hud", "--key", "panel", "--border", "20,10,8,4"]);
+    // a later word about it leaves them alone
+    b.ok(&["pick", "SPR_Frame_Steel", "--look", "hud", "--note", "wide"]);
+    b.ok(&["pick", "SPR_Frame_Rust", "--look", "hud"]);
+    let json = |d: &str| std::fs::read_to_string(b.dir.join(format!("game/{d}/sprites.json"))).unwrap();
+    b.ok(&["get", "--look", "hud", "small", "--side", "32"]);
+    let j = json("small");
+    let of = |j: &str, k: &str| j.lines().find(|l| l.starts_with(&format!("\"{k}\""))).unwrap().to_string();
+    assert!(of(&j, "panel").contains("\"px\":[32,16]") && of(&j, "panel").contains("\"across\":[10,4],\"down\":[5,2]"), "halved with the picture: {j}");
+    assert!(of(&j, "SPR_Frame_Rust").contains("\"across\":[2,2],\"down\":[2,2]"), "the guess, where nothing was said: {j}");
+    // with no side, only what has borders is made ready, at its own size
+    b.ok(&["get", "--look", "hud", "full"]);
+    assert!(json("full").contains("\"across\":[20,8],\"down\":[10,4]") && !json("full").contains("Rust"), "{}", json("full"));
+    // so small that nothing is left between them: said, not hidden
+    let o = b.ok(&["get", "--look", "hud", "tiny", "--side", "2"]);
+    assert!(o.contains("panel: its borders leave nothing to stretch at 2x1"), "{o}");
+    // the log is only text
+    let log = b.dir.join("game/.afk/log.tsv");
+    let t = std::fs::read_to_string(&log).unwrap() + &format!("1\tpick\t{}\tx\tbad\t\tk\t16\t18446744073709551615,9,9,9\n", b.id("rust frame"));
+    std::fs::write(&log, t).unwrap();
+    b.ok(&["get", "--look", "bad", "bad"]);
+    assert!(json("bad").contains("\"across\":[1,1]"), "{}", json("bad"));
+}

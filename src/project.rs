@@ -48,9 +48,14 @@ pub fn rejected(dir: Option<&Path>) -> HashSet<String> {
 
 /// A look is a named set of picks, such as `hud` or `desert`. Picks are suggestions until somebody approves them.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Pick { pub id: String, pub look: String, pub name: String, pub note: String, pub approved: bool, pub key: String, pub side: usize }
+pub struct Pick { pub id: String, pub look: String, pub name: String, pub note: String, pub approved: bool, pub key: String, pub side: usize, pub border: Option<[usize; 4]> }
 /// Letters, digits, - and _ only.
 pub fn plain(s: &str) -> String { s.chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).collect() }
+/// `left,top,right,bottom` in pixels.
+pub fn border(s: &str) -> Option<[usize; 4]> {
+    let v: Vec<usize> = s.split(',').map(|n| n.trim().parse().ok()).collect::<Option<_>>()?;
+    v.try_into().ok()
+}
 pub fn picks(dir: Option<&Path>, look: Option<&str>) -> Vec<Pick> {
     let mut v: Vec<Pick> = Vec::new();
     let t = dir.and_then(|d| std::fs::read_to_string(d.join("log.tsv")).ok()).unwrap_or_default();
@@ -60,12 +65,13 @@ pub fn picks(dir: Option<&Path>, look: Option<&str>) -> Vec<Pick> {
         // the log is plain text anybody may have written, and a key becomes a file name
         let key = c.get(6).map(|k| plain(k)).unwrap_or_default();
         let side = c.get(7).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let border = c.get(8).and_then(|s| border(s)).filter(|b| b.iter().all(|n| *n <= 16384));
         let old = v.iter().position(|p| p.id == c[2] && p.look == c[4]);
         match (c[1], old) {
             ("unpick", Some(i)) => { v.remove(i); }
             ("unpick", None) => {}
-            (verb, Some(i)) => { if verb == "approve" { v[i].approved = true; } if !c[5].is_empty() { v[i].note = c[5].into(); } if !key.is_empty() { v[i].key = key; } if side > 0 { v[i].side = side; } }
-            (verb, None) => v.push(Pick { id: c[2].into(), look: c[4].into(), name: c[3].into(), note: c[5].into(), approved: verb == "approve", key, side }),
+            (verb, Some(i)) => { if verb == "approve" { v[i].approved = true; } if !c[5].is_empty() { v[i].note = c[5].into(); } if !key.is_empty() { v[i].key = key; } if side > 0 { v[i].side = side; } if border.is_some() { v[i].border = border; } }
+            (verb, None) => v.push(Pick { id: c[2].into(), look: c[4].into(), name: c[3].into(), note: c[5].into(), approved: verb == "approve", key, side, border }),
         }
     }
     v.retain(|p| look.is_none_or(|l| l == p.look));

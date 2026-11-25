@@ -49,6 +49,8 @@ const HELP: &str = "afk, the asset finder kit
   afk unreject ID         show it again
   afk pick ID... --look L [--note TEXT]   put it in one of this game's looks (hud, desert); unpick takes it out
       --key NAME  the file name it gets   --side 128  the size it is made ready at
+      --border 12,8,12,8      its stretch borders (left,top,right,bottom in the original picture's pixels) when the guess
+                  is wrong; get --look cuts and shrinks them with the picture into sprites.json (--force if it is there already)
       pick --look L -         many at once from stdin, one a line: name TAB key TAB side TAB note (all but the name may be left out)
   afk approve ID... --look L              the owner's yes to a pick
   afk board [LOOK]        the looks and what is in them   (-o FILE.png for pictures; find --like L prefers its packs)
@@ -67,7 +69,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "credits"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits"];
         let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -160,16 +162,15 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let ix = Index::open()?;
             let (dest, ids) = a.words.split_last().ok_or("where to?")?;
             let dest = Path::new(dest);
-            // each asset, the name it goes by, and the longest side it is made ready at
             let all = side(a)?;
-            let mut todo: Vec<(Rec, String, Option<usize>)> = Vec::new();
-            for w in ids { let r = ix.rec(named(a, &ix, w)?); todo.push((r.clone(), project::plain(&r.name), all)); }
+            let mut todo: Vec<Todo> = Vec::new();
+            for w in ids { let r = ix.rec(named(a, &ix, w)?); todo.push((r.clone(), project::plain(&r.name), all, None)); }
             for p in look.iter().flatten() {
                 let r = ix.rec(one(&ix, &p.id)?);
                 let key = if p.key.is_empty() { project::plain(&r.name) } else { p.key.clone() };
-                todo.push((r, key, if p.side > 0 { Some(p.side) } else { all }));
+                todo.push((r, key, if p.side > 0 { Some(p.side) } else { all }, p.border));
             }
-            let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && matches!(r.kind.as_str(), "ui" | "texture"));
+            let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s, b)| (s.is_some() || b.is_some()) && matches!(r.kind.as_str(), "ui" | "texture"));
             for (r, ..) in plain { get_one(a, &ix, &r, dest, out)?; }
             if !ready.is_empty() { get_ready(a, &ready, dest, out)?; }
             if look.is_some() && ids.is_empty() {
@@ -219,42 +220,58 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
 fn pick(a: &Args, ix: &Index, cmd: &str, look: &str, [w, key, side, note]: [&str; 4], out: &mut String) -> Result<(), String> {
     if key != project::plain(key) { return Err(format!("--key {key}: letters, digits, - and _")); }
     let side = if side.is_empty() { None } else { Some(pixels(side)?) }.map(|s| s.to_string()).unwrap_or_default();
-    let more: &[&str] = if key.is_empty() && side.is_empty() { &[] } else { &[key, &side] };
+    let border = a.get("border").unwrap_or("");
+    let mut more = vec![key, &side, border];
+    while more.last().is_some_and(|m| m.is_empty()) { more.pop(); }
     // a pick can be taken out by the key it was given
     let keyed = if cmd == "pick" { None } else { project::picks(project::find().as_deref(), Some(look)).into_iter().find(|p| p.key == w) };
     let r = ix.rec(match keyed { Some(p) => one(ix, &p.id)?, None => named(a, ix, w)? });
-    project::note(cmd, &format!("{:08x}", r.id), &r.name, look, note, more)?;
+    if !border.is_empty() { check_border(&r, border, side.parse().unwrap_or(8192))?; }
+    project::note(cmd, &format!("{:08x}", r.id), &r.name, look, note, &more)?;
     let _ = writeln!(out, "{cmd} {} in {look}", r.name);
+    Ok(())
+}
+fn check_border(r: &Rec, s: &str, side: usize) -> Result<(), String> {
+    let bad = |e: &str| format!("{}: --border {s} {e}", r.name);
+    let b = project::border(s).ok_or(bad("is not left,top,right,bottom in pixels"))?;
+    let p = art::load(&picture(r).ok_or("no PNG of it")?).map_err(|e| format!("{}: {e}", r.name))?;
+    if b[0].saturating_add(b[2]) > p.w || b[1].saturating_add(b[3]) > p.h { return Err(bad(&format!("is larger than the picture, {}x{}", p.w, p.h))); }
+    let (q, f) = art::ready(&p, side, Some(b)).ok_or("nothing is drawn in it")?;
+    if f.across.is_none() || f.down.is_none() { return Err(bad(&format!("leaves nothing to stretch at {}x{}", q.w, q.h))); }
     Ok(())
 }
 fn pixels(s: &str) -> Result<usize, String> { s.parse().ok().filter(|s| (1..=8192).contains(s)).ok_or(format!("--side {s}: pixels, 1 to 8192")) }
 fn side(a: &Args) -> Result<Option<usize>, String> { a.get("side").map(pixels).transpose() }
+/// An asset, the name it goes by, the longest side it is made ready at, and borders set by hand.
+type Todo = (Rec, String, Option<usize>, Option<[usize; 4]>);
 /// Sprites cut to what is drawn and made smaller, with sprites.json to say what each can be used as.
-fn get_ready(a: &Args, todo: &[(Rec, String, Option<usize>)], dest: &Path, out: &mut String) -> Result<(), String> {
+fn get_ready(a: &Args, todo: &[Todo], dest: &Path, out: &mut String) -> Result<(), String> {
     let mut keys = std::collections::HashSet::new();
-    for (r, k, _) in todo { if !keys.insert(k) { return Err(format!("two sprites would be called {k} ({}): give each a --key", r.name)); } }
+    for (r, k, ..) in todo { if !keys.insert(k) { return Err(format!("two sprites would be called {k} ({}): give each a --key", r.name)); } }
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let list = dest.join("sprites.json");
     let mut have: BTreeMap<String, String> = BTreeMap::new();
     for l in std::fs::read_to_string(&list).unwrap_or_default().lines() {
         if let Some((k, v)) = l.trim().trim_end_matches(',').strip_prefix('"').and_then(|l| l.split_once("\": ")) { have.insert(k.into(), v.into()); }
     }
-    let mut got: Vec<Result<String, String>> = todo.iter().map(|_| Err(String::new())).collect();
-    util::par(todo, util::threads().min(8), |(r, k, s): &(Rec, String, Option<usize>)| {
+    let mut got: Vec<Result<(String, String), String>> = todo.iter().map(|_| Err(String::new())).collect();
+    util::par(todo, util::threads().min(8), |(r, k, s, b): &Todo| {
         let to = dest.join(format!("{k}.png"));
         if to.exists() && !a.on("force") { return Err(format!("already there {}", to.display())); }
-        let go = || -> Result<String, String> {
+        let go = || -> Result<(String, String), String> {
             let p = art::load(&picture(r).ok_or("no PNG of it")?)?;
-            let (p, f) = art::ready(&p, s.unwrap_or(8192)).ok_or("nothing is drawn in it")?;
+            let (p, f) = art::ready(&p, s.unwrap_or(8192), *b).ok_or("nothing is drawn in it")?;
             std::fs::write(&to, art::encode(&p)).map_err(|e| e.to_string())?;
-            Ok(format!("{{\"id\":\"{:08x}\",\"of\":{},\"px\":[{},{}],{}}}", r.id, json_str(&r.name), p.w, p.h, f.json()))
+            let lost = b.is_some() && (f.across.is_none() || f.down.is_none());
+            let say = if lost { format!("{k}: its borders leave nothing to stretch at {}x{}\n", p.w, p.h) } else { String::new() };
+            Ok((format!("{{\"id\":\"{:08x}\",\"of\":{},\"px\":[{},{}],{}}}", r.id, json_str(&r.name), p.w, p.h, f.json()), say))
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())).map_err(|e| format!("{}: {e}", r.name))
     }, |i, g| got[i] = g);
     let mut n = 0;
-    for ((r, k, _), g) in todo.iter().zip(got) {
+    for ((r, k, ..), g) in todo.iter().zip(got) {
         match g {
-            Ok(j) => { have.insert(k.clone(), j); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; }
+            Ok((j, say)) => { have.insert(k.clone(), j); n += 1; out.push_str(&say); credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; }
             Err(e) => { let _ = writeln!(out, "{e}"); }
         }
     }
@@ -288,7 +305,7 @@ fn draw(a: &Args, recs: &[Rec], sides: &[usize], out: &mut String) -> Result<(),
     util::par(recs, util::threads().min(8), |r: &Rec| {
         let go = || match picture(r) { None => Err("no PNG of it to show".to_string()), Some(p) => art::load(&p) };
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())) {
-            Ok(p) => { let t = art::sprite(&p).map(|s| s.text(&p)).unwrap_or("nothing drawn in it".into()); (Some(match art::ready(&p, cell * 2) { Some((q, _)) if !sides.is_empty() => q, _ => p.shrunk(cell * 2) }), t) }
+            Ok(p) => { let t = art::sprite(&p).map(|s| s.text(&p)).unwrap_or("nothing drawn in it".into()); (Some(match art::ready(&p, cell * 2, None) { Some((q, _)) if !sides.is_empty() => q, _ => p.shrunk(cell * 2) }), t) }
             Err(e) => (None, e),
         }
     }, |i, g| got[i] = g);

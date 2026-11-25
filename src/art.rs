@@ -221,8 +221,10 @@ pub fn sprite(p: &Pic) -> Option<Sprite> {
     Some(Sprite { drawn: [x0, y0, w, h], tint: grey * 100 >= a * 98 && colour.iter().all(|k| *k >= 190), colour, filled: a as f32 / 255.0 / (w * h) as f32, across, down, opaque, hole, about })
 }
 /// A sprite made ready for a game: cut to what is drawn, no side longer than `side`, and the borders it then has.
-pub fn ready(p: &Pic, side: usize) -> Option<(Pic, Sprite)> {
+/// `border`: left, top, right and bottom set by hand, in the pixels of `p`, instead of the guess.
+pub fn ready(p: &Pic, side: usize, border: Option<[usize; 4]>) -> Option<(Pic, Sprite)> {
     let mut s = sprite(p)?;
+    if let Some([l, t, r, b]) = border { (s.across, s.down, s.about) = (Some([l, r]), Some([t, b]), false); }
     let [x, y, w, h] = s.drawn;
     let mut c = Pic::new(w, h, [0; 4]);
     for j in 0..h { c.px[j * w..(j + 1) * w].copy_from_slice(&p.px[(y + j) * p.w + x..][..w]); }
@@ -232,7 +234,7 @@ pub fn ready(p: &Pic, side: usize) -> Option<(Pic, Sprite)> {
     for q in &mut c.px { if q[3] == 0 { *q = [s.colour[0], s.colour[1], s.colour[2], 0]; } }
     // rounded up, and always leaving something between the two to stretch
     let part = |b: Option<[usize; 2]>, off: [usize; 2], from: usize, to: usize| {
-        let b = b.map(|b| [0, 1].map(|i| ((b[i] - off[i]) * to).div_ceil(from)))?;
+        let b = b.map(|b| [0, 1].map(|i| (b[i].saturating_sub(off[i]) * to).div_ceil(from)))?;
         (b[0] + b[1] < to).then_some(b)
     };
     s.across = part(s.across, [x, right], w, c.w);
@@ -330,6 +332,16 @@ mod tests {
         assert!(sprite(&Pic::new(8, 8, [255, 255, 255, 0])).is_none());
     }
     #[test]
+    fn borders_by_hand_are_scaled_like_the_guess() {
+        // in the file's pixels: the 2 of air are cut off first, then the rest is halved
+        let (q, r) = ready(&panel(), 30, Some([8, 6, 12, 1])).unwrap();
+        assert_eq!((q.w, q.h, r.across, r.down), (30, 18, Some([3, 5]), Some([2, 0])));
+        let (_, g) = ready(&panel(), 30, Some([8, 8, 2, 2])).unwrap();
+        assert_eq!((g.across, g.down), { let (_, g) = ready(&panel(), 30, None).unwrap(); (g.across, g.down) });
+        // nothing that is drawn lies between them
+        assert_eq!(ready(&panel(), 60, Some([62, 8, 0, 2])).unwrap().1.across, None);
+    }
+    #[test]
     fn pictures_round_trip_and_damage_is_an_error() {
         let mut p = Pic::new(5, 3, [1, 2, 3, 255]);
         p.px[7] = [250, 128, 9, 255];
@@ -386,7 +398,7 @@ mod tests {
         // open on one side, it is no frame
         for y in 0..60 { for x in 60..80 { p.px[y * 80 + x] = [0; 4]; } }
         assert_eq!(sprite(&p).unwrap().hole, None, "open at a side");
-        let (q, r) = ready(&p, 30).unwrap();
+        let (q, r) = ready(&p, 30, None).unwrap();
         assert_eq!((q.w, q.h, r.drawn), (30, 30, [0, 0, 30, 30]));
     }
 }
