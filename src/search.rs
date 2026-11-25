@@ -137,16 +137,16 @@ impl Index {
         // a pair that names one thing ("guard tower" for guardtower) answers both of its words
         for (i, w) in q.iter().enumerate() {
             let mut list = self.meanings(w, &groups, f.plain);
-            let direct: usize = list.iter().filter(|(_, v)| *v >= 0.75).map(|(t, _)| self.term(*t).2).sum();
+            let direct: usize = list.iter().filter(|(_, v)| *v == 1.0).map(|(t, _)| self.term(*t).2).sum();
             for pair in [i.checked_sub(1).map(|p| format!("{}{w}", q[p])), q.get(i + 1).map(|n| format!("{w}{n}"))].into_iter().flatten() {
                 if let Some(t) = self.exact(&pair) { list.push((t, 1.0)); }
                 if !f.plain { for s in groups.get(&pair).into_iter().flatten() { if let Some(t) = self.exact(s) { list.push((t, 0.8)); } } }
             }
             // rarer words say more, within limits; a word nothing carries counts as a rare one
-            let rare = ((self.n as f32 + 1.0) / (direct as f32 + 1.0)).ln().clamp(1.0, 9.0) / 5.0;
-            let mut weight = 0.4 + rare;
+            let rare = ((self.n as f32 + 1.0) / (direct as f32 + 1.0)).ln().clamp(1.0, 9.0);
+            let mut weight = 0.7 + 0.06 * rare;
             let last = i + 1 == q.len();
-            if last && q.len() > 1 { weight *= 1.25; }
+            if last && q.len() > 1 { weight *= 1.15; }
             if words::kind_word(w) && q.len() > 1 { weight *= 0.35; }
             if list.is_empty() { unknown.push(w.clone()); }
             sum_w += weight;
@@ -185,8 +185,8 @@ impl Index {
         }
         let mut v: Vec<(u32, (f32, f32, u32))> = best.into_iter().collect();
         v.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then(a.1 .2.cmp(&b.1 .2)));
-        let designs = v.iter().filter(|x| x.1 .1 >= 0.5).count();
         let top = v.first().map(|x| x.1 .1).unwrap_or(0.0);
+        let designs = v.iter().filter(|x| x.1 .1 >= if top >= 0.75 { 0.75 } else { 0.5 }).count();
         let verdict = if top >= 0.75 { "strong" } else if top >= 0.5 { "fair" } else { "none" };
         if verdict == "none" { v.truncate(3); }
         v.truncate(want);

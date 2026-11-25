@@ -38,7 +38,7 @@ pub fn p(name: &'static str, v: Vec<V>) -> Nd {
     a.extend(v);
     Nd("P", a, vec![])
 }
-/// A box of w x h x d file units (a centimetre each unless `unit` says otherwise) on one model node.
+/// A box of w x h x d file units (a centimetre each unless `unit` says otherwise) on a node that doubles the width, under one that turns it a quarter, so width and depth change places.
 pub fn cube(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool) -> Vec<u8> {
     let mut v = Vec::new();
     for i in 0..8 { v.extend([if i & 1 > 0 { w } else { 0.0 }, if i & 2 > 0 { h } else { 0.0 }, if i & 4 > 0 { d } else { 0.0 }]); }
@@ -51,12 +51,14 @@ pub fn cube(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool) -> Vec<u8> 
             Nd("Geometry", vec![V::L(1), V::S("g"), V::S("Mesh")], vec![Nd("Vertices", vec![V::Ds(v)], vec![]), Nd("PolygonVertexIndex", vec![V::Is(ix)], vec![])]),
             Nd("Geometry", vec![V::L(5), V::S("g"), V::S("Mesh")], hull),
             Nd("Model", vec![V::L(2), V::S("Cube"), V::S("Mesh")], vec![Nd("Properties70", vec![], vec![p("Lcl Scaling", vec![V::D(2.0), V::D(1.0), V::D(1.0)])])]),
+            Nd("Model", vec![V::L(6), V::S("Root"), V::S("Null")], vec![Nd("Properties70", vec![], vec![p("Lcl Scaling", vec![V::D(1.0), V::D(1.0), V::D(1.0)]), p("Lcl Rotation", vec![V::D(0.0), V::D(90.0), V::D(0.0)])])]),
             Nd("Model", vec![V::L(3), V::S("UCX_Cube"), V::S("Mesh")], vec![]),
             Nd("Texture", vec![V::L(4)], vec![Nd("RelativeFilename", vec![V::S("..\\tex\\atlas.png")], vec![])]),
         ]),
         Nd("Connections", vec![], vec![
             Nd("C", vec![V::S("OO"), V::L(1), V::L(2)], vec![]),
             Nd("C", vec![V::S("OO"), V::L(5), V::L(3)], vec![]),
+            Nd("C", vec![V::S("OO"), V::L(2), V::L(6)], vec![]),
         ]),
     ];
     let mut o = b"Kaydara FBX Binary  \0\x1a\0".to_vec();

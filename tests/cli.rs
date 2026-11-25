@@ -49,7 +49,7 @@ fn find_measures_and_folds() {
     let b = Box_::new("find");
     b.library();
     let o = b.ok(&["find", "guard tower", "crate"]);
-    // node scale doubles the 0.5 m width
+    // node scale doubles the 0.5 m width, and the turned parent swaps it with the depth
     assert!(o.contains("SM_Bld_GuardTower_01  fort-pack  1.0x9.0x1.0m  12 tri  col: 1 mesh  twin  2 variants  [fbx]"), "{o}");
     assert!(!o.contains("GuardTower_02"), "variants are one result: {o}");
     assert!(o.contains("GuardTower_Destroyed_01  fort-pack") && o.contains("broken twin"), "{o}");
@@ -60,6 +60,15 @@ fn find_measures_and_folds() {
     assert!(b.ok(&["find", "guardtower"]).contains("GuardTower"));
     assert!(b.ok(&["find", "distant gun", "-k", "sound"]).contains("rifle_shot_far  noise-pack  sound  1.5s"));
     assert!(b.ok(&["find", "skull icon", "-k", "ui"]).contains("64x64px"));
+    let o = b.ok(&["find", "crate", "tower", "-b"]);
+    assert!(o.contains("GuardTower") && !o.contains("Crate"), "only things with a broken twin: {o}");
+    assert!(!b.ok(&["find", "crate"]).contains("twin"));
+    // a texture named like a model does not outrank it
+    b.put("lib/models/fort-pack/Textures/Crate.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\x01\0");
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "crate"]);
+    assert!(o.lines().nth(1).unwrap().contains("SM_Prop_Crate_01"), "{o}");
+    assert!(o.contains("texture"), "{o}");
     let o = b.ok(&["find", "guard tower", "-s", "2..4"]);
     assert!(o.contains("Destroyed") && !o.contains("Tower_01  fort-pack  1.0x9.0"), "{o}");
 }

@@ -199,7 +199,9 @@ mod tests {
 [ext_resource type="ArrayMesh" path="res://m/a.res" id="1_x"]
 [sub_resource type="BoxShape3D" id="Box_1"]
 [node name="A" type="Node3D"]
-[node name="Mesh" type="MeshInstance3D" parent="."]
+[node name="Group" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0)
+[node name="Mesh" type="MeshInstance3D" parent="Group"]
 transform = Transform3D(2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
 mesh = ExtResource("1_x")
 [node name="Body" type="StaticBody3D" parent="."]
@@ -207,8 +209,26 @@ mesh = ExtResource("1_x")
 shape = SubResource("Box_1")
 "#).unwrap();
         let f = read(&d.join("m/a.tscn"), &Cache::default()).unwrap();
-        assert_eq!((f.size, f.tris, f.colliders.as_str()), ([4.0, 3.0, 4.0], 12, "1 box"));
+        assert_eq!((f.size, f.tris, f.colliders.as_str()), ([4.0, 15.0, 4.0], 12, "1 box"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn unpacks_compressed_resources() {
+        let raw = mesh_bytes();
+        let gz = |d: &[u8]| { let mut v = vec![0u8; 10]; v.extend(miniz_oxide::deflate::compress_to_vec(d, 6)); v };
+        for mode in [1u32, 2, 3] {
+            let pack = |d: &[u8]| match mode {
+                1 => miniz_oxide::deflate::compress_to_vec_zlib(d, 6),
+                2 => ruzstd::encoding::compress_to_vec(d, ruzstd::encoding::CompressionLevel::Fastest),
+                _ => gz(d),
+            };
+            let parts: Vec<Vec<u8>> = raw.chunks(32).map(pack).collect();
+            let mut b = b"RSCC".to_vec();
+            for x in [mode, 32, raw.len() as u32] { b.extend(x.to_le_bytes()); }
+            for p in &parts { b.extend((p.len() as u32).to_le_bytes()); }
+            for p in &parts { b.extend(p); }
+            assert_eq!(plain(b).as_deref(), Some(&raw[..]), "mode {mode}");
+        }
     }
     #[test]
     fn damage_never_panics() {

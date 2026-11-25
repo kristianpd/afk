@@ -231,10 +231,10 @@ mod tests {
     fn measures_both_header_sizes_and_packing() {
         for (big, zip) in [(false, false), (false, true), (true, false), (true, true)] {
             let f = read(&fixture::cube(100.0, 200.0, 300.0, 1.0, big, zip)).unwrap();
-            assert_eq!(f.size, [2.0, 2.0, 3.0], "node scale doubles the width; the collision mesh is not counted");
+            assert_eq!(f.size.map(|x| (x * 1000.0).round() / 1000.0), [3.0, 2.0, 2.0], "node scale doubles the width, its parent turns it; the collision mesh is not counted");
             assert_eq!((f.tris, f.colliders.as_str(), f.textures.as_str()), (12, "1 mesh", "atlas.png"));
         }
-        assert_eq!(read(&fixture::cube(1.0, 2.0, 3.0, 100.0, true, true)).unwrap().size, [2.0, 2.0, 3.0]);
+        assert_eq!(read(&fixture::cube(1.0, 2.0, 3.0, 100.0, true, true)).unwrap().size.map(|x| x.round()), [3.0, 2.0, 2.0]);
     }
     #[test]
     fn damage_never_panics() {
