@@ -38,7 +38,7 @@ const HELP: &str = "afk, the asset finder kit
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on)
   afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites, textures, materials, models and sounds, and what each is like
       -p PACK     everything in a pack (--from 97 for the next page)     --variants  every variant of what is found
-      --on dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
+      --on auto|dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks, --credits FILE)
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
@@ -481,8 +481,8 @@ fn tile(r: &Rec, c: &Cache, side: usize, cut: bool) -> Result<(art::Pic, String)
 /// `sides`: the size each is used at, so a board shows it no bigger than the game would.
 fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], out: &mut String) -> Result<(), String> {
     let file = Path::new(a.get("out").ok_or("where to? -o FILE.png")?);
-    let cell = a.get("cell").map(|c| c.parse().ok().filter(|c| (48..=512).contains(c)).ok_or("--cell takes 48 to 512")).transpose()?.unwrap_or(160);
-    let back = art::back(a.get("on").unwrap_or("dark"))?;
+    let cell = cell(a)?;
+    let back = art::back(a.get("on").unwrap_or(if sides.is_empty() { "auto" } else { "dark" }))?;
     let c = textures(ix, recs);
     let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
     // reading large pictures takes memory, so only a few at a time
@@ -499,14 +499,14 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], out: &mut String) -
         let used = sides.get(i).copied().unwrap_or(0);
         tiles.push((format!("{:08x}", r.id), if used > 0 { p.map(|p| p.shrunk(used)) } else { p }, used > 0));
     }
-    let cols = (1600 / (cell + 6)).max(1);
+    let cols = art::page(cell).0;
     std::fs::write(file, art::encode(&art::sheet(&tiles, cell, cols, &back))).map_err(|e| format!("{}: {e}", file.display()))?;
     let _ = writeln!(out, "wrote {}", file.display());
     Ok(())
 }
 /// How many `--from` skips.
 fn from(a: &Args) -> Result<usize, String> { Ok(a.get("from").map(|s| s.parse::<usize>().ok().filter(|n| *n > 0).ok_or("--from takes a number from 1")).transpose()?.unwrap_or(1) - 1) }
-const PAGE: usize = 96;
+fn cell(a: &Args) -> Result<usize, String> { Ok(a.get("cell").map(|c| c.parse().ok().filter(|c| (48..=512).contains(c)).ok_or("--cell takes 48 to 512")).transpose()?.unwrap_or(160)) }
 fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     let ix = Index::open()?;
     let mut f = filter(a, &ix)?;
@@ -537,10 +537,11 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     rows.retain(|r| seen.insert(*r));
     let from = from(a)?;
-    let left = rows.len().saturating_sub(from + PAGE);
-    let recs: Vec<Rec> = rows.into_iter().skip(from).take(PAGE).map(|r| asked(a, ix.rec(r))).collect();
+    let page = { let (c, r) = art::page(cell(a)?); c * r };
+    let left = rows.len().saturating_sub(from + page);
+    let recs: Vec<Rec> = rows.into_iter().skip(from).take(page).map(|r| asked(a, ix.rec(r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
-    if left > 0 { let _ = writeln!(out, "{left} more than fit on one sheet: --from {} for the next", from + PAGE + 1); }
+    if left > 0 { let _ = writeln!(out, "{left} more than fit on one sheet: --from {} for the next", from + page + 1); }
     draw(a, &ix, &recs, &[], out)?;
     Ok(())
 }

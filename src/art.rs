@@ -367,23 +367,34 @@ pub fn wave(p: &crate::facts::sound::Pcm, side: usize) -> Pic {
     }
     o
 }
-/// Numbered tiles on one picture. `back` is a plain colour, or a picture each tile is drawn over.
+/// The plain back a picture stands out from most. What counts is the part of it nearest the back: dark wheels vanish on dark under a white car.
+fn behind(p: &Pic) -> Px {
+    let mut l: Vec<u8> = p.px.iter().step_by((p.px.len() / 4096).max(1)).filter(|c| c[3] > 127).map(|c| ((c[0] as u32 * 54 + c[1] as u32 * 183 + c[2] as u32 * 19) >> 8) as u8).collect();
+    l.sort_unstable();
+    BACKS.into_iter().max_by_key(|c| { let mut d: Vec<u8> = l.iter().map(|v| v.abs_diff(c[1])).collect(); d.sort_unstable(); d.get(d.len() / 5).copied().unwrap_or(0) }).unwrap_or(BACKS[0])
+}
+const BACKS: [Px; 3] = [[38, 42, 46, 255], [112, 116, 112, 255], [224, 224, 220, 255]];
+/// How many tiles make a sheet no reader has to shrink: about 1560 a side.
+pub fn page(cell: usize) -> (usize, usize) { ((PAGE / (cell + 6)).max(1), (PAGE / (cell + 24)).max(1)) }
+const PAGE: usize = 1560;
+/// Numbered tiles on one picture. Labels are black on white, which reads right at the smallest size. `back` is a plain colour, or a picture each tile is drawn over.
 pub fn sheet(tiles: &[(String, Option<Pic>, bool)], cell: usize, cols: usize, back: &Back) -> Pic {
     let (gap, strip) = (6, 18);
     let cols = cols.min(tiles.len()).max(1);
     let rows = tiles.len().div_ceil(cols);
-    let mut o = Pic::new(cols * (cell + gap) + gap, rows * (cell + strip + gap) + gap, [20, 22, 24, 255]);
+    let mut o = Pic::new(cols * (cell + gap) + gap, rows * (cell + strip + gap) + gap, [255, 255, 255, 255]);
     for (i, (id, p, as_is)) in tiles.iter().enumerate() {
         let (x, y) = (gap + i % cols * (cell + gap), gap + i / cols * (cell + strip + gap));
         match back {
             Back::Plain(c) => o.fill(x, y + strip, cell, cell, *c),
+            Back::Auto => o.fill(x, y + strip, cell, cell, p.as_ref().map(behind).unwrap_or(BACKS[0])),
             Back::Check => for j in 0..cell { for k in 0..cell { let c = if (j / 12 + k / 12) % 2 == 0 { 70 } else { 110 }; o.px[(y + strip + j) * o.w + x + k] = [c, c, c, 255]; } },
             Back::Pic(b) => for j in 0..cell { for k in 0..cell { let q = b.px[(j + b.h.saturating_sub(cell) / 2) % b.h * b.w + (k + b.w.saturating_sub(cell) / 2) % b.w]; o.px[(y + strip + j) * o.w + x + k] = [q[0], q[1], q[2], 255]; } },
         }
         let n = (i + 1).to_string();
-        write(&mut o, x + 2, y + 2, &n, 2, [255, 210, 80, 255]);
+        write(&mut o, x + 2, y + 2, &n, 2, [0, 0, 0, 255]);
         // a narrow tile has room for its number alone, which the list goes by
-        if x + 12 + n.len() * 12 + id.len() * 12 <= x + cell + gap { write(&mut o, x + 12 + n.len() * 12, y + 2, id, 2, [205, 210, 214, 255]); }
+        if x + 12 + n.len() * 12 + id.len() * 12 <= x + cell + gap { write(&mut o, x + 12 + n.len() * 12, y + 2, id, 2, [0, 0, 0, 255]); }
         if let Some(p) = p {
             let room = cell - 12;
             // small things may be drawn twice as large, never more, so sizes can still be compared a little
@@ -393,14 +404,15 @@ pub fn sheet(tiles: &[(String, Option<Pic>, bool)], cell: usize, cols: usize, ba
     }
     o
 }
-pub enum Back { Plain(Px), Check, Pic(Pic) }
+pub enum Back { Auto, Plain(Px), Check, Pic(Pic) }
 pub fn back(s: &str) -> Result<Back, String> {
     Ok(match s {
-        "dark" => Back::Plain([38, 42, 46, 255]),
-        "mid" => Back::Plain([112, 116, 112, 255]),
-        "light" => Back::Plain([224, 224, 220, 255]),
+        "auto" => Back::Auto,
+        "dark" => Back::Plain(BACKS[0]),
+        "mid" => Back::Plain(BACKS[1]),
+        "light" => Back::Plain(BACKS[2]),
         "check" => Back::Check,
-        f => Back::Pic(load(Path::new(f)).map_err(|e| format!("--on takes dark, mid, light, check or a PNG: {e}"))?),
+        f => Back::Pic(load(Path::new(f)).map_err(|e| format!("--on takes auto, dark, mid, light, check or a PNG: {e}"))?),
     })
 }
 
@@ -495,6 +507,18 @@ mod tests {
         // the middle of the first tile is the white panel, of the fourth (no picture) the back
         assert_eq!(s.px[(6 + 18 + 50) * s.w + 56], [255, 255, 255, 255]);
         assert_eq!(s.px[(6 + 124 + 18 + 50) * s.w + 56], [0, 0, 0, 255]);
+    }
+    #[test]
+    fn each_tile_stands_out_from_its_back() {
+        let of = |c: Px| { let mut p = Pic::new(40, 40, [0; 4]); p.fill(10, 10, 20, 20, c); p };
+        assert_eq!((behind(&of([250, 250, 250, 255])), behind(&of([10, 10, 10, 255]))), (BACKS[0], BACKS[2]));
+        // white above, near black below: neither end of the greys hides half of it
+        let mut car = of([250, 250, 250, 255]);
+        car.fill(10, 22, 20, 8, [20, 20, 20, 255]);
+        assert_eq!(behind(&car), BACKS[1]);
+        let s = sheet(&[("00000000".into(), Some(of([10, 10, 10, 255])), false)], 100, 1, &Back::Auto);
+        assert_eq!((s.px[0], s.px[30 * s.w + 10]), ([255, 255, 255, 255], BACKS[2]));
+        for cell in [48, 160, 512] { let (c, r) = page(cell); assert!(c * (cell + 6) + 6 <= 1568 && r * (cell + 24) + 6 <= 1568); }
     }
     #[test]
     fn an_uneven_frame_has_a_hole_and_borders_to_check() {
