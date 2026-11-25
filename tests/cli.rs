@@ -21,6 +21,14 @@ impl Box_ {
         let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(args).env("AFK_HOME", self.dir.join("home")).current_dir(self.dir.join("game")).output().unwrap();
         (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
     }
+    fn fed(&self, args: &[&str], input: &str) -> (i32, String) {
+        use std::{io::Write, process::Stdio};
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk")).args(args).env("AFK_HOME", self.dir.join("home")).current_dir(self.dir.join("game"))
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let _ = c.stdin.take().unwrap().write_all(input.as_bytes());
+        let o = c.wait_with_output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    }
     fn ok(&self, args: &[&str]) -> String {
         let (c, o) = self.afk(args);
         assert_eq!(c, 0, "{args:?}: {o}");
@@ -411,4 +419,22 @@ fn a_long_list_is_cut_and_goes_on() {
     // a list of folders is cut the same way
     let o = b.ok(&["list", "deep-pack"]);
     assert!(o.lines().count() <= 153 && o.contains("too many to name") && o.contains("250 more: --from 151"), "{o}");
+}
+
+#[test]
+fn picks_come_in_lines() {
+    let b = Box_::new("lines");
+    b.library();
+    for n in ["Steel", "Rust", "Moss"] { b.put(&format!("lib/ui/hud-pack/Frames/SPR_Frame_{n}.png"), &fixture::frame_png(64, 32, n.len() as u32)); }
+    b.ok(&["index"]);
+    let id = b.id("moss frame");
+    let (c, o) = b.fed(&["pick", "--look", "hud", "--note", "panels", "-"], &format!("SPR_Frame_Steel\tpanel\t32\tthe main one\r\n\n{id}\nSPR_Frame_Nope\tx\nSPR_Frame_Rust\t../up\nSPR_Frame_Rust\trust\tbig\nSPR_Frame_Rust\t\t24\n"));
+    assert_eq!(c, 1, "some lines were bad: {o}");
+    assert!(o.contains("line 4: no asset SPR_Frame_Nope") && o.contains("line 5: ") && o.contains("line 6: ") && !o.contains("line 1:") && !o.contains("line 2:"), "{o}");
+    let log = std::fs::read_to_string(b.dir.join("game/.afk/log.tsv")).unwrap();
+    let kept: Vec<String> = log.lines().map(|l| l.split('\t').skip(3).collect::<Vec<_>>().join("|")).collect();
+    assert_eq!(kept, ["SPR_Frame_Steel|hud|the main one|panel|32", "SPR_Frame_Moss|hud|panels", "SPR_Frame_Rust|hud|panels||24"]);
+    assert_eq!(b.fed(&["pick", "--look", "hud", "-"], "SPR_Frame_Rust\trust\n").0, 0);
+    assert_eq!(b.fed(&["pick", "--look", "hud", "-"], "").0, 2, "nothing to pick is said");
+    assert_eq!(b.fed(&["pick", "--look", "hud", "--key", "one", "-"], "SPR_Frame_Rust\n").0, 2, "--key names one asset");
 }

@@ -49,6 +49,7 @@ const HELP: &str = "afk, the asset finder kit
   afk unreject ID         show it again
   afk pick ID... --look L [--note TEXT]   put it in one of this game's looks (hud, desert); unpick takes it out
       --key NAME  the file name it gets   --side 128  the size it is made ready at
+      pick --look L -         many at once from stdin, one a line: name TAB key TAB side TAB note (all but the name may be left out)
   afk approve ID... --look L              the owner's yes to a pick
   afk board [LOOK]        the looks and what is in them   (-o FILE.png for pictures; find --like L prefers its packs)
   afk want \"TEXT\"         note something no pack has
@@ -130,18 +131,24 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             need(1, &format!("{cmd} ID... --look NAME [--note TEXT]"))?;
             let look = a.get("look").filter(|l| !l.is_empty()).ok_or("which look? --look hud")?;
             let key = a.get("key").unwrap_or("");
-            if key != project::plain(key) { return Err(format!("--key {key}: letters, digits, - and _")); }
-            if !key.is_empty() && a.words.len() > 1 { return Err("--key names one asset".into()); }
-            let side = side(a)?.map(|s| s.to_string()).unwrap_or_default();
-            let more: Vec<&str> = if key.is_empty() && side.is_empty() { vec![] } else { vec![key, &side] };
+            let lines = cmd == "pick" && a.words == ["-"];
+            if !key.is_empty() && (lines || a.words.len() > 1) { return Err("--key names one asset".into()); }
+            let (side, note) = (a.get("side").unwrap_or(""), a.get("note").unwrap_or(""));
             let ix = Index::open()?;
-            for w in &a.words {
-                // a pick can be taken out by the key it was given
-                let keyed = project::picks(project::find().as_deref(), Some(look)).into_iter().find(|p| cmd != "pick" && p.key == *w);
-                let r = ix.rec(match keyed { Some(p) => one(&ix, &p.id)?, None => named(a, &ix, w)? });
-                project::note(cmd, &format!("{:08x}", r.id), &r.name, look, a.get("note").unwrap_or(""), &more)?;
-                let _ = writeln!(out, "{cmd} {} in {look}", r.name);
+            if !lines {
+                for w in &a.words { pick(a, &ix, cmd, look, [w, key, side, note], out)?; }
+                return Ok(0);
             }
+            let t = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
+            if t.trim().is_empty() { return Err("no lines to pick".into()); }
+            let mut bad = 0;
+            for (n, l) in t.lines().enumerate().filter(|x| !x.1.trim().is_empty()) {
+                let mut c = l.splitn(4, '\t').map(str::trim);
+                // what a line leaves out is what the options say
+                let mut next = |or| c.next().filter(|s| !s.is_empty()).unwrap_or(or);
+                if let Err(e) = pick(a, &ix, cmd, look, [next(""), next(""), next(side), next(note)], out) { bad += 1; let _ = writeln!(out, "line {}: {e}", n + 1); }
+            }
+            if bad > 0 { return Ok(1); }
         }
         "board" => board(a, out)?,
         "packs" => packs(a, out)?,
@@ -208,9 +215,20 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
     Ok(0)
 }
 
-fn side(a: &Args) -> Result<Option<usize>, String> {
-    a.get("side").map(|s| s.parse().ok().filter(|s| (1..=8192).contains(s)).ok_or("--side takes pixels, 1 to 8192".to_string())).transpose()
+/// One pick, unpick or approval: the asset, the name it gets, the side it is made ready at, a note.
+fn pick(a: &Args, ix: &Index, cmd: &str, look: &str, [w, key, side, note]: [&str; 4], out: &mut String) -> Result<(), String> {
+    if key != project::plain(key) { return Err(format!("--key {key}: letters, digits, - and _")); }
+    let side = if side.is_empty() { None } else { Some(pixels(side)?) }.map(|s| s.to_string()).unwrap_or_default();
+    let more: &[&str] = if key.is_empty() && side.is_empty() { &[] } else { &[key, &side] };
+    // a pick can be taken out by the key it was given
+    let keyed = if cmd == "pick" { None } else { project::picks(project::find().as_deref(), Some(look)).into_iter().find(|p| p.key == w) };
+    let r = ix.rec(match keyed { Some(p) => one(ix, &p.id)?, None => named(a, ix, w)? });
+    project::note(cmd, &format!("{:08x}", r.id), &r.name, look, note, more)?;
+    let _ = writeln!(out, "{cmd} {} in {look}", r.name);
+    Ok(())
 }
+fn pixels(s: &str) -> Result<usize, String> { s.parse().ok().filter(|s| (1..=8192).contains(s)).ok_or(format!("--side {s}: pixels, 1 to 8192")) }
+fn side(a: &Args) -> Result<Option<usize>, String> { a.get("side").map(pixels).transpose() }
 /// Sprites cut to what is drawn and made smaller, with sprites.json to say what each can be used as.
 fn get_ready(a: &Args, todo: &[(Rec, String, Option<usize>)], dest: &Path, out: &mut String) -> Result<(), String> {
     let mut keys = std::collections::HashSet::new();
