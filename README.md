@@ -9,6 +9,7 @@ and your libraries are never written to.
 cargo install --path .
 afk add ~/Assets                     # a library; pack folders inside are found by themselves
 afk add ~/dev/mygame --game          # a game: what it already uses is marked
+afk add Downloads/*.unitypackage     # packages unpacked into afk's own folder, a pack each; shared files kept once
 afk index                            # searchable by name at once, then measured; safe to stop and rerun
 
 afk find "guard tower" "sandbag wall" "burnt truck"
@@ -22,6 +23,7 @@ afk show 32859b9c
 afk get 32859b9c art/towers          # the file, what it needs, and a credit line
 afk get 32859b9c art --related       # with its wreck, its open lid, its wheels
 afk get 32859b9c art --for godot     # made ready for an engine, saying what was lost (unity, unreal, gltf); experimental
+                                     # a Unity prefab becomes a Godot scene with only the files it uses
 afk get 4f0b81aa sfx --mono --rate 22050 --trim --level -18
 afk migrate ~/OldUnityGame ~/new --to godot       # a whole project or .unitypackage; experimental
 afk learn packs/castle/castle.unitypackage        # what its models wear, for a library that has only the models
@@ -44,7 +46,7 @@ name or words of it. `afk help` is short; `afk help all` has the rest.
 
 | | |
 |---|---|
-| Models: size, triangles, colliders, LODs, named parts, what they stand beside in demo scenes | `.fbx` (binary), `.glb` `.gltf`, `.tscn` with its mesh resources, `.obj` |
+| Models: size, triangles, colliders, LODs, named parts, what they stand beside in demo scenes | `.fbx` (binary), `.glb` `.gltf`, `.tscn` with its mesh resources, `.obj`, Unity's `.prefab` and `.unity` as Unity builds them (text files) |
 | Models: boxy, thin, rounded, symmetric, modular, person-sized, colours, glass, glowing, rigged, humanoid | the same files, from their triangles and painted colours |
 | Materials: rough, satin, shiny, bumpy, deep, metallic, see-through, glowing, tiling, colours | `.mat` `.tres`, from their numbers and their maps' pixels |
 | Textures: role (colour, normal, roughness, mask), tiling, palette, busy or plain, colours, how bumpy or shiny a map is | `.png` `.tga` |
@@ -52,7 +54,7 @@ name or words of it. `afk help` is short; `afk help all` has the rest.
 | Sounds: loudness, length, pitch, deep to bright, noisy or tonal, punchy, swelling, steady, hits, loops, mono or stereo, keywords in the file | `.wav` (length alone: `.ogg` `.flac`) |
 | Animations: length, looping, how far and which way they go, standing, crouched, lying, airborne, calm or energetic | clips in `.fbx` and glTF |
 | Collision shapes, volume, centre of mass | by `collider` |
-| Name only | `.prefab` `.uasset` `.blend` `.mp3` `.psd` fonts and the rest |
+| Name only | `.uasset` `.blend` `.mp3` `.psd` fonts and the rest |
 
 **What a model wears** is read from the model, else from a material list its pack ships, else from what `afk learn` read in
 the pack's Unity package: many models name a working file that was never shipped. `colours unknown` means none of them

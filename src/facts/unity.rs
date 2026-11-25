@@ -94,6 +94,10 @@ impl Trs {
     }
 }
 pub fn is_id(m: &M) -> bool { m.iter().flatten().zip(crate::facts::ID.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6) }
+/// Every file a text points at.
+pub fn guids_in(t: &str) -> impl Iterator<Item = String> + '_ {
+    t.match_indices("guid: ").filter_map(|x| t.get(x.0 + 6..x.0 + 38)).filter(|g| g.bytes().all(|b| b.is_ascii_hexdigit())).map(|g| g.to_ascii_lowercase())
+}
 /// A name every engine takes for a node.
 pub fn node(s: &str) -> String { let t: String = s.chars().map(|c| if c.is_control() || matches!(c, '.' | ':' | '@' | '/' | '"' | '%' | '\\') { '_' } else { c }).collect(); if t.trim().is_empty() { "Node".into() } else { t } }
 const ROOT_T: i64 = -8679921383154817045;

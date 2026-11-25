@@ -85,7 +85,7 @@ pub fn counted(v: &[String]) -> String {
 }
 
 pub fn can_read(ext: &str) -> bool {
-    matches!(ext, "fbx" | "glb" | "gltf" | "obj" | "tscn" | "tres" | "mat" | "wav" | "ogg" | "flac" | "png" | "tga" | "jpg" | "jpeg")
+    matches!(ext, "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab" | "unity" | "tres" | "mat" | "wav" | "ogg" | "flac" | "png" | "tga" | "jpg" | "jpeg")
 }
 
 /// A file larger than this is not a model or material.
@@ -209,9 +209,13 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
         "tres" | "mat" => surface(path, pack, cache),
         "tscn" if what == "scene" => {
             if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big a scene".into()); }
-            Ok(Facts { parts: godot::beside(&String::from_utf8_lossy(&bytes(path)?)).unwrap_or_default(), ..Default::default() })
+            Ok(Facts { parts: godot::beside(&godot::placed(&String::from_utf8_lossy(&bytes(path)?))).unwrap_or_default(), ..Default::default() })
         }
-        "prefab" if what != "scene" => unity::whole(path, cache).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)),
+        "unity" | "prefab" if what == "scene" => {
+            if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big a scene".into()); }
+            Ok(Facts { parts: godot::beside(&unity::placed(path, cache)?).unwrap_or_default(), ..Default::default() })
+        }
+        "prefab" => unity::whole(path, cache).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)),
         "tscn" => godot::read(path, cache).map(|f| match solid(path, cache) { Ok(mut s) => shaped(path, f, &mut s, pack, cache), _ => f }),
         _ => media::read(path, ext).map(|f| described(path, ext, f)),
     };

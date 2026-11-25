@@ -1053,3 +1053,52 @@ fn copies_are_told_by_what_is_in_them() {
     assert!(b.ok(&["index"]).contains("compared"));
     assert_eq!(b.ok(&["find", "plain", "-k", "font"]).matches("  Plain  ").count(), 2);
 }
+#[test]
+fn a_package_is_added_found_and_got_with_only_what_it_needs() {
+    let b = Box_::new("add");
+    let mut all = vec![];
+    for (g, p, c, n) in unity_project().into_iter().chain([("11111111111111111111111111111111", "../../../evil.png", fixture::frame_png(8, 8, 2), "")]) {
+        all.extend([(format!("{g}/asset"), c), (format!("{g}/asset.meta"), format!("fileFormatVersion: 2\nguid: {g}\n{n}").into_bytes()), (format!("{g}/pathname"), format!("{p}\n00").into_bytes())]);
+    }
+    let z = package(&all);
+    b.put("p.unitypackage", &z);
+    let o = b.ok(&["add", "../p.unitypackage", "--name", "farm"]);
+    assert!(o.contains("farm: ") && !o.contains("shared"), "{o}");
+    // the same files in a second pack are the same files on disk
+    let o = b.ok(&["add", "../p.unitypackage", "--name", "farm2"]);
+    assert!(o.contains("shared with other packs"), "{o}");
+    #[cfg(unix)] {
+        use std::os::unix::fs::MetadataExt;
+        let ino = |p: &str| std::fs::metadata(b.dir.join("home/packs").join(p).join("Assets/Models/Hut.fbx")).unwrap().ino();
+        assert_eq!(ino("farm"), ino("farm2"));
+    }
+    let (c, o) = b.afk(&["add", "../p.unitypackage", "--name", "farm"]);
+    assert!(c != 0 && o.contains("already there"), "{o}");
+    b.ok(&["add", "../p.unitypackage", "--name", "farm", "--force"]);
+    // a folder afk did not make is never replaced
+    b.put("home/packs/mine/keep.txt", b"mine");
+    let (c, o) = b.afk(&["add", "../p.unitypackage", "--name", "mine", "--force"]);
+    assert!(c != 0 && o.contains("not made by afk"), "{o}");
+    assert_eq!(std::fs::read(b.dir.join("home/packs/mine/keep.txt")).unwrap(), b"mine");
+    assert!(b.ok(&["sources"]).contains("packs\tlibrary\t"));
+    let left: Vec<String> = std::fs::read_dir(&b.dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(left.iter().all(|n| matches!(n.as_str(), "game" | "p.unitypackage" | "home")), "{left:?}");
+    assert!(!b.dir.parent().unwrap().join("evil.png").exists());
+    b.ok(&["index"]);
+    // the prefab is measured as Unity would build it, and the scene is found as a scene
+    let o = b.ok(&["find", "hut", "-k", "model", "-p", "farm"]);
+    assert!(first(&o).contains("Hut  farm  0.5x1.0x1.0m") && first(&o).contains("col: 1 box") && first(&o).contains("[fbx prefab]"), "{o}");
+    assert!(first(&b.ok(&["find", "yard", "-k", "scene"])).contains("[unity only]"));
+    let id = first(&o)[..8].to_string();
+    b.ok(&["get", &id, "../got", "--for", "godot"]);
+    let has = |p: &str| b.dir.join("got").join(p).is_file();
+    for p in ["Prefabs/Hut.tscn", "Models/Hut.fbx", "Paint/Red.tres"] { assert!(has(p), "{p}"); }
+    for p in ["Scenes/Yard.tscn", "Paint/Coat.tres", "Art/wall.png", "Code/Door.cs"] { assert!(!has(p), "{p} is not needed"); }
+    let hut = std::fs::read_to_string(b.dir.join("got/Prefabs/Hut.tscn")).unwrap();
+    assert!(hut.contains("path=\"res://Paint/Red.tres\"") && hut.contains("size = Vector3(1, 2, 3)"), "{hut}");
+    for cut in [0, 5, 10, 200, z.len() / 2, z.len() - 400] {
+        b.put("cut.unitypackage", &z[..cut]);
+        let (c, o) = b.afk(&["add", "../cut.unitypackage", "--name", &format!("cut{cut}")]);
+        assert!(c != 101 && !o.contains("panicked"), "{cut}: {o}");
+    }
+}

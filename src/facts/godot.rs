@@ -407,13 +407,12 @@ pub fn placed(text: &str) -> Vec<(&str, [f64; 3])> {
 }
 /// For each thing a scene places, what stands near it more often than chance: `thing>near,near;thing>near`.
 /// A showroom, where most things stand once, says nothing.
-pub fn beside(text: &str) -> Option<String> {
-    let p = placed(text);
-    let mut names: Vec<&str> = p.iter().map(|x| x.0).collect();
+pub fn beside<N: AsRef<str>>(p: &[(N, [f64; 3])]) -> Option<String> {
+    let mut names: Vec<&str> = p.iter().map(|x| x.0.as_ref()).collect();
     names.sort_unstable();
     names.dedup();
     if names.len() < 6 || p.len() < names.len() * 2 || p.len() > 60_000 { return None; }
-    let of: Vec<usize> = p.iter().map(|x| names.binary_search(&x.0).unwrap()).collect();
+    let of: Vec<usize> = p.iter().map(|x| names.binary_search(&x.0.as_ref()).unwrap()).collect();
     let mut times = vec![0f64; names.len()];
     for k in &of { times[*k] += 1.0; }
     const NEAR: f64 = 6.0;
@@ -731,15 +730,15 @@ mesh = SubResource("Mesh_none")
         let mut put = |k: usize, x: f32, room: bool| { n += 1; t += &format!("[node name=\"n{n}\" parent=\"{}\" instance=ExtResource(\"{k}\")]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, {x}, 0, 0)\n", if room { "Room" } else { "." }); };
         for s in 0..4 { let x = s as f32 * 50.0; put(0, x, true); put(1, x + 1.0, true); put(2, x + 2.0, true); put(4, x, false); put(5, x + 1.0, false); put(2, x + 2.0, false); }
         put(3, 0.5, true);
-        let b = beside(&t).unwrap();
+        let b = beside(&placed(&t)).unwrap();
         let of = |n: &str| b.split(';').find_map(|l| l.strip_prefix(&format!("{n}>"))).unwrap_or("").to_string();
         assert!(of("table").starts_with("chair,"), "{b}");
         assert!(of("tree").starts_with("rock,"), "{b}");
         assert!(!of("table").contains("tree") && of("lamp").contains("table"), "{b}");
         // everything once, in rows: a showroom
         let once: String = t.lines().scan(0, |n, l| { if l.contains("instance=") { *n += 1; } Some(if *n <= 6 { format!("{l}\n") } else { String::new() }) }).collect();
-        assert_eq!(beside(&once), None);
-        for k in 0..t.len() { let _ = beside(&t[..k]); }
+        assert_eq!(beside(&placed(&once)), None);
+        for k in 0..t.len() { let _ = beside(&placed(&t[..k])); }
     }
     #[test]
     fn attributes() {

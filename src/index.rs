@@ -92,7 +92,7 @@ fn ext(name: &str) -> Option<&str> { name.rsplit_once('.').map(|(_, e)| e) }
 fn wanted(e: &str) -> bool { ext_kind(&e.to_ascii_lowercase()).is_some() }
 fn ext_kind(e: &str) -> Option<&'static str> {
     Some(match e {
-        "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab" | "blend" | "uasset" => "model",
+        "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab" | "unity" | "blend" | "uasset" => "model",
         "wav" | "ogg" | "mp3" | "flac" => "sound",
         "png" | "tga" | "jpg" | "jpeg" | "svg" | "psd" | "webp" | "exr" | "hdr" => "texture",
         "ttf" | "otf" => "font",
@@ -109,6 +109,7 @@ fn kind_of(rel: &str, e: &str) -> &'static str {
     match k {
         "texture" if has(&["ui", "sprites", "icons", "hud", "interface", "gui"]) => "ui",
         "model" if e == "fbx" && (has(&["animation", "animations", "anims"]) || base.starts_with("a_") || base.contains('@')) => "anim",
+        "model" if e == "unity" => "scene",
         "model" if matches!(e, "tscn" | "prefab") && (has(&["vfx", "particles", "fx"]) || base.starts_with("fx_")) => "vfx",
         "model" if matches!(e, "tscn" | "prefab") && has(&["scenes", "demo", "demos", "maps", "levels"]) => "scene",
         "model" if e == "uasset" => match base.split('_').next() { Some("t") => "texture", Some("s" | "sc") => "sound", Some("a" | "am" | "bs") => "anim", Some("m" | "mi" | "mf") => "material", _ => "model" },
@@ -238,7 +239,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
 
     let mut todo: Vec<usize> = Vec::new();
     for g in &groups {
-        let measured = g.files.iter().any(|i| matches!(ext(&files[*i].rel), Some("fbx" | "glb" | "gltf" | "tscn")));
+        let measured = g.files.iter().any(|i| matches!(ext(&files[*i].rel), Some("fbx" | "glb" | "gltf" | "tscn" | "prefab")));
         for i in &g.files {
             let f = &files[*i];
             let e = ext(&f.rel).unwrap_or("").to_ascii_lowercase();
@@ -566,7 +567,7 @@ fn felt(recs: &mut [Rec]) {
 }
 /// Which build speaks for an asset: the one an engine would load as it is comes first.
 fn rank(rel: &str) -> u32 {
-    match ext(rel).unwrap_or("").to_ascii_lowercase().as_str() { "tscn" => 0, "fbx" => 1, "glb" | "gltf" => 2, "prefab" => 4, "uasset" => 5, "obj" => 3, "png" => 0, _ => 6 }
+    match ext(rel).unwrap_or("").to_ascii_lowercase().as_str() { "tscn" => 0, "prefab" | "unity" => 1, "fbx" => 2, "glb" | "gltf" => 3, "obj" => 4, "uasset" => 5, "png" => 0, _ => 6 }
 }
 /// Files are often saved a hundred times too small or too big, one pack mixing both. Each model is held against
 /// what its name's words measure in other packs. Where a tenth of a pack is far out, its far models are marked

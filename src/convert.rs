@@ -19,10 +19,10 @@ impl To {
     /// The files an asset may have, the one this engine takes best first.
     pub fn wants(self) -> &'static [&'static str] {
         match self {
-            To::Godot => &["tscn", "glb", "gltf", "fbx", "obj"],
-            To::Unity => &["prefab", "fbx", "obj", "tscn", "glb", "gltf"],
-            To::Unreal => &["fbx", "glb", "gltf", "tscn", "obj"],
-            To::Gltf => &["glb", "gltf", "tscn", "fbx", "obj"],
+            To::Godot => &["tscn", "prefab", "unity", "glb", "gltf", "fbx", "obj"],
+            To::Unity => &["prefab", "unity", "fbx", "obj", "tscn", "glb", "gltf"],
+            To::Unreal => &["fbx", "glb", "gltf", "tscn", "prefab", "obj"],
+            To::Gltf => &["glb", "gltf", "tscn", "prefab", "fbx", "obj"],
         }
     }
     /// Material files it reads.

@@ -39,11 +39,66 @@ pub fn migrate(src: &Path, dest: &Path, to: To, force: bool) -> Result<(Job, Str
     if unity && to == To::Unity || godot && to == To::Godot { return Err(format!("it is {from} already, and keeps as it is: copy it")); }
     let base = if unity && root.join("Assets").is_dir() { root.join("Assets") } else { root.clone() };
     let mut job = Job::new(to, dest, force);
-    let n = Carry { base: &base, unity, job: &mut job, files: vec![], guid: HashMap::new(), project: Default::default(), mats: HashMap::new(), stems: HashMap::new(), fbx: HashMap::new(), loose: HashMap::new(), scenes: HashMap::new(), shapes: HashSet::new(), other: BTreeMap::new(), done: BTreeMap::new(), cache: Cache::default() }.all(&root)?;
+    let n = Carry::new(&base, unity, &mut job).all(&root)?;
     job.done()?;
     let say = if n.is_empty() { "nothing in it is of a kind afk carries".into() } else { n };
     drop(temp);
     Ok((job, format!("from {from}: {say}\n")))
+}
+/// One prefab or scene of Unity's, and only what it leads to, for Godot.
+pub fn one(file: &Path, job: &mut Job) -> Result<(), String> {
+    let root = godot::unity_root(file).ok_or("no .meta file beside it, so what it is made of cannot be found")?;
+    let base = if root.join("Assets").is_dir() { root.join("Assets") } else { root.clone() };
+    let mut c = Carry::new(&base, true, job);
+    c.only = Some(file.to_path_buf());
+    c.all(&root).map(|_| ())
+}
+/// Unpacks a package into a folder of its own in `into`. A file another pack there has at the same place, byte for byte,
+/// is the same file on disk. Gives how many files there are and how many of them are shared.
+pub fn keep(pkg: &Path, into: &Path, name: &str, force: bool) -> Result<(usize, usize), String> {
+    let io = |e: std::io::Error| format!("{}: {e}", pkg.display());
+    const MARK: &str = ".afk-package";
+    let at = into.join(name);
+    if at.exists() {
+        if !force { return Err("already there; --force unpacks it again".into()); }
+        if !at.join(MARK).is_file() { return Err(format!("{} was not made by afk add", at.display())); }
+    }
+    let t = Temp::new(into)?;
+    unpack(pkg, &t.0)?;
+    let others: Vec<PathBuf> = crate::dir::list(into).into_iter().filter(|e| e.dir && e.name != name && !e.name.starts_with('.')).map(|e| into.join(e.name)).filter(|p| p.join(MARK).is_file()).collect();
+    let (mut todo, mut n, mut shared) = (vec![PathBuf::new()], 0, 0);
+    while let Some(d) = todo.pop() {
+        let near: Vec<&PathBuf> = others.iter().filter(|o| o.join(&d).is_dir()).collect();
+        for e in crate::dir::list(&t.0.join(&d)) {
+            let p = d.join(&e.name);
+            if e.dir { todo.push(p); continue; }
+            n += 1;
+            let f = t.0.join(&p);
+            let Ok(size) = std::fs::metadata(&f).map(|m| m.len()) else { continue };
+            let Some(o) = near.iter().map(|o| o.join(&p)).find(|o| std::fs::symlink_metadata(o).is_ok_and(|m| m.is_file() && m.len() == size) && alike(o, &f)) else { continue };
+            // where the disk cannot link, the copy stays
+            let l = f.with_extension("afk-link");
+            if std::fs::hard_link(&o, &l).is_ok() { if std::fs::rename(&l, &f).is_ok() { shared += 1; } else { let _ = std::fs::remove_file(&l); } }
+        }
+    }
+    if n == 0 { return Err("nothing in the package".into()); }
+    std::fs::write(t.0.join(MARK), format!("{}\n", pkg.file_name().unwrap_or_default().to_string_lossy())).map_err(io)?;
+    if at.exists() { std::fs::remove_dir_all(&at).map_err(io)?; }
+    std::fs::rename(&t.0, &at).map_err(io)?;
+    Ok((n, shared))
+}
+fn alike(a: &Path, b: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    let (mut a, mut b) = (std::io::BufReader::with_capacity(1 << 16, a), std::io::BufReader::with_capacity(1 << 16, b));
+    use std::io::BufRead;
+    loop {
+        let (Ok(x), Ok(y)) = (a.fill_buf(), b.fill_buf()) else { return false };
+        let n = x.len().min(y.len());
+        if n == 0 { return x.len() == y.len(); }
+        if x[..n] != y[..n] { return false; }
+        a.consume(n);
+        b.consume(n);
+    }
 }
 fn any(d: &Path, deep: u32, f: &dyn Fn(&str) -> bool) -> bool {
     let l = crate::dir::list(d);
@@ -149,7 +204,7 @@ fn unpack(p: &Path, into: &Path) -> Result<(), String> {
 struct Done { at: String, res: Vec<String>, ties: HashMap<String, String>, m: Arc<Model> }
 
 struct Carry<'a> {
-    base: &'a Path, unity: bool, job: &'a mut Job, files: Vec<String>, project: Arc<Project>,
+    base: &'a Path, unity: bool, job: &'a mut Job, only: Option<PathBuf>, files: Vec<String>, project: Arc<Project>,
     guid: HashMap<String, String>, mats: HashMap<String, String>, stems: HashMap<String, String>,
     fbx: HashMap<String, Rc<Done>>, loose: HashMap<String, String>, scenes: HashMap<String, String>, shapes: HashSet<String>,
     other: BTreeMap<String, u32>, done: BTreeMap<&'static str, u32>, cache: Cache,
@@ -161,7 +216,10 @@ fn stem(p: &str) -> &str { let n = p.rsplit('/').next().unwrap_or(p); n.rsplit_o
 fn place(rel: &str) -> String { rel.split('/').filter(|x| !x.is_empty() && *x != "." && *x != "..").map(file).collect::<Vec<_>>().join("/") }
 fn under(d: &str, n: &str) -> String { if d.is_empty() { n.into() } else { format!("{d}/{n}") } }
 
-impl Carry<'_> {
+impl<'a> Carry<'a> {
+    fn new(base: &'a Path, unity: bool, job: &'a mut Job) -> Carry<'a> {
+        Carry { base, unity, job, only: None, files: vec![], guid: HashMap::new(), project: Default::default(), mats: HashMap::new(), stems: HashMap::new(), fbx: HashMap::new(), loose: HashMap::new(), scenes: HashMap::new(), shapes: HashSet::new(), other: BTreeMap::new(), done: BTreeMap::new(), cache: Cache::default() }
+    }
     fn count(&mut self, k: &'static str) { *self.done.entry(k).or_default() += 1; }
     fn lost(&mut self, k: impl Into<String>) { *self.other.entry(k.into()).or_default() += 1; }
     fn meta(&self, rel: &str) -> String { std::fs::read_to_string(self.base.join(format!("{rel}.meta"))).unwrap_or_default() }
@@ -180,6 +238,7 @@ impl Carry<'_> {
             for (g, p) in &all { if let Ok(r) = p.strip_prefix(self.base) { self.guid.insert(g.clone(), r.to_string_lossy().replace('\\', "/")); } }
             self.project = Arc::new(Project::new(Arc::new(all)));
         }
+        if let Some(f) = self.only.take() { self.reach(&f)?; }
         let files = std::mem::take(&mut self.files);
         let is = |p: &str, l: &[&str]| l.contains(&ext(p).as_str());
         for f in files.iter().filter(|f| is(f, &["png", "tga", "jpg", "jpeg", "psd", "tif", "tiff", "bmp", "exr", "hdr", "webp", "svg"])) { self.picture(f)?; }
@@ -231,6 +290,31 @@ impl Carry<'_> {
         }
         for (k, n) in &self.other { self.job.left.insert(format!("{n} {k}")); }
         Ok(self.done.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "))
+    }
+    /// Leaves only the files one leads to. A model's material may be meant by its name alone.
+    fn reach(&mut self, f: &Path) -> Result<(), String> {
+        let first = f.strip_prefix(self.base).map_err(|_| "outside its project")?.to_string_lossy().replace('\\', "/");
+        let mut named: HashMap<String, String> = HashMap::new();
+        for f in self.files.iter().filter(|f| ext(f) == "mat") { named.insert(stem(f).to_lowercase(), f.clone()); }
+        let (mut todo, mut seen) = (vec![first], HashSet::new());
+        while let Some(f) = todo.pop() {
+            if !seen.insert(f.clone()) { continue; }
+            let full = self.base.join(&f);
+            if matches!(ext(&f).as_str(), "prefab" | "unity" | "mat" | "asset") {
+                let Ok(b) = std::fs::read(&full) else { continue };
+                todo.extend(unity::guids_in(&String::from_utf8_lossy(&b)).filter_map(|g| self.guid.get(&g).cloned()));
+            }
+            if ext(&f) == "fbx" {
+                let note = Note::new(&self.meta(&f));
+                let ties: HashMap<String, String> = note.ties().into_iter().collect();
+                todo.extend(ties.values().filter_map(|g| self.guid.get(g).cloned()));
+                for p in std::fs::read(&full).ok().and_then(|b| fbx::pieces(&b).ok()).map(|x| x.0).unwrap_or_default() {
+                    todo.extend(p.mats.iter().filter(|m| !ties.contains_key(*m)).filter_map(|m| named.get(&m.to_lowercase()).cloned()));
+                }
+            }
+        }
+        self.files.retain(|f| seen.contains(f));
+        Ok(())
     }
     fn picture(&mut self, f: &str) -> Result<(), String> {
         let meta = if self.unity { self.meta(f) } else { String::new() };

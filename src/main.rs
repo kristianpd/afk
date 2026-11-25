@@ -84,6 +84,8 @@ const REST: &str = "  afk find \"guard tower\" \"sandbag wall\"   search; each q
   afk log                 what this game rejected and wanted
 
   afk add FOLDER [--name N] [--game]   search this folder too (--game: a project that uses assets)
+  afk add FILE.unitypackage...     unpack and search it: what it holds is shown as Unity would build it, and made another engine's
+      when you get it   (--into DIR: where; its own folder otherwise  --force: again)
   afk remove NAME         stop searching a folder; its files are not touched
   afk sources             the folders
   afk index [--names]     read what changed (--names: skip measuring)
@@ -95,7 +97,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to", "with"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to", "with", "into"];
         let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -135,7 +137,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
     match cmd {
         "help" | "--help" | "-h" => out.push_str(if a.words.first().is_some_and(|w| w == "all") { REST } else { HELP }),
         "version" | "--version" | "-V" => { let _ = writeln!(out, "afk {}", env!("CARGO_PKG_VERSION")); }
-        "add" => { need(1, "add FOLDER [--name N] [--game]")?; add(a, out)?; }
+        "add" => { need(1, "add FOLDER|FILE.unitypackage... [--name N] [--game]")?; add(a, out)?; }
         "remove" => {
             need(1, "remove NAME")?;
             let mut s = index::sources();
@@ -424,9 +426,10 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
             continue;
         }
         match r.kind.as_str() {
-            "model" | "scene" | "anim" | "vfx" if matches!(ext.as_str(), "fbx" | "glb" | "gltf" | "obj" | "tscn") => {
+            "model" | "scene" | "vfx" if to == To::Godot && matches!(ext.as_str(), "prefab" | "unity") => migrate::one(&from, &mut job).map_err(e)?,
+            "model" | "scene" | "anim" | "vfx" if matches!(ext.as_str(), "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab") => {
                 job.model(&from, &name, &r.pack, &cache).map_err(e)?;
-                if !r.facts.colliders.is_empty() && (ext == "tscn" || to == To::Gltf) { job.left.insert(format!("{}: its collision shapes; afk collider {:08x} fits new ones", r.name, r.id)); }
+                if !r.facts.colliders.is_empty() && (matches!(ext.as_str(), "tscn" | "prefab") || to == To::Gltf) { job.left.insert(format!("{}: its collision shapes; afk collider {:08x} fits new ones", r.name, r.id)); }
             }
             "material" => {
                 let m = facts::material(&from).map_err(e)?;
@@ -492,7 +495,7 @@ fn textures(ix: &Index, recs: &[Rec]) -> Cache {
 fn surfaced(r: &Rec) -> Option<PathBuf> { built(r, "tres").or_else(|| built(r, "mat")) }
 fn solid(r: &Rec, c: &Cache) -> Result<(facts::solid::Solid, Vec<Option<std::sync::Arc<art::Pic>>>), String> {
     let mut first = Err("no file of it that can be drawn".to_string());
-    for f in ["fbx", "glb", "gltf", "tscn", "obj"].iter().filter_map(|e| built(r, e)) {
+    for f in ["prefab", "fbx", "glb", "gltf", "tscn", "obj"].iter().filter_map(|e| built(r, e)) {
         let o = facts::solid(&f, c).map(|mut s| { facts::worn::dress(&mut s, &f, &r.pack, c); let p = facts::pics(&f, &s, &r.pack, c); (s, p) });
         // the first with a picture to wear, else the first that can be read
         if o.as_ref().is_ok_and(|o| o.1.iter().any(Option::is_some)) { return o; }
@@ -631,6 +634,7 @@ fn board(a: &Args, out: &mut String) -> Result<(), String> {
 
 fn add(a: &Args, out: &mut String) -> Result<(), String> {
     let p = std::fs::canonicalize(&a.words[0]).map_err(|e| format!("{}: {e}", a.words[0]))?;
+    if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("unitypackage")) { return add_packages(a, out); }
     if !p.is_dir() { return Err(format!("{} is not a folder", p.display())); }
     let name = a.get("name").map(|s| s.to_string()).unwrap_or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "root".into()));
     if name.contains(['\t', '\n', '/']) { return Err("a name cannot hold a tab or a slash".into()); }
@@ -640,6 +644,33 @@ fn add(a: &Args, out: &mut String) -> Result<(), String> {
     s.push(Source { name: name.clone(), game: a.on("game"), path: p.clone() });
     index::save_sources(&s).map_err(|e| e.to_string())?;
     let _ = writeln!(out, "added {name}: {}; now run afk index", p.display());
+    Ok(())
+}
+
+/// Packages unpacked into a folder of afk's own, one pack a folder. What other packs have too is kept once on disk.
+fn add_packages(a: &Args, out: &mut String) -> Result<(), String> {
+    if a.words.len() > 1 && a.on("name") { return Err("--name names one package".into()); }
+    let into = a.get("into").map(PathBuf::from).unwrap_or(home().join("packs"));
+    std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
+    let into = std::fs::canonicalize(&into).map_err(|e| e.to_string())?;
+    let mut s = index::sources();
+    let known = s.iter().any(|o| into.starts_with(&o.path));
+    let name = into.file_name().map_or("packs".into(), |n| n.to_string_lossy().into_owned());
+    if !known && s.iter().any(|o| o.name == name) { return Err(format!("a source is called {name} already; pass another --into")); }
+    let mut bad = 0;
+    for w in &a.words {
+        let pack = project::file(a.get("name").map(String::from).unwrap_or_else(|| Path::new(w).file_stem().unwrap_or_default().to_string_lossy().into_owned()).trim_start_matches('.'));
+        match migrate::keep(Path::new(w), &into, &pack, a.on("force")) {
+            Ok((n, shared)) => { let _ = writeln!(out, "{pack}: {n} files{}", if shared > 0 { format!(", {shared} of them shared with other packs") } else { String::new() }); }
+            Err(e) => { bad += 1; let _ = writeln!(out, "{pack}: {e}"); }
+        }
+    }
+    if bad == a.words.len() { return Err(std::mem::take(out).trim_end().into()); }
+    if !known {
+        s.push(Source { name: name.clone(), game: false, path: into.clone() });
+        index::save_sources(&s).map_err(|e| e.to_string())?;
+    }
+    let _ = writeln!(out, "kept in {}; now run afk index", into.display());
     Ok(())
 }
 
@@ -779,7 +810,7 @@ fn metres(f: &facts::Facts) -> Option<String> {
     let n = |x: f32| if x >= 10.0 { format!("{x:.0}") } else if x >= 0.1 { format!("{x:.1}") } else { format!("{x:.2}") };
     Some(format!("{}x{}x{}m", n(f.size[0]), n(f.size[1]), n(f.size[2])))
 }
-fn scene_only(r: &Rec) -> bool { matches!(r.kind.as_str(), "model" | "scene" | "vfx") && r.builds.split(' ').all(|b| matches!(b.to_ascii_lowercase().as_str(), "tscn" | "prefab" | "uasset")) }
+fn scene_only(r: &Rec) -> bool { matches!(r.kind.as_str(), "model" | "scene" | "vfx") && r.builds.split(' ').all(|b| matches!(b.to_ascii_lowercase().as_str(), "tscn" | "prefab" | "unity" | "uasset")) }
 /// What an agent needs to choose, and no more. Width x height x depth.
 fn line(r: &Rec) -> String {
     let f = &r.facts;
