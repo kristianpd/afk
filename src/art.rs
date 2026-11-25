@@ -2,6 +2,7 @@
 use std::path::Path;
 
 pub type Px = [u8; 4];
+#[derive(Clone)]
 pub struct Pic { pub w: usize, pub h: usize, pub px: Vec<Px> }
 const SIDE: usize = 16384;
 const AREA: usize = 64 << 20;
@@ -307,6 +308,55 @@ fn write(p: &mut Pic, x: usize, y: usize, s: &str, k: usize, c: Px) {
         let Some(d) = ch.to_digit(16) else { continue };
         for r in 0..5 { for q in 0..3 { if FONT[d as usize] >> ((4 - r) * 3 + 2 - q) & 1 == 1 { p.fill(x + (i * 4 + q) * k, y + r * k, k, k, c); } } }
     }
+}
+/// A texture made smaller, or a normal map turned to the other handedness; what was done is said.
+pub fn remade(p: Pic, side: Option<usize>, flip: bool, normal: bool) -> (Pic, Vec<String>) {
+    let mut said = Vec::new();
+    let was = (p.w, p.h);
+    let mut p = match side { Some(s) => {
+        let alpha = p.px.iter().any(|c| c[3] < 255);
+        // colour under clear points is data in a texture (a mask, smoothness), so the parts are shrunk apart
+        if alpha && (p.w > s || p.h > s) {
+            let (mut rgb, mut a) = (p.clone(), p);
+            for c in &mut rgb.px { c[3] = 255; }
+            for c in &mut a.px { *c = [c[3], c[3], c[3], 255]; }
+            let (mut rgb, a) = (rgb.shrunk(s), a.shrunk(s));
+            for (c, v) in rgb.px.iter_mut().zip(&a.px) { c[3] = v[0]; }
+            rgb
+        } else { p.shrunk(s) }
+    } None => p };
+    if (p.w, p.h) != was { said.push(format!("{}x{} to {}x{}", was.0, was.1, p.w, p.h)); }
+    if flip { for c in &mut p.px { c[1] = 255 - c[1]; } said.push("green flipped".into()); }
+    if normal && ((p.w, p.h) != was) {
+        // averaged arrows come out short
+        for c in &mut p.px {
+            let v = [0, 1, 2].map(|k| c[k] as f32 / 127.5 - 1.0);
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-3);
+            for k in 0..3 { c[k] = ((v[k] / l + 1.0) * 127.5).round() as u8; }
+        }
+    }
+    (p, said)
+}
+/// A sound as a picture: how loud over time above, and below it which pitches, low ones at the bottom.
+pub fn wave(p: &crate::facts::sound::Pcm, side: usize) -> Pic {
+    let (w, h) = (side, side / 2);
+    let mut o = Pic::new(w, h, [16, 18, 22, 255]);
+    let x = crate::facts::sound::mono(p);
+    let top = h * 2 / 5;
+    for c in 0..w {
+        let (a, b) = (x.len() * c / w, (x.len() * (c + 1) / w).max(x.len() * c / w + 1).min(x.len()));
+        let m = x.get(a..b).unwrap_or(&[]).iter().fold(0f32, |m, v| m.max(v.abs())).min(1.0);
+        let t = ((m * top as f32 / 2.0) as usize).clamp(1, (top / 2).max(1));
+        o.fill(c, top / 2 - t.min(top / 2), 1, t * 2, [120, 200, 255, 255]);
+    }
+    let low = h - top;
+    for (c, col) in crate::facts::sound::picture(p, w, low).into_iter().enumerate() {
+        for (k, v) in col.into_iter().enumerate() {
+            let v = v.clamp(0.0, 1.0);
+            o.px[(h - 1 - k) * w + c] = [(v * 2.0).min(1.0), (v * 2.0 - 0.8).clamp(0.0, 1.0), (0.4 - (v - 0.4).abs()).max(0.0)].map(|q| (q * 255.0) as u8 ).iter().copied().chain([255]).collect::<Vec<_>>().try_into().unwrap();
+        }
+    }
+    o
 }
 /// Numbered tiles on one picture. `back` is a plain colour, or a picture each tile is drawn over.
 pub fn sheet(tiles: &[(String, Option<Pic>, bool)], cell: usize, cols: usize, back: &Back) -> Pic {

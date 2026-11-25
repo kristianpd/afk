@@ -1,10 +1,11 @@
 //! Searching: read only the word lists a question needs, score, keep one result per design.
-use crate::index::{Rec, FOLDER, HEAD, KINDS, MAGIC, NAME, PACK, ROW};
+use crate::index::{Rec, BITS, FOLDER, HEAD, KINDS, MAGIC, NAME, PACK, PARTS, ROW, TAG};
+use crate::facts;
 use crate::util::*;
 use crate::words;
 use std::collections::{HashMap, HashSet};
 
-pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); 5] }
+pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); PARTS] }
 #[derive(Clone, Copy)]
 pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u32 }
 
@@ -20,9 +21,9 @@ impl Index {
         let bin = Map::open(&home().join("index.bin")).map_err(e)?;
         let b = bin.bytes();
         let stale = || "the index is from another version or was cut short: run afk index".to_string();
-        if b.len() < 104 || &b[..8] != MAGIC { return Err(stale()); }
+        if b.len() < 8 * (3 + 2 * PARTS) || &b[..8] != MAGIC { return Err(stale()); }
         let w = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()) as usize;
-        let mut parts = [(0, 0); 5];
+        let mut parts = [(0, 0); PARTS];
         for (i, p) in parts.iter_mut().enumerate() {
             *p = (w(3 + i * 2), w(4 + i * 2));
             if p.0.checked_add(p.1).is_none_or(|e| e > b.len()) { return Err(stale()); }
@@ -52,7 +53,7 @@ impl Index {
         (&s[..s.iter().position(|c| *c == b'\n').unwrap_or(s.len())], at, n)
     }
     fn list(&self, at: usize, n: usize) -> impl Iterator<Item = (u32, u32)> + '_ {
-        self.part(3)[at * 4..(at + n) * 4].chunks_exact(4).map(|c| { let x = u32::from_le_bytes(c.try_into().unwrap()); (x >> 4, x & 15) })
+        self.part(3)[at * 4..(at + n) * 4].chunks_exact(4).map(|c| { let x = u32::from_le_bytes(c.try_into().unwrap()); (x >> BITS, x & ((1 << BITS) - 1)) })
     }
     fn lower(&self, w: &[u8]) -> usize {
         let (mut a, mut b) = (0, self.terms());
@@ -170,7 +171,7 @@ impl Index {
             for (t, close) in list {
                 let (_, at, n) = self.term(t);
                 for (r, bits) in self.list(at, n) {
-                    let place = if bits & NAME != 0 { 1.0 } else if bits & FOLDER != 0 { 0.55 } else { 0.4 };
+                    let place = if bits & NAME != 0 { 1.0 } else if bits & FOLDER != 0 { 0.55 } else if bits & TAG != 0 { 0.5 } else { 0.4 };
                     let v = close * place;
                     let c = &mut now[r as usize];
                     if *c == 0.0 { touched.push(r); }
@@ -215,6 +216,28 @@ impl Index {
         if verdict == "none" { v.truncate(3); }
         v.truncate(want);
         Answer { hits: v.into_iter().map(|(_, (_, score, rec))| Hit { rec, score }).collect(), verdict, unknown, designs }
+    }
+    /// The things most like one, one a design, nearest first, and how unlike each is.
+    pub fn like(&self, r: u32, f: &Filter, want: usize) -> Option<Vec<(u32, f32)>> {
+        let b = self.part(5);
+        let of = |r: u32| &b[r as usize * 32..][..32];
+        let (me, mine) = (of(r), self.row(r));
+        if me[0] == 0 { return None; }
+        let pack = f.pack.as_ref().map(|p| self.in_pack(p));
+        let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32).unwrap_or(mine.bits & 15);
+        let mut best: HashMap<u32, (f32, u32)> = HashMap::new();
+        for o in 0..self.n as u32 {
+            let Some(d) = facts::apart(me, of(o)) else { continue };
+            if d > 0.25 { continue; }
+            let row = self.row(o);
+            if row.design == mine.design || !keep(&row, f, Some(kind)) || f.hide.contains(&o) || pack.as_ref().is_some_and(|p| !p.contains(&o)) { continue; }
+            let e = best.entry(row.design).or_insert((d, o));
+            if d < e.0 { *e = (d, o); }
+        }
+        let mut v: Vec<(u32, f32)> = best.into_values().map(|(d, o)| (o, d)).collect();
+        v.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        v.truncate(want);
+        Some(v)
     }
     /// Everything the filter lets through, one a design, in the order of the index.
     pub fn every(&self, f: &Filter, want: usize) -> Answer {

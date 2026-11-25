@@ -30,14 +30,17 @@ const HELP: &str = "afk, the asset finder kit
       -c  has a collider     -b  has a broken twin     -g  already in a game
       -n 5         results per question     --all  also show what this game rejected
       --plain      no synonyms              --json
+  afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)
   afk show ID|NAME...     everything known about an asset, with full paths
   afk packs [WORDS]       the packs, what is in them, their labels
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on)
-  afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites and textures, and what each can be used as
+  afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites, textures, materials and sounds, and what each is like
       -p PACK     everything in a pack (--from 97 for the next page)     --variants  every variant of what is found
       --on dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks, --credits FILE)
+      --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
+      --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
@@ -69,8 +72,8 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits"];
-        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level"];
+        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -121,6 +124,17 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         }
         "sources" => for s in index::sources() { let _ = writeln!(out, "{}\t{}\t{}", s.name, if s.game { "game" } else { "library" }, s.path.display()); },
         "index" => index::run(!a.on("names"))?,
+        "like" => {
+            need(1, "like ID|NAME")?;
+            let ix = Index::open()?;
+            let f = filter(a, &ix)?;
+            let n: usize = a.get("n").map(|s| s.parse().map_err(|_| format!("-n {s}: a number"))).transpose()?.unwrap_or(8);
+            let r = named(a, &ix, &a.words[0])?;
+            let _ = writeln!(out, "# like {}", line(&ix.rec(r)));
+            let v = ix.like(r, &f, n).ok_or("nothing is known of what it is like; afk index measures files it can read")?;
+            if v.is_empty() { out.push_str("nothing is like it\n"); return Ok(1); }
+            for (o, d) in v { let _ = writeln!(out, "{:>3.0}%  {}", 100.0 - d * 400.0, line(&ix.rec(o))); }
+        }
         "find" => { if !a.on("kind") { need(1, "find \"what you need\"")?; } return find(a, out); }
         "show" => {
             need(1, "show ID...")?;
@@ -170,7 +184,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
                 let key = if p.key.is_empty() { project::plain(&r.name) } else { p.key.clone() };
                 todo.push((r, key, if p.side > 0 { Some(p.side) } else { all }, p.border));
             }
-            let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s, b)| (s.is_some() || b.is_some()) && matches!(r.kind.as_str(), "ui" | "texture"));
+            let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s, b)| (s.is_some() || b.is_some()) && r.kind == "ui" || (r.kind == "texture" && b.is_some()));
             for (r, ..) in plain { get_one(a, &ix, &r, dest, out)?; }
             if !ready.is_empty() { get_ready(a, &ready, dest, out)?; }
             if look.is_some() && ids.is_empty() {
@@ -281,7 +295,39 @@ fn get_ready(a: &Args, todo: &[Todo], dest: &Path, out: &mut String) -> Result<(
     Ok(())
 }
 fn credits(a: &Args, dest: &Path) -> PathBuf { a.get("credits").map(PathBuf::from).unwrap_or(dest.join("CREDITS.md")) }
+/// A copy that is changed on the way: the bytes to write, its file name, and what was done.
+fn remade(a: &Args, r: &Rec) -> Result<Option<(Vec<u8>, String, Vec<String>)>, String> {
+    let sound = facts::sound::Want { mono: a.on("mono"), trim: a.on("trim"), rate: a.get("rate").map(|s| s.parse().ok().filter(|r| (4000..=192000).contains(r)).ok_or(format!("--rate {s}: hertz, 4000 to 192000"))).transpose()?,
+        level: a.get("level").map(|s| s.parse().ok().filter(|l| (-70.0..=0.0).contains(l)).ok_or(format!("--level {s}: LUFS, such as -18"))).transpose()? };
+    if r.kind == "sound" && (sound.mono || sound.trim || sound.rate.is_some() || sound.level.is_some()) {
+        let p = heard(r).ok_or(format!("{}: no WAV of it that can be read", r.name))?;
+        let (p, said) = facts::sound::made(p, &sound);
+        return Ok(Some((facts::sound::encode(&p), format!("{}.wav", r.name), said)));
+    }
+    if r.kind == "texture" {
+        let (side, flip, png) = (side(a)?, a.on("flip-green"), a.get("as") == Some("png") && built(r, "png").is_none());
+        if side.is_none() && !flip && !png { return Ok(None); }
+        let from = picture(r).ok_or(format!("{}: no PNG or TGA of it", r.name))?;
+        let p = art::load(&from)?;
+        let mut said = Vec::new();
+        if from.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) { said.push("TGA to PNG".into()); }
+        let (p, done) = art::remade(p, side, flip, facts::look::role(&r.name) == Some("normal") || r.facts.tags.starts_with("normal"));
+        said.extend(done);
+        return Ok(Some((art::encode(&p), format!("{}.png", r.name), said)));
+    }
+    Ok(None)
+}
 fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Result<(), String> {
+    if let Some((b, name, said)) = remade(a, r)? {
+        let to = dest.join(project::file(&name));
+        if to.exists() && !a.on("force") { let _ = writeln!(out, "already there {}", to.display()); return Ok(()); }
+        std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+        std::fs::write(&to, b).map_err(|e| e.to_string())?;
+        let _ = writeln!(out, "made {}{}", to.display(), if said.is_empty() { String::new() } else { format!("  ({})", said.join(", ")) });
+        let c = format!("- {} from {} (changed: {})", r.name, r.pack, said.join(", "));
+        credit(a, dest, &c)?;
+        return Ok(());
+    }
     let g = get::get(ix, r, dest, a.get("as"), a.on("force"))?;
     for p in &g.copied { let _ = writeln!(out, "copied {}", p.display()); }
     for p in &g.kept { let _ = writeln!(out, "already there {}", p.display()); }
@@ -293,8 +339,25 @@ fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Resu
     let _ = writeln!(out, "credit {}: {}", credits(a, dest).display(), g.credit);
     Ok(())
 }
+fn built(r: &Rec, ext: &str) -> Option<PathBuf> { full(r).into_iter().map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))) }
 /// The file of it a picture can be drawn from.
-fn picture(r: &Rec) -> Option<PathBuf> { full(r).into_iter().map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))) }
+fn picture(r: &Rec) -> Option<PathBuf> { built(r, "png").or_else(|| built(r, "tga")) }
+fn heard(r: &Rec) -> Option<facts::sound::Pcm> { facts::sound::wav(&std::fs::read(built(r, "wav")?).ok()?, None) }
+/// What a picture is like: a sprite by what it can be used as, a texture by its surface.
+fn told(r: &Rec, p: &art::Pic) -> String {
+    if r.kind == "texture" { facts::look::look(p).text(&r.name) } else { art::sprite(p).map(|s| s.text(p)).unwrap_or("nothing drawn in it".into()) }
+}
+/// A tile for a sheet, and what is said of it.
+fn tile(r: &Rec, side: usize, cut: bool) -> Result<(art::Pic, String), String> {
+    if r.kind == "sound" {
+        let p = heard(r).ok_or("no WAV of it that can be read")?;
+        let s = facts::sound::measure(&p).map(|s| s.text()).unwrap_or("too short to say".into());
+        return Ok((art::wave(&p, side), s));
+    }
+    let p = art::load(&picture(r).ok_or("no PNG or TGA of it to show")?)?;
+    let t = told(r, &p);
+    Ok((match art::ready(&p, side, None) { Some((q, _)) if cut => q, _ => p.shrunk(side) }, t))
+}
 /// `sides`: the size each is used at, so a board shows it no bigger than the game would.
 fn draw(a: &Args, recs: &[Rec], sides: &[usize], out: &mut String) -> Result<(), String> {
     let file = Path::new(a.get("out").ok_or("where to? -o FILE.png")?);
@@ -303,9 +366,8 @@ fn draw(a: &Args, recs: &[Rec], sides: &[usize], out: &mut String) -> Result<(),
     let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
     // reading large pictures takes memory, so only a few at a time
     util::par(recs, util::threads().min(8), |r: &Rec| {
-        let go = || match picture(r) { None => Err("no PNG of it to show".to_string()), Some(p) => art::load(&p) };
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())) {
-            Ok(p) => { let t = art::sprite(&p).map(|s| s.text(&p)).unwrap_or("nothing drawn in it".into()); (Some(match art::ready(&p, cell * 2, None) { Some((q, _)) if !sides.is_empty() => q, _ => p.shrunk(cell * 2) }), t) }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tile(r, cell * 2, !sides.is_empty()))).unwrap_or(Err("reader failed".into())) {
+            Ok((p, t)) => (Some(p), t),
             Err(e) => (None, e),
         }
     }, |i, g| got[i] = g);
@@ -482,6 +544,7 @@ fn line(r: &Rec) -> String {
     if f.ms > 0 && r.kind != "model" { put(format!("{:.1}s", f.ms as f32 / 1000.0)); }
     if f.px[0] > 0 { put(format!("{}x{}px", f.px[0], f.px[1])); }
     if !r.flags.is_empty() { put(r.flags.clone()); }
+    if matches!(r.kind.as_str(), "sound" | "texture" | "material") && !f.tags.is_empty() { put(f.tags.split(' ').take(8).collect::<Vec<_>>().join(" ")); }
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
     if r.kind == "model" { put(format!("[{}]", r.builds)); }
     if scene_only(r) { put(SCENE_ONLY.into()); }
@@ -496,10 +559,10 @@ fn json(r: &Rec, score: Option<f32>) -> String {
     let f = &r.facts;
     let l = |v: Vec<&str>| v.iter().filter(|s| !s.is_empty()).map(|s| json_str(s)).collect::<Vec<_>>().join(",");
     let paths = full(r);
-    format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"paths\":[{}]}}",
+    format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"tags\":[{}],\"paths\":[{}]}}",
         r.id, json_str(&r.kind), json_str(&r.name), json_str(&r.pack), score.map(|s| format!("\"score\":{s:.2},")).unwrap_or_default(), f.size[0], f.size[1], f.size[2], f.tris,
         json_str(&f.colliders), f.lods, f.ms, f.px[0], f.px[1], r.variants, l(r.flags.split(' ').collect()), l(r.builds.split(' ').collect()), l(r.games.split(',').collect()),
-        l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(paths.iter().map(|s| s.as_str()).collect()))
+        l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(f.tags.split(' ').collect()), l(paths.iter().map(|s| s.as_str()).collect()))
 }
 /// An id, or an asset's whole name.
 fn named(a: &Args, ix: &Index, w: &str) -> Result<u32, String> {
@@ -562,9 +625,11 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if !r.also.is_empty() { let _ = writeln!(out, "  the same file is in: {}", r.also.replace(',', ", ")); }
     if !r.facts.textures.is_empty() { let _ = writeln!(out, "  textures: {}", r.facts.textures.replace(';', ", ")); }
     for p in full(r) { let _ = writeln!(out, "  {p}"); }
+    if !r.facts.tags.is_empty() { let _ = writeln!(out, "  tags: {}", r.facts.tags); }
     if matches!(r.kind.as_str(), "ui" | "texture") {
-        if let Some(Ok(p)) = picture(r).map(|p| art::load(&p)) { if let Some(s) = art::sprite(&p) { let _ = writeln!(out, "  {}", s.text(&p)); } }
+        if let Some(Ok(p)) = picture(r).map(|p| art::load(&p)) { let _ = writeln!(out, "  {}", told(r, &p)); }
     }
+    if r.kind == "sound" { if let Some(s) = heard(r).and_then(|p| facts::sound::measure(&p)) { let _ = writeln!(out, "  {}", s.text()); } }
     let mine = ix.by_id(&format!("{:08x}", r.id)).first().map(|n| ix.row(*n).design);
     let base = |n: &str| util::words(n).into_iter().filter(|w| !util::is_num(w) && !words::BROKEN.contains(&w.as_str())).collect::<Vec<_>>();
     let mut rel: Vec<u32> = ix.in_pack(&r.pack).into_iter().collect();

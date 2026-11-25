@@ -52,6 +52,8 @@ pub struct Pick { pub id: String, pub look: String, pub name: String, pub note: 
 /// Letters, digits, - and _ only.
 pub fn plain(s: &str) -> String { s.chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).collect() }
 /// `left,top,right,bottom` in pixels.
+/// A file name of one part, with nothing in it that means something to a file system.
+pub fn file(s: &str) -> String { let t: String = s.chars().map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect(); if t.trim_matches(['.', ' ']).is_empty() { "_".into() } else { t } }
 pub fn border(s: &str) -> Option<[usize; 4]> {
     let v: Vec<usize> = s.split(',').map(|n| n.trim().parse().ok()).collect::<Option<_>>()?;
     v.try_into().ok()

@@ -151,7 +151,7 @@ pub struct Rec {
 }
 impl Rec {
     /// Column order of index.tsv; its first line repeats it.
-    pub const HEAD: &'static str = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths";
+    pub const HEAD: &'static str = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint";
     pub fn line(&self) -> String {
         let f = &self.facts;
         let n = |x: f32| if x > 0.0 { format!("{x:.2}") } else { String::new() };
@@ -159,7 +159,7 @@ impl Rec {
         let px = if f.px[0] > 0 { format!("{}x{}", f.px[0], f.px[1]) } else { String::new() };
         [format!("{:08x}", self.id), self.kind.clone(), self.name.clone(), self.pack.clone(), n(f.size[0]), n(f.size[1]), n(f.size[2]), u(f.tris),
             f.colliders.clone(), u(f.lods), u(f.ms), px, u(self.variants), self.flags.clone(), self.builds.clone(), self.games.clone(),
-            self.also.clone(), self.src.clone(), f.textures.clone(), self.paths.join("|")].join("\t")
+            self.also.clone(), self.src.clone(), f.textures.clone(), self.paths.join("|"), f.tags.clone(), f.print.clone()].join("\t")
     }
     pub fn parse(l: &str) -> Option<Rec> {
         let c: Vec<&str> = l.trim_end_matches('\n').split('\t').collect();
@@ -168,7 +168,7 @@ impl Rec {
         let u = |i: usize| c[i].parse().unwrap_or(0);
         let px = c[11].split_once('x').map(|(a, b)| [a.parse().unwrap_or(0), b.parse().unwrap_or(0)]).unwrap_or([0, 0]);
         Some(Rec { id: u32::from_str_radix(c[0], 16).ok()?, kind: c[1].into(), name: c[2].into(), pack: c[3].into(),
-            facts: Facts { size: [f(4), f(5), f(6)], tris: u(7), colliders: c[8].into(), lods: u(9), ms: u(10), px, textures: c[18].into(), err: String::new() },
+            facts: Facts { size: [f(4), f(5), f(6)], tris: u(7), colliders: c[8].into(), lods: u(9), ms: u(10), px, textures: c[18].into(), err: String::new(), tags: c.get(20).unwrap_or(&"").to_string(), print: c.get(21).unwrap_or(&"").to_string(), ver: 0 },
             variants: u(12), flags: c[13].into(), builds: c[14].into(), games: c[15].into(), also: c[16].into(), src: c[17].into(),
             paths: c[19].split('|').map(|s| s.into()).collect() })
     }
@@ -243,7 +243,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
             if !facts::can_read(&e) || (e == "obj" && measured) || g.kind == "scene" { continue; }
             let base = f.rel.rsplit('/').next().unwrap_or("");
             if stem(base).1 { continue; }
-            if known.get(&key(f)).is_some_and(|k| k.0 == f.size && k.1 == f.mtime) { continue; }
+            if known.get(&key(f)).is_some_and(|k| k.0 == f.size && k.1 == f.mtime && k.2.ver >= facts::ver(&e)) { continue; }
             todo.push(*i);
         }
     }
@@ -340,6 +340,8 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known) -> Res
             if facts.colliders.is_empty() { facts.colliders = k.colliders.clone(); }
             if facts.textures.is_empty() { facts.textures = k.textures.clone(); }
             if facts.px[0] == 0 { facts.px = k.px; }
+            if facts.tags.is_empty() { facts.tags = k.tags.clone(); }
+            if facts.print.is_empty() { facts.print = k.print.clone(); }
             facts.lods = facts.lods.max(k.lods);
             facts.ms = facts.ms.max(k.ms);
         }
@@ -443,7 +445,11 @@ pub const NAME: u32 = 1;
 pub const HEAD: u32 = 2;
 pub const FOLDER: u32 = 4;
 pub const PACK: u32 = 8;
-pub const MAGIC: &[u8; 8] = b"AFKIDX02";
+pub const TAG: u32 = 16;
+/// How many of a posting's low bits say where the word stood.
+pub const BITS: u32 = 5;
+pub const PARTS: usize = 6;
+pub const MAGIC: &[u8; 8] = b"AFKIDX03";
 pub const ROW: usize = 40;
 
 /// Write index.tsv and index.bin.
@@ -455,10 +461,11 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
     let mut designs: HashMap<String, u32> = HashMap::new();
     let mut packs: HashMap<&str, Vec<String>> = HashMap::new();
     let mut ids: Vec<(u32, u32)> = Vec::with_capacity(recs.len());
+    let mut prints: Vec<u8> = Vec::with_capacity(recs.len() * 32);
     let mut counts: BTreeMap<&str, BTreeMap<&str, u32>> = BTreeMap::new();
     let add = |post: &mut HashMap<String, Vec<u32>>, w: &str, r: u32, f: u32| {
         let v = match post.get_mut(w) { Some(v) => v, None => post.entry(w.to_string()).or_default() };
-        match v.last_mut() { Some(l) if *l >> 4 == r => *l |= f, _ => v.push(r << 4 | f) }
+        match v.last_mut() { Some(l) if *l >> BITS == r => *l |= f, _ => v.push(r << BITS | f) }
     };
     for (i, r) in recs.iter().enumerate() {
         let n = i as u32;
@@ -479,6 +486,8 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
                 for w in crate::util::words(part) { if !is_num(&w) { add(&mut post, &singular(&w), n, FOLDER); } }
             }
         }
+        for w in r.facts.tags.split(' ').filter(|w| !w.is_empty()) { add(&mut post, &singular(w), n, TAG); }
+        prints.extend(facts::unhex(&r.facts.print).unwrap_or([0; 32]));
         for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|s| !s.is_empty())) {
             let ws = packs.entry(p).or_insert_with(|| {
                 let mut v: Vec<String> = crate::util::words(p).into_iter().chain(crate::util::words(labels.get(p).map(|s| s.as_str()).unwrap_or(""))).map(|w| singular(&w)).collect();
@@ -516,7 +525,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
     }
     let idb: Vec<u8> = ids.iter().flat_map(|(a, b)| [a.to_le_bytes(), b.to_le_bytes()]).flatten().collect();
     // header: magic, counts, then offset and length of each part; every part starts on eight bytes
-    let parts: [&[u8]; 5] = [&rows, &dict, &names, &lists, &idb];
+    let parts: [&[u8]; PARTS] = [&rows, &dict, &names, &lists, &idb, &prints];
     let mut head = MAGIC.to_vec();
     head.extend((recs.len() as u64).to_le_bytes());
     head.extend((tsv.len() as u64).to_le_bytes());
@@ -558,11 +567,11 @@ mod tests {
     }
     #[test]
     fn records_survive_the_file() {
-        let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into() },
+        let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into(), tags: "red tiling".into(), print: "ab".into(), ver: 0 },
             flags: "twin".into(), builds: "fbx tscn".into(), variants: 3, also: "q".into(), games: "g".into(), src: "s".into(), paths: vec!["x/a.fbx".into(), "y/a.tscn".into()] };
         let l = r.line();
         assert_eq!(l.split('\t').count(), Rec::HEAD.split('\t').count());
-        let want = ["00000007", "model", "a", "p", "1.00", "2.00", "3.50", "9", "1 box", "2", "3", "4x5", "3", "twin", "fbx tscn", "g", "q", "s", "t.png", "x/a.fbx|y/a.tscn"];
+        let want = ["00000007", "model", "a", "p", "1.00", "2.00", "3.50", "9", "1 box", "2", "3", "4x5", "3", "twin", "fbx tscn", "g", "q", "s", "t.png", "x/a.fbx|y/a.tscn", "red tiling", "ab"];
         assert_eq!(l.split('\t').collect::<Vec<_>>(), want);
         assert_eq!(Rec::parse(&l).unwrap().line(), l);
     }

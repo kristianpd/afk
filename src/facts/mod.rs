@@ -19,20 +19,47 @@ pub struct Facts {
     pub px: [u32; 2],
     pub textures: String,
     pub err: String,
+    /// Words for what it is like, and 32 numbers (in hex) that are close for things that are alike.
+    pub tags: String,
+    pub print: String,
+    /// Which version of its reader measured it.
+    pub ver: u32,
 }
 impl Facts {
     pub fn err(e: &str) -> Facts { Facts { err: e.into(), ..Default::default() } }
     pub fn line(&self) -> String {
         let c = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        format!("{:.3}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", self.size[0], self.size[1], self.size[2], self.tris,
-            c(&self.colliders), self.lods, self.ms, self.px[0], self.px[1], c(&self.textures), c(&self.err))
+        format!("{:.3}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", self.size[0], self.size[1], self.size[2], self.tris,
+            c(&self.colliders), self.lods, self.ms, self.px[0], self.px[1], c(&self.textures), c(&self.err), c(&self.tags), self.print, self.ver)
     }
     pub fn parse(c: &[&str]) -> Option<Facts> {
         if c.len() < 11 { return None; }
         let f = |i: usize| c[i].parse().unwrap_or(0.0);
         let u = |i: usize| c[i].parse().unwrap_or(0);
-        Some(Facts { size: [f(0), f(1), f(2)], tris: u(3), colliders: c[4].into(), lods: u(5), ms: u(6), px: [u(7), u(8)], textures: c[9].into(), err: c[10].into() })
+        Some(Facts { size: [f(0), f(1), f(2)], tris: u(3), colliders: c[4].into(), lods: u(5), ms: u(6), px: [u(7), u(8)], textures: c[9].into(), err: c[10].into(), tags: c.get(11).unwrap_or(&"").to_string(), print: c.get(12).unwrap_or(&"").to_string(), ver: c.get(13).and_then(|v| v.parse().ok()).unwrap_or(0) })
     }
+}
+
+/// Raised when a reader learns to say more; files measured by an older one are read again.
+pub fn ver(ext: &str) -> u32 { match ext { "wav" | "png" | "tga" => 1, _ => 0 } }
+/// A print as it is kept in a line.
+pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
+pub fn unhex(s: &str) -> Option<[u8; 32]> {
+    let mut o = [0; 32];
+    if s.len() != 64 || !s.is_ascii() { return None; }
+    for (i, b) in o.iter_mut().enumerate() { *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?; }
+    Some(o)
+}
+/// How unlike two things are, 0 to 1. None when they are not the same sort of thing.
+pub fn apart(a: &[u8], b: &[u8]) -> Option<f32> {
+    const SOUND: [u8; 32] = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 2, 2, 2, 1, 1];
+    const PICTURE: [u8; 32] = [0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 3, 3, 2, 2, 5];
+    const SHAPE: [u8; 32] = [0, 5, 5, 4, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1];
+    if a[0] != b[0] { return None; }
+    let w = match a[0] { 1 => &SOUND, 2 => &PICTURE, 3 => &SHAPE, _ => return None };
+    let (mut d, mut t) = (0u32, 0u32);
+    for i in 1..32 { d += w[i] as u32 * a[i].abs_diff(b[i]) as u32; t += w[i] as u32; }
+    Some(d as f32 / (t * 255) as f32)
 }
 
 /// Counted list of kinds: ["box","box","mesh"] -> "2 box, 1 mesh".
@@ -53,12 +80,38 @@ pub fn read(path: &Path, ext: &str, cache: &godot::Cache) -> Facts {
         "glb" | "gltf" => gltf::read(path),
         "obj" => media::obj(path),
         "tscn" => godot::read(path, cache),
-        _ => media::read(path, ext),
+        _ => media::read(path, ext).map(|f| described(path, ext, f)),
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)) {
-        Ok(Ok(f)) => f,
-        Ok(Err(e)) => Facts::err(&e),
-        Err(_) => Facts::err("reader failed"),
+        Ok(Ok(f)) => Facts { ver: ver(ext), ..f },
+        Ok(Err(e)) => Facts { ver: ver(ext), ..Facts::err(&e) },
+        Err(_) => Facts { ver: ver(ext), ..Facts::err("reader failed") },
+    }
+}
+/// What its samples or pixels say. A file whose header is fine and whose body is not keeps what the header said.
+fn described(path: &Path, ext: &str, f: Facts) -> Facts {
+    use std::io::Read;
+    static BIG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let go = || -> Option<(Vec<String>, [u8; 32])> {
+        match ext {
+            "wav" => {
+                let mut b = Vec::new();
+                std::fs::File::open(path).ok()?.take(48 << 20).read_to_end(&mut b).ok()?;
+                sound::read(&b)
+            }
+            "png" | "tga" => {
+                // only one very large picture at a time: each takes hundreds of megabytes
+                let area = f.px[0] as u64 * f.px[1] as u64;
+                let _one = (area > 4096 * 2048).then(|| BIG.lock().unwrap_or_else(|e| e.into_inner()));
+                let l = look::look(&crate::art::load(path).ok()?);
+                Some((l.tags(&path.file_stem()?.to_string_lossy()).into_iter().map(String::from).collect(), l.print))
+            }
+            _ => None,
+        }
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)) {
+        Ok(Some((t, p))) => Facts { tags: t.join(" "), print: hex(&p), ..f },
+        _ => f,
     }
 }
 
