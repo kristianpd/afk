@@ -23,6 +23,8 @@ pub struct Mat {
     pub uv: [f32; 4],
     /// A custom shader: the rest is then a guess from the names of its inputs.
     pub shader: Option<String>,
+    /// Other pictures of a custom shader that could be its colour: the first may be one the project no longer has.
+    pub others: Vec<(String, [f32; 4])>,
     /// Its colour was chosen, even if it is plain white.
     pub sure: bool,
     /// What the file says that this record has no place for.
@@ -31,7 +33,7 @@ pub struct Mat {
 impl Default for Mat {
     fn default() -> Mat {
         Mat { name: String::new(), base: [1.0; 4], base_tex: None, normal: None, bump: 1.0, metal: 0.0, metal_tex: None, rough: 1.0, rough_tex: None, occ_tex: None,
-            emit: [0.0; 3], power: 1.0, emit_tex: None, alpha: Alpha::Solid, two: false, unlit: false, uv: [1.0, 1.0, 0.0, 0.0], shader: None, sure: false, left: vec![] }
+            emit: [0.0; 3], power: 1.0, emit_tex: None, alpha: Alpha::Solid, two: false, unlit: false, uv: [1.0, 1.0, 0.0, 0.0], shader: None, others: vec![], sure: false, left: vec![] }
     }
 }
 fn nums(s: &str) -> Vec<f32> { s.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e' | '+'))).filter_map(|x| x.parse::<f32>().ok()).filter(|x| x.is_finite()).collect() }
@@ -212,9 +214,15 @@ pub fn from_unity(text: &str) -> Result<Mat, String> {
     let urp = guid(&shader).is_some_and(|g| g == URP_LIT);
     let known = urp || shader.contains("0000000000000000f000000000000000");
     if !known { m.shader = Some(guid(&shader).map(|g| format!("guid:{g}")).unwrap_or_else(|| "its own".into())); }
+    let colour = |x: &(String, String, [f32; 4])| { let k = x.0.to_ascii_lowercase(); !x.1.is_empty() && ["albedo", "base", "main", "diffuse", "colormap", "texture_map", "leaf_texture", "trunk_texture", "texture_side"].iter().any(|w| k.contains(w)) && !k.contains("mask") };
+    let turned = |x: &(String, String, [f32; 4])| [x.2[0], x.2[1], x.2[2], 1.0 - x.2[1] - x.2[3]];
     let base = if urp { t(&["_BaseMap", "_MainTex"]) } else { t(&["_MainTex", "_BaseMap", "_BaseColorMap", "_Albedo", "_Albedo_Map", "_Texture", "_Base_Texture"]) }
-        .or_else(|| if known { None } else { tex.iter().find(|x| { let k = x.0.to_ascii_lowercase(); !x.1.is_empty() && ["albedo", "base", "main", "diffuse", "colormap", "texture_map", "leaf_texture", "trunk_texture", "texture_side"].iter().any(|w| k.contains(w)) && !k.contains("mask") }) });
-    if let Some(x) = base { m.base_tex = Some(name(x)); m.uv = [x.2[0], x.2[1], x.2[2], 1.0 - x.2[1] - x.2[3]]; }
+        .or_else(|| if known { None } else { tex.iter().find(|x| colour(x)) });
+    if let Some(x) = base {
+        m.base_tex = Some(name(x));
+        m.uv = turned(x);
+        if !known { m.others = tex.iter().filter(|y| y.1 != x.1 && colour(y)).map(|y| (name(y), turned(y))).collect(); }
+    }
     if let Some(v) = if urp { c(&["_BaseColor", "_Color"]) } else { c(&["_Color", "_BaseColor", "_Color_Tint"]) } { m.base.copy_from_slice(&v[..4]); }
     m.normal = t(&["_BumpMap", "_NormalMap", "_Normal_Map"]).map(name);
     m.bump = g(&["_BumpScale", "_NormalScale"]).unwrap_or(1.0);

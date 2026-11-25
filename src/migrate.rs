@@ -424,6 +424,10 @@ impl Carry<'_> {
         let p = self.base.join(f);
         let Ok(mut m) = facts::material(&p) else { if ext(f) == "tres" { self.lost(".tres that are no materials"); } else { self.job.left.insert(format!("{f}: cannot be read")); } return Ok(()) };
         m.name = stem(f).into();
+        // a shader changed for another keeps the pictures of the one before
+        if m.base_tex.as_deref().is_some_and(|t| self.src(&p, t).is_none()) {
+            if let Some((t, uv)) = std::mem::take(&mut m.others).into_iter().find(|o| self.src(&p, &o.0).is_some()) { m.base_tex = Some(t); m.uv = uv; }
+        }
         let at = match self.job.to {
             To::Gltf => {
                 let used: HashMap<String, Src> = m.textures().into_iter().filter_map(|(_, t)| Some((t.to_string(), self.src(&p, t)?))).collect();

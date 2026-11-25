@@ -613,6 +613,7 @@ fn unity_project() -> Vec<(&'static str, &'static str, Vec<u8>, &'static str)> {
     vec![
         (MODEL, "Assets/Models/Hut.fbx", dotted(fixture::cube(50.0, 100.0, 100.0, 1.0, true, true)), "ModelImporter:\n  globalScale: 1\n  useFileScale: 1\n"),
         (PAINT, "Assets/Paint/Red.mat", b"%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Red\n  m_SavedProperties:\n    m_Floats:\n    - _Metallic: 0\n    m_Colors:\n    - _Color: {r: 1, g: 0, b: 0, a: 1}\n".to_vec(), ""),
+        ("99999999999999999999999999999999", "Assets/Paint/Coat.mat", b"%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Coat\n  m_Shader: {fileID: 1, guid: 88888888888888888888888888888888, type: 3}\n  m_SavedProperties:\n    m_TexEnvs:\n    - _ColorMap:\n        m_Texture: {fileID: 1, guid: ffffffffffffffffffffffffffffffff, type: 3}\n        m_Scale: {x: 3, y: 1}\n    - _MainTex:\n        m_Texture: {fileID: 1, guid: 77777777777777777777777777777777, type: 3}\n        m_Scale: {x: 5, y: 1}\n".to_vec(), ""),
         (HUT, "Assets/Prefabs/Hut.prefab", hut.into_bytes(), ""),
         ("dddddddddddddddddddddddddddddddd", "Assets/Scenes/Yard.unity", yard.into_bytes(), ""),
         ("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "Assets/Code/Door.cs", b"class Door {}".to_vec(), ""),
@@ -623,6 +624,9 @@ fn carried(b: &Box_, at: &str) {
     let read = |p: &str| std::fs::read_to_string(b.dir.join(at).join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
     let hut = read("Prefabs/Hut.tscn");
     for want in ["path=\"res://Models/Hut", ".mesh.res\"", "path=\"res://Paint/Red.tres\"", "surface_material_override/0 = ExtResource(", "[node name=\"Body\" type=\"StaticBody3D\"", "size = Vector3(1, 2, 3)", "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 5, 6)"] { assert!(hut.contains(want), "{want}\n{hut}"); }
+    // the picture its shader before had is gone; the one it has now is there
+    let coat = read("Paint/Coat.tres");
+    assert!(coat.contains("res://Art/wall.png") && coat.contains("uv1_scale = Vector3(3, 1, 1)"), "{coat}");
     let yard = read("Scenes/Yard.tscn");
     // moved along Unity's x, which is the other way here; the second keeps its place and gets a name of its own
     for want in ["[node name=\"Yard\" type=\"Node3D\"]", "[node name=\"Hut by the gate\" instance=ExtResource(\"1\") parent=\".\"]", "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 0, 0)", "[node name=\"Hut\" instance="] { assert!(yard.contains(want), "{want}\n{yard}"); }
