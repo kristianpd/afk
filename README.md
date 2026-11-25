@@ -21,9 +21,10 @@ afk list castle-pack walls           # browse a pack, variants folded together; 
 afk show 32859b9c
 afk get 32859b9c art/towers          # the file, what it needs, and a credit line
 afk get 32859b9c art --related       # with its wreck, its open lid, its wheels
-afk get 32859b9c art --for godot     # made ready for an engine, saying what was lost (unity, unreal, gltf)
+afk get 32859b9c art --for godot     # made ready for an engine, saying what was lost (unity, unreal, gltf); experimental
 afk get 4f0b81aa sfx --mono --rate 22050 --trim --level -18
-afk migrate ~/OldUnityGame ~/new --to godot       # a whole project or .unitypackage
+afk migrate ~/OldUnityGame ~/new --to godot       # a whole project or .unitypackage; experimental
+afk learn packs/castle/castle.unitypackage        # what its models wear, for a library that has only the models
 
 afk sheet "panel frame" "warning icon" -o s.png      # numbered pictures, and what each sprite can be used as
 afk pick 2725cac9 a6e71ee6 --look hud --note panels   # this game's board for a look; afk board hud -o hud.png
@@ -34,8 +35,10 @@ afk collider 32859b9c --godot tower.tscn              # a few simple shapes; --s
 ```
 
 One line a result: id, name, pack, width x height x depth, triangles, colliders, `twin` (an intact and a
-broken version exist), variants, builds, and the games that already use it. `engine scene only` means it
-comes with no mesh file. A question nothing answers well says so, shows the closest three and exits with 1.
+broken version exist), variants, builds (`[tscn only]`: an engine's scene and no mesh file), what it also comes as, and
+the games that already use it. The line above says how many match every word (`12 match`). Where none do, it shows the
+closest, says what each lacks (`no drop`) or has instead (`cave for cavern`), and exits with 1. `-p` takes a pack's full
+name or words of it. `afk help` is short; `afk help all` has the rest.
 
 ## What it knows
 
@@ -50,6 +53,10 @@ comes with no mesh file. A question nothing answers well says so, shows the clos
 | Animations: length, looping, how far and which way they go, standing, crouched, lying, airborne, calm or energetic | clips in `.fbx` and glTF |
 | Collision shapes, volume, centre of mass | by `collider` |
 | Name only | `.prefab` `.uasset` `.blend` `.mp3` `.psd` fonts and the rest |
+
+**What a model wears** is read from the model, else from a material list its pack ships, else from what `afk learn` read in
+the pack's Unity package: many models name a working file that was never shipped. `colours unknown` means none of them
+told, and nothing is guessed. `learn` unpacks nothing, keeps a list in `worn/`, and the next `afk index` measures that pack again.
 
 Nothing is asked of a model: these are measurements with thresholds, kept as words (`tags`) and as a 32-byte
 print that `like` compares. `show` gives the numbers behind them.
