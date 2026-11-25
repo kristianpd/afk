@@ -92,8 +92,20 @@ pub fn solid(path: &Path) -> Result<solid::Solid, String> {
         _ => Err("no triangles can be read from it".into()),
     }
 }
-fn shaped(f: Facts, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Facts {
-    let pics: Vec<_> = s.mats.iter().map(|m| m.base_tex.as_deref().and_then(|t| c.pic(&c.texture(pack, t)?))).collect();
+type Pics = Vec<Option<std::sync::Arc<crate::art::Pic>>>;
+/// A small copy of the picture each material is drawn with.
+pub fn pics(path: &Path, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Pics {
+    s.mats.iter().map(|m| {
+        let t = m.base_tex.as_deref()?;
+        if let Some(i) = t.strip_prefix("image:") { return c.inside(path, i.parse().ok()?); }
+        let beside = path.parent()?.join(t);
+        // a glTF file says where its pictures are
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf")) && !t.contains("..") && !t.starts_with('/') && beside.is_file() { return c.pic(&beside); }
+        c.pic(&c.texture(pack, t)?)
+    }).collect()
+}
+fn shaped(path: &Path, f: Facts, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Facts {
+    let pics = pics(path, s, pack, c);
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| solid::shape(s, &pics))) {
         Ok(Some(o)) => Facts { tags: o.tags().join(" "), print: hex(&o.print), ..f },
         _ => f,
@@ -150,9 +162,9 @@ pub fn tinted(p: &crate::art::Pic, by: [f32; 4]) -> crate::art::Pic {
 /// `pack`: the pack its textures are looked for in.
 pub fn read(path: &Path, ext: &str, pack: &str, cache: &godot::Cache) -> Facts {
     let go = || match ext {
-        "fbx" => fbx::both(&bytes(path)?).map(|(f, s)| shaped(f, &s, pack, cache)).map_err(|e| e.to_string()),
-        "glb" | "gltf" => gltf::read(path).map(|f| match gltf::solid(path) { Ok(s) => shaped(f, &s, pack, cache), _ => f }),
-        "obj" => media::obj(path).map(|f| match solid(path) { Ok(s) => shaped(f, &s, pack, cache), _ => f }),
+        "fbx" => fbx::both(&bytes(path)?).map(|(f, s)| shaped(path, f, &s, pack, cache)).map_err(|e| e.to_string()),
+        "glb" | "gltf" => gltf::read(path).map(|f| match gltf::solid(path) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
+        "obj" => media::obj(path).map(|f| match solid(path) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
         "tres" | "mat" => surface(path, pack, cache),
         "tscn" => godot::read(path, cache),
         _ => media::read(path, ext).map(|f| described(path, ext, f)),

@@ -357,9 +357,7 @@ fn textures(ix: &Index, recs: &[Rec]) -> Cache {
         for n in ix.in_pack(p) {
             if !matches!(KINDS[(ix.row(n).bits & 15) as usize], "texture" | "ui") { continue; }
             let t = ix.rec(n);
-            let Some(f) = t.paths.iter().find(|p| p.to_ascii_lowercase().ends_with(".png")).or_else(|| t.paths.iter().find(|p| p.to_ascii_lowercase().ends_with(".tga"))) else { continue };
-            let stem = f.rsplit('/').next().unwrap_or("").rsplit_once('.').map_or("", |x| x.0).to_lowercase();
-            if let Some(b) = root.get(&t.src) { c.textures.entry((p.to_string(), stem)).or_insert_with(|| b.join(f)); }
+            for f in t.paths.iter().filter(|p| matches!(p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "png" | "tga")) { if let Some(b) = root.get(&t.src) { c.add(p, b.join(f)); } }
         }
     }
     c
@@ -368,8 +366,9 @@ fn textures(ix: &Index, recs: &[Rec]) -> Cache {
 fn meshed(r: &Rec) -> Option<PathBuf> { ["fbx", "glb", "gltf", "obj"].iter().find_map(|e| built(r, e)) }
 fn surfaced(r: &Rec) -> Option<PathBuf> { built(r, "tres").or_else(|| built(r, "mat")) }
 fn solid(r: &Rec, c: &Cache) -> Result<(facts::solid::Solid, Vec<Option<std::sync::Arc<art::Pic>>>), String> {
-    let s = facts::solid(&meshed(r).ok_or("no fbx, glb, gltf or obj of it to show")?)?;
-    let p = s.mats.iter().map(|m| m.base_tex.as_deref().and_then(|t| c.pic(&c.texture(&r.pack, t)?))).collect();
+    let f = meshed(r).ok_or("no fbx, glb, gltf or obj of it to show")?;
+    let s = facts::solid(&f)?;
+    let p = facts::pics(&f, &s, &r.pack, c);
     Ok((s, p))
 }
 fn material(r: &Rec, c: &Cache) -> Result<(facts::mat::Mat, Option<std::sync::Arc<art::Pic>>), String> {

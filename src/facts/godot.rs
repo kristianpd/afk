@@ -1,7 +1,8 @@
 //! Godot text scenes and the mesh resources they point at, and what is shared while many files are read.
 use crate::art::{self, Pic};
+use super::look;
 use super::{counted, fbx, mul, Bounds, Facts, ID, M};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -10,7 +11,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct Cache {
     mesh: Mutex<HashMap<PathBuf, Option<(Bounds, u32)>>>, root: Mutex<HashMap<PathBuf, PathBuf>>,
     /// Textures by pack and lower case name without its ending.
-    pub textures: HashMap<(String, String), PathBuf>,
+    textures: HashMap<String, BTreeMap<String, PathBuf>>,
+    meant: Mutex<HashMap<(String, String), Option<PathBuf>>>,
     pics: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<Pic>>>>>>,
     guids: Mutex<HashMap<PathBuf, Arc<HashMap<String, PathBuf>>>>,
 }
@@ -18,18 +20,42 @@ impl Cache {
     /// The file a model or material means by a texture's name.
     pub fn texture(&self, pack: &str, name: &str) -> Option<PathBuf> {
         let stem = name.rsplit(['/', '\\']).next()?.rsplit_once('.').map_or(name, |x| x.0).to_lowercase();
-        let at = |s: &str| self.textures.get(&(pack.to_string(), s.to_string())).cloned();
+        let all = self.textures.get(pack)?;
+        let at = |s: &str| all.get(s).cloned();
         // packs number their colourings: without a letter the first is meant
-        at(&stem).or_else(|| at(&format!("{stem}_a"))).or_else(|| at(stem.strip_suffix("_a")?))
+        if let Some(p) = at(&stem).or_else(|| at(&format!("{stem}_a"))).or_else(|| at(stem.strip_suffix("_a")?)) { return Some(p); }
+        let key = (pack.to_string(), stem);
+        if let Some(p) = self.meant.lock().unwrap_or_else(|e| e.into_inner()).get(&key) { return p.clone(); }
+        // models often name a working file; the picture shipped has a longer name: `Texture_01` is `PackTexture_01`
+        let stem = &key.1;
+        let words = |s: &str| crate::util::words(&s.replace("texture", " texture "));
+        let w = words(stem);
+        let odd = |s: &str| look::role(s).is_some_and(|r| r != "colour");
+        let mut v: Vec<(&String, &PathBuf)> = if stem.len() >= 6 && !odd(stem) { all.iter().filter(|(k, _)| k.ends_with(stem.as_str()) && !odd(k)).collect() } else { vec![] };
+        if v.is_empty() && stem.len() >= 6 && !odd(stem) { v = all.iter().filter(|(k, _)| { let h = words(k); !odd(k) && w.iter().all(|x| h.contains(x)) }).collect(); }
+        v.sort_by_key(|(k, _)| (k.len(), k.to_string()));
+        let p = v.first().map(|x| x.1.clone());
+        self.meant.lock().unwrap_or_else(|e| e.into_inner()).insert(key, p.clone());
+        p
+    }
+    /// A picture a model may use. Of two with one name a PNG comes first, then the one with the shorter path.
+    pub fn add(&mut self, pack: &str, p: PathBuf) {
+        let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()) else { return };
+        let rank = |p: &Path| (!p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")), p.as_os_str().len());
+        let m = self.textures.entry(pack.to_string()).or_default();
+        if m.get(&stem).is_none_or(|o| rank(o) > rank(&p)) { m.insert(stem, p); }
     }
     /// A small copy of a picture. Models share a few, so each is read once.
-    pub fn pic(&self, p: &Path) -> Option<Arc<Pic>> {
+    pub fn pic(&self, p: &Path) -> Option<Arc<Pic>> { self.kept(p, || art::load(p).ok()) }
+    /// One inside a glTF file.
+    pub fn inside(&self, p: &Path, i: usize) -> Option<Arc<Pic>> { self.kept(&p.join(i.to_string()), || art::decode(&super::gltf::image(p, i)?)) }
+    fn kept(&self, p: &Path, get: impl FnOnce() -> Option<Pic>) -> Option<Arc<Pic>> {
         let cell = {
             let mut m = self.pics.lock().unwrap_or_else(|e| e.into_inner());
             if m.len() > 600 { m.clear(); }
             m.entry(p.to_path_buf()).or_default().clone()
         };
-        cell.get_or_init(|| art::load(p).ok().map(|p| Arc::new(art::points(&p, 256)))).clone()
+        cell.get_or_init(|| get().map(|p| Arc::new(art::points(&p, 256)))).clone()
     }
     /// Every file of a Unity project by its guid.
     pub fn guids(&self, file: &Path) -> Arc<HashMap<String, PathBuf>> {

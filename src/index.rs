@@ -255,11 +255,9 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         let mut pack = vec![""; files.len()];
         for g in &groups { for i in &g.files { pack[*i] = &g.pack; } }
         for (i, f) in files.iter().enumerate() {
-            let Some((base, e)) = f.rel.rsplit('/').next().unwrap_or("").rsplit_once('.') else { continue };
+            let Some(e) = ext(&f.rel) else { continue };
             if !matches!(e.to_ascii_lowercase().as_str(), "png" | "tga") { continue; }
-            let k = (pack[i].to_string(), base.to_lowercase());
-            let better = cache.textures.get(&k).is_none_or(|o| (o.extension().is_some_and(|x| x.eq_ignore_ascii_case("tga")), o.as_os_str().len()) > (e.eq_ignore_ascii_case("tga"), src[f.src].path.join(&f.rel).as_os_str().len()));
-            if better { cache.textures.insert(k, src[f.src].path.join(&f.rel)); }
+            cache.add(pack[i], src[f.src].path.join(&f.rel));
         }
         let (mut buf, mut done, mut last) = (String::new(), 0usize, Instant::now());
         par(&todo, threads().max(8) * 2, |i| {
