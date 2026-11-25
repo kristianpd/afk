@@ -128,7 +128,13 @@ pub fn lod(name: &str) -> Option<u32> {
     n[i + 3..].trim_start_matches('_').parse().ok()
 }
 
-pub fn read(b: &[u8]) -> Result<Facts, &'static str> {
+/// What is drawn, in file units, and how the file's units and axes relate to metres and y up.
+struct Geo { v: Vec<f64>, ix: Vec<i32>, tris: u32 }
+struct Scene { geo: HashMap<i64, Geo>, models: HashMap<i64, (String, Props)>, parent: HashMap<i64, i64>, inst: Vec<(i64, i64)>, skin: HashMap<i64, Vec<Bone>>, unit: f64, z_up: bool, ms: u32, textures: String }
+/// A bone, and how much it moves each point.
+struct Bone { model: i64, ix: Vec<i32>, w: Vec<f64> }
+
+fn scene(b: &[u8]) -> Result<Scene, &'static str> {
     if !b.starts_with(b"Kaydara FBX Binary") || b.len() < 64 { return Err("text FBX, not measured"); }
     let ver = u32::from_le_bytes(b[23..27].try_into().unwrap());
     let r = R { b, big: ver >= 7500 };
@@ -141,7 +147,9 @@ pub fn read(b: &[u8]) -> Result<Facts, &'static str> {
     let unit = first("UnitScaleFactor", 1.0) / 100.0;
     let z_up = first("UpAxis", 1.0) == 2.0;
 
-    let mut geo: HashMap<i64, (Vec<f64>, u32)> = HashMap::new();
+    let mut geo: HashMap<i64, Geo> = HashMap::new();
+    let mut clus: HashMap<i64, (Vec<i32>, Vec<f64>)> = HashMap::new();
+    let mut skins: HashSet<i64> = HashSet::new();
     let mut models: HashMap<i64, (String, Props)> = HashMap::new();
     let mut tex = BTreeSet::new();
     let mut ms = 0u32;
@@ -152,14 +160,23 @@ pub fn read(b: &[u8]) -> Result<Facts, &'static str> {
                 let find = |k: &[u8]| n.k.iter().find(|q| q.name == k).and_then(|q| q.p.first());
                 if let Some(v) = find(b"Vertices").and_then(floats).filter(|v| v.len() >= 3) {
                     let (mut t, mut c) = (0u32, 0u32);
-                    for i in find(b"PolygonVertexIndex").and_then(ints).unwrap_or_default() {
+                    let ix = find(b"PolygonVertexIndex").and_then(ints).unwrap_or_default();
+                    for i in &ix {
                         c += 1;
-                        if i < 0 { t += c.saturating_sub(2); c = 0; }
+                        if *i < 0 { t += c.saturating_sub(2); c = 0; }
                     }
-                    geo.insert(id, (v, t));
+                    geo.insert(id, Geo { v, ix, tris: t });
                 }
             }
             b"Model" => { models.insert(id, (n.p.get(1).and_then(|x| x.s()).map(name_of).unwrap_or_default(), p70(&n.k))); }
+            b"Deformer" => match n.p.get(2).and_then(|x| x.s()) {
+                Some(b"Skin") => { skins.insert(id); }
+                Some(b"Cluster") => {
+                    let find = |k: &[u8]| n.k.iter().find(|q| q.name == k).and_then(|q| q.p.first());
+                    if let (Some(i), Some(w)) = (find(b"Indexes").and_then(ints), find(b"Weights").and_then(floats)) { clus.insert(id, (i, w)); }
+                }
+                _ => {}
+            },
             b"Texture" => for q in &n.k {
                 if matches!(q.name, b"RelativeFilename" | b"FileName") {
                     if let Some(s) = q.p.first().and_then(|x| x.s()).filter(|s| !s.is_empty()) {
@@ -179,48 +196,130 @@ pub fn read(b: &[u8]) -> Result<Facts, &'static str> {
         }
     }
     let (mut parent, mut inst) = (HashMap::new(), Vec::new());
+    let (mut bone_of, mut skin_of, mut geo_of) = (HashMap::new(), HashMap::new(), HashMap::new());
     if let Some(c) = top.get(&b"Connections"[..]) {
         for n in &c.k {
             let (Some(a), Some(z)) = (n.p.get(1).and_then(|x| x.i()), n.p.get(2).and_then(|x| x.i())) else { continue };
             if n.p[0].s() != Some(b"OO") { continue; }
             if models.contains_key(&a) && models.contains_key(&z) { parent.insert(a, z); }
             else if geo.contains_key(&a) && models.contains_key(&z) { inst.push((a, z)); }
+            else if models.contains_key(&a) && clus.contains_key(&z) { bone_of.insert(z, a); }
+            else if clus.contains_key(&a) && skins.contains(&z) { skin_of.insert(a, z); }
+            else if skins.contains(&a) && geo.contains_key(&z) { geo_of.insert(a, z); }
         }
     }
     let textures = tex.into_iter().collect::<Vec<_>>().join(";");
-    if inst.is_empty() {
-        return if ms > 0 { Ok(Facts { ms, textures, ..Default::default() }) } else { Err("no mesh in file") };
+    let mut skin: HashMap<i64, Vec<Bone>> = HashMap::new();
+    let mut cl: Vec<_> = clus.into_iter().collect();
+    cl.sort_by_key(|x| x.0);
+    for (id, (ix, w)) in cl {
+        let (Some(m), Some(g)) = (bone_of.get(&id), skin_of.get(&id).and_then(|s| geo_of.get(s))) else { continue };
+        skin.entry(*g).or_default().push(Bone { model: *m, ix, w });
     }
-    let world = |m: i64| {
-        let (mut w, mut at, mut n) = (local(&models[&m].1), m, 0);
-        while let Some(q) = parent.get(&at) {
-            w = mul(&local(&models[q].1), &w);
+    Ok(Scene { geo, models, parent, inst, skin, unit, z_up, ms, textures })
+}
+impl Scene {
+    fn nm(&self, m: &i64) -> &str { self.models[m].0.as_str() }
+    fn place(&self, m: i64) -> M {
+        let d = &self.models[&m].1;
+        let gm = mul(&tr(v3(d, "GeometricTranslation", 0.0)), &mul(&rot(v3(d, "GeometricRotation", 0.0)), &sc(v3(d, "GeometricScaling", 1.0))));
+        let (mut w, mut at, mut n) = (local(d), m, 0);
+        while let Some(q) = self.parent.get(&at) {
+            w = mul(&local(&self.models[q].1), &w);
             at = *q;
             n += 1;
             if n > 60 { break; }
         }
-        w
-    };
-    let nm = |m: &i64| models[m].0.as_str();
-    let cols: Vec<String> = inst.iter().filter(|(_, m)| is_collision(nm(m))).map(|_| "mesh".to_string()).collect();
-    let seen: Vec<_> = inst.iter().filter(|(_, m)| !is_collision(nm(m))).collect();
-    let mut draw: Vec<_> = seen.iter().copied().filter(|(_, m)| lod(nm(m)).unwrap_or(0) == 0).collect();
-    if draw.is_empty() { draw = seen.clone(); }
-    if draw.is_empty() { draw = inst.iter().collect(); }
-    let lods = seen.iter().filter_map(|(_, m)| lod(nm(m))).collect::<HashSet<_>>().len() as u32;
-    let (mut bb, mut tris) = (Bounds::empty(), 0u32);
-    for (g, m) in draw {
-        let (v, t) = &geo[g];
-        let d = &models[m].1;
-        let gm = mul(&tr(v3(d, "GeometricTranslation", 0.0)), &mul(&rot(v3(d, "GeometricRotation", 0.0)), &sc(v3(d, "GeometricScaling", 1.0))));
-        let w = mul(&world(*m), &gm);
-        for c in v.chunks_exact(3) { bb.add(&w, [c[0], c[1], c[2]]); }
-        tris = tris.saturating_add(*t);
+        mul(&w, &gm)
     }
-    let mut size = bb.size(unit);
-    if z_up { size = [size[0], size[2], size[1]]; }
+    /// The instances to draw: no collision meshes, the nearest LOD only.
+    fn draw(&self) -> Vec<(i64, i64)> {
+        let seen: Vec<_> = self.inst.iter().copied().filter(|(_, m)| !is_collision(self.nm(m))).collect();
+        let mut d: Vec<_> = seen.iter().copied().filter(|(_, m)| lod(self.nm(m)).unwrap_or(0) == 0).collect();
+        if d.is_empty() { d = seen; }
+        if d.is_empty() { d = self.inst.clone(); }
+        d
+    }
+}
+
+/// The drawn triangles in metres, y up: one group a part, or one a bone for a skinned mesh.
+pub fn mesh(b: &[u8]) -> Result<Vec<(String, Vec<[[f64; 3]; 3]>)>, &'static str> {
+    let s = scene(b)?;
+    if s.inst.is_empty() { return Err("no mesh in file"); }
+    let mut out: Vec<(String, Vec<[[f64; 3]; 3]>)> = Vec::new();
+    for (g, m) in s.draw() {
+        let (geo, w) = (&s.geo[&g], s.place(m));
+        let at = |vi: usize| {
+            let q = |j: usize| geo.v.get(vi * 3 + j).copied().unwrap_or(0.0);
+            let p = [0, 1, 2].map(|i| (w[i][0] * q(0) + w[i][1] * q(1) + w[i][2] * q(2) + w[i][3]) * s.unit);
+            if s.z_up { [p[0], p[2], -p[1]] } else { p }
+        };
+        let groups = s.skin.get(&g).map(|bones| limbs(&s, bones, geo.v.len() / 3));
+        let mut by: std::collections::BTreeMap<String, Vec<[[f64; 3]; 3]>> = Default::default();
+        let mut poly: Vec<usize> = Vec::new();
+        for i in &geo.ix {
+            poly.push(if *i < 0 { !*i } else { *i } as usize);
+            if *i >= 0 { continue; }
+            for j in 1..poly.len().saturating_sub(1) {
+                let k = [poly[0], poly[j], poly[j + 1]];
+                let name = match &groups {
+                    Some(gs) => { let n = k.map(|v| gs.get(v).cloned().unwrap_or_default()); if n[1] == n[2] { n[1].clone() } else { n[0].clone() } }
+                    None => s.nm(&m).to_string(),
+                };
+                by.entry(name).or_default().push(k.map(at));
+            }
+            poly.clear();
+        }
+        out.extend(by);
+    }
+    Ok(out)
+}
+/// Which limb each point of a skinned mesh belongs to: its heaviest bone, small bones counted with the one they hang from.
+fn limbs(s: &Scene, bones: &[Bone], n: usize) -> Vec<String> {
+    let mut top = vec![(0.0, usize::MAX); n];
+    for (k, b) in bones.iter().enumerate() {
+        for (i, w) in b.ix.iter().zip(&b.w) { if let Some(t) = top.get_mut(*i as usize) { if *w > t.0 { *t = (*w, k); } } }
+    }
+    let mut count: HashMap<i64, usize> = HashMap::new();
+    for t in &top { if let Some(b) = bones.get(t.1) { *count.entry(b.model).or_default() += 1; } }
+    // left and right are judged together, so one arm is not split and the other whole
+    let twin = |m: &i64| {
+        let s = s.nm(m).to_ascii_lowercase().replace("left", "").replace("right", "");
+        s.strip_suffix("_l").or(s.strip_suffix("_r")).or(s.strip_suffix(".l")).or(s.strip_suffix(".r")).unwrap_or(&s).to_string()
+    };
+    let mut most: HashMap<String, usize> = HashMap::new();
+    for (m, k) in &count { let e = most.entry(twin(m)).or_default(); *e = (*e).max(*k); }
+    let small = (n / 60).max(6);
+    let home = |m: i64| {
+        let mut at = m;
+        for _ in 0..40 {
+            let name = s.nm(&at).to_ascii_lowercase();
+            let bit = ["finger", "thumb", "toe", "index", "middle", "ring", "pinky", "eye", "jaw", "brow", "twist", "clav"].iter().any(|x| name.contains(x));
+            if !bit && most.get(&twin(&at)).copied().unwrap_or(0) >= small { return at; }
+            match s.parent.get(&at) { Some(p) => at = *p, None => return m }
+        }
+        m
+    };
+    top.iter().map(|t| bones.get(t.1).map(|b| s.nm(&home(b.model)).to_string()).unwrap_or_default()).collect()
+}
+
+pub fn read(b: &[u8]) -> Result<Facts, &'static str> {
+    let s = scene(b)?;
+    if s.inst.is_empty() {
+        return if s.ms > 0 { Ok(Facts { ms: s.ms, textures: s.textures, ..Default::default() }) } else { Err("no mesh in file") };
+    }
+    let cols: Vec<String> = s.inst.iter().filter(|(_, m)| is_collision(s.nm(m))).map(|_| "mesh".to_string()).collect();
+    let lods = s.inst.iter().filter(|(_, m)| !is_collision(s.nm(m))).filter_map(|(_, m)| lod(s.nm(m))).collect::<HashSet<_>>().len() as u32;
+    let (mut bb, mut tris) = (Bounds::empty(), 0u32);
+    for (g, m) in s.draw() {
+        let (geo, w) = (&s.geo[&g], s.place(m));
+        for c in geo.v.chunks_exact(3) { bb.add(&w, [c[0], c[1], c[2]]); }
+        tris = tris.saturating_add(geo.tris);
+    }
+    let mut size = bb.size(s.unit);
+    if s.z_up { size = [size[0], size[2], size[1]]; }
     if size.iter().any(|x| !x.is_finite()) { return Err("size is not a number"); }
-    Ok(Facts { size, tris, colliders: counted(&cols), lods, ms, textures, ..Default::default() })
+    Ok(Facts { size, tris, colliders: counted(&cols), lods, ms: s.ms, textures: s.textures, ..Default::default() })
 }
 
 #[cfg(test)]

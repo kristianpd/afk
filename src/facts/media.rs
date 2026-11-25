@@ -92,6 +92,30 @@ pub fn obj(path: &Path) -> Result<Facts, String> {
     Ok(Facts { size: bb.size(1.0), tris, ..Default::default() })
 }
 
+/// The triangles of an OBJ, a group an `o` or `g` line.
+pub fn obj_mesh(path: &Path) -> Result<Vec<(String, Vec<[[f64; 3]; 3]>)>, String> {
+    let s = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (mut v, mut out): (Vec<[f64; 3]>, Vec<(String, Vec<[[f64; 3]; 3]>)>) = (Vec::new(), vec![Default::default()]);
+    for l in String::from_utf8_lossy(&s).lines() {
+        let mut t = l.split_ascii_whitespace();
+        match t.next() {
+            Some("v") => {
+                let q: Vec<f64> = t.take(3).filter_map(|x| x.parse().ok()).collect();
+                if let [x, y, z] = q[..] { v.push([x, y, z]); }
+            }
+            Some("o" | "g") => out.push((t.collect::<Vec<_>>().join(" "), Vec::new())),
+            Some("f") => {
+                let at = |x: &str| { let k: i64 = x.split('/').next()?.parse().ok()?; v.get(if k < 0 { v.len() as i64 + k } else { k - 1 } as usize).copied() };
+                let q: Vec<_> = t.filter_map(at).collect();
+                for i in 1..q.len().saturating_sub(1) { out.last_mut().unwrap().1.push([q[0], q[i], q[i + 1]]); }
+            }
+            _ => {}
+        }
+    }
+    out.retain(|x| !x.1.is_empty());
+    if out.is_empty() { Err("no mesh in file".into()) } else { Ok(out) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

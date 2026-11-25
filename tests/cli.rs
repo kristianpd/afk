@@ -242,3 +242,28 @@ fn models_saved_at_the_wrong_scale_are_marked() {
     assert_eq!(b.afk(&["find", "tower", "-p", "tiny", "-s", "0.05..0.2"]).0, 1);
     assert!(!all.lines().nth(1).unwrap().contains("x100?"), "{all}");
 }
+
+#[test]
+fn colliders_are_fitted_and_written() {
+    let b = Box_::new("collider");
+    let mut o = String::from("o top\n");
+    let mut k = 0;
+    for (c, h) in [([0.0, 1.0, 0.0], [1.0, 0.05, 0.6]), ([-0.9, 0.48, 0.0], [0.05, 0.48, 0.5])] {
+        for i in 0..8 { let s = |b: i32| if i >> b & 1 == 1 { 1.0 } else { -1.0 }; o += &format!("v {} {} {}\n", c[0] + s(0) * h[0], c[1] + s(1) * h[1], c[2] + s(2) * h[2]); }
+        for q in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] { o += &format!("f {} {} {} {}\n", q[0] + 1 + k, q[1] + 1 + k, q[2] + 1 + k, q[3] + 1 + k); }
+        k += 8;
+    }
+    b.put("game/table.obj", o.as_bytes());
+    let t = b.ok(&["collider", "table.obj", "--fit", "tight", "--godot", "table.tscn"]);
+    assert_eq!(t.matches("box  at").count(), 2, "{t}");
+    assert!(t.contains("size 2,0.1,1.2") && t.contains("centre of mass"), "{t}");
+    let s = std::fs::read_to_string(b.dir.join("game/table.tscn")).unwrap();
+    assert!(s.matches("BoxShape3D").count() == 2 && s.contains("size = Vector3(2, 0.1, 1.2)"), "{s}");
+    assert_eq!(b.afk(&["collider", "table.obj", "--godot", "table.tscn"]).0, 2);
+    assert!(b.ok(&["collider", "table.obj", "--json", "--max", "1"]).starts_with("{\"shapes\":[{\"shape\":"));
+    // a measured model from the library, by its id
+    b.library();
+    let f = b.ok(&["find", "crate", "-k", "model", "--json"]);
+    let id = f.split("\"id\":\"").nth(1).unwrap().split('"').next().unwrap();
+    assert!(b.ok(&["collider", id]).contains("box  at"));
+}

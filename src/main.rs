@@ -1,9 +1,11 @@
 //! afk, the asset finder kit: find game assets across local libraries from the command line.
+mod collider;
 mod dir;
 #[cfg(test)]
 #[path = "../tests/fixture/mod.rs"]
 mod fixture;
 mod facts;
+mod fit;
 mod get;
 mod index;
 mod project;
@@ -31,6 +33,11 @@ const HELP: &str = "afk, the asset finder kit
   afk packs [WORDS]       the packs, what is in them, their labels
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here)
   afk get ID DEST         copy it and what it needs   (--as fbx, --force to overwrite)
+  afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
+      --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
+      --within 0.1  or how close in metres
+      --max 12    at most this many shapes     --limbs  one shape a bone
+      --json      or  --godot FILE.tscn  to write a Godot scene (--force to overwrite)
   afk reject ID --why R   hide it in this game: thing look size broken need   [--note TEXT]
   afk unreject ID         show it again
   afk want \"TEXT\"         note something no pack has
@@ -48,8 +55,8 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name"];
-        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot"];
+        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -106,6 +113,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let ix = Index::open()?;
             for w in &a.words { let r = ix.rec(one(&ix, w)?); show(&ix, &r, a.on("json"), out); }
         }
+        "collider" => { need(1, "collider ID|FILE")?; fit_collider(a, out)?; }
         "packs" => packs(a, out)?,
         "list" | "ls" => { need(1, "list PACK [WORDS]")?; list(a, out)?; }
         "get" => {
@@ -260,6 +268,30 @@ fn one(ix: &Index, id: &str) -> Result<u32, String> {
         [r] => Ok(r),
         ref many => Err(format!("{id} could be:\n{}", many.iter().take(20).map(|r| line(&ix.rec(*r))).collect::<Vec<_>>().join("\n"))),
     }
+}
+fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
+    let mut want = match a.get("fit").unwrap_or("normal") { "loose" => fit::Want::LOOSE, "normal" => fit::Want::NORMAL, "tight" => fit::Want::TIGHT, o => return Err(format!("--fit {o}: loose, normal or tight")) };
+    if let Some(m) = a.get("max") { want.max = m.parse().ok().filter(|m| (1..=256).contains(m)).ok_or("--max takes a number from 1 to 256")?; }
+    if let Some(m) = a.get("within") { want.within = Some(m.parse().ok().filter(|m| *m > 0.0).ok_or("--within takes metres, such as 0.1")?); }
+    let mut p = PathBuf::from(&a.words[0]);
+    let mut scale = 1.0;
+    if !p.is_file() {
+        let ix = Index::open()?;
+        let r = ix.rec(one(&ix, &a.words[0])?);
+        if r.has("x100?") { scale = 100.0; out.push_str("saved 100 times too small: fitted at the right size\n"); }
+        if r.has("x0.01?") { scale = 0.01; out.push_str("saved 100 times too big: fitted at the right size\n"); }
+        p = full(&r).into_iter().map(PathBuf::from).find(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["fbx", "glb", "gltf", "obj"].contains(&e.to_ascii_lowercase().as_str())))
+            .ok_or_else(|| format!("{}: no fbx, glb, gltf or obj of it to fit to", r.name))?;
+    }
+    let f = collider::run(&p, want, a.on("limbs"), scale)?;
+    if let Some(g) = a.get("godot") {
+        let g = Path::new(g);
+        if g.exists() && !a.on("force") { return Err(format!("{} is already there (--force to overwrite)", g.display())); }
+        std::fs::write(g, collider::godot(&p.file_stem().unwrap_or_default().to_string_lossy(), &f)).map_err(|e| format!("{}: {e}", g.display()))?;
+        let _ = writeln!(out, "wrote {}", g.display());
+    }
+    if a.on("json") { out.clear(); let _ = writeln!(out, "{}", collider::json(&f)); } else { collider::text(&f, out); }
+    Ok(())
 }
 fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if as_json { let _ = writeln!(out, "{}", json(r, None)); return; }

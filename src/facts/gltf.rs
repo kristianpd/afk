@@ -43,6 +43,71 @@ fn parse(b: &[u8]) -> Option<Facts> {
     let tex: Vec<&str> = j.list("images").iter().filter_map(|i| i.get("uri")?.str()).filter(|u| !u.starts_with("data:")).collect();
     Some(Facts { size: bb.size(1.0), tris, ms: ms as u32, colliders: if cols > 0 { format!("{cols} mesh") } else { String::new() }, textures: tex.join(";"), ..Default::default() })
 }
+/// The drawn triangles, a group a node. A skinned mesh comes as one group.
+pub fn mesh(path: &Path) -> Result<Vec<(String, Vec<[[f64; 3]; 3]>)>, String> {
+    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    triangles(&b, path).ok_or_else(|| "not readable as glTF".into())
+}
+fn triangles(b: &[u8], path: &Path) -> Option<Vec<(String, Vec<[[f64; 3]; 3]>)>> {
+    let mut bin: &[u8] = &[];
+    let j = if b.starts_with(b"glTF") {
+        let n = u32::from_le_bytes(b.get(12..16)?.try_into().ok()?) as usize;
+        bin = b.get(20usize.checked_add(n)?.checked_add(8)?..).unwrap_or(&[]);
+        Json::parse(b.get(20..20 + n)?)?
+    } else { Json::parse(b)? };
+    let mut bufs: Vec<Vec<u8>> = Vec::new();
+    for x in j.list("buffers") {
+        bufs.push(match x.get("uri").and_then(|u| u.str()) {
+            None => bin.to_vec(),
+            // only a plain file beside this one
+            Some(u) if !u.contains(':') && !u.contains("..") && !u.starts_with('/') => std::fs::read(path.parent()?.join(u)).ok()?,
+            Some(_) => return None,
+        });
+    }
+    // the numbers of one accessor, `k` a row
+    let nums = |a: usize, k: usize| -> Option<Vec<f64>> {
+        let a = j.list("accessors").get(a)?;
+        let v = j.list("bufferViews").get(a.index("bufferView")?)?;
+        let d = bufs.get(v.index("buffer").unwrap_or(0))?;
+        let (ty, count) = (a.index("componentType")?, a.index("count")?);
+        let size = match ty { 5120 | 5121 => 1, 5122 | 5123 => 2, 5125 | 5126 => 4, _ => return None };
+        let step = v.index("byteStride").unwrap_or(size * k);
+        let at = v.index("byteOffset").unwrap_or(0) + a.index("byteOffset").unwrap_or(0);
+        if count.checked_mul(step.max(1))? > d.len().checked_add(step)? { return None; }
+        let mut o = Vec::with_capacity(count * k);
+        for i in 0..count { for c in 0..k {
+            let q = at + i * step + c * size;
+            let q = d.get(q..q + size)?;
+            o.push(match ty { 5120 => q[0] as i8 as f64, 5121 => q[0] as f64, 5122 => i16::from_le_bytes([q[0], q[1]]) as f64, 5123 => u16::from_le_bytes([q[0], q[1]]) as f64, 5125 => u32::from_le_bytes(q.try_into().ok()?) as f64, _ => f32::from_le_bytes(q.try_into().ok()?) as f64 });
+        } }
+        Some(o)
+    };
+    let (meshes, nodes) = (j.list("meshes"), j.list("nodes"));
+    let mut child = vec![false; nodes.len()];
+    for n in nodes { for c in n.list("children") { if let Some(x) = c.num().and_then(|c| child.get_mut(c as usize)) { *x = true; } } }
+    let mut todo: Vec<(usize, M, u32)> = (0..nodes.len()).filter(|i| !child[*i]).map(|i| (i, ID, 0)).collect();
+    let mut out = Vec::new();
+    while let Some((i, up, depth)) = todo.pop() {
+        let Some(n) = nodes.get(i) else { continue };
+        let m = mul(&up, &local(n));
+        if depth < 60 { for c in n.list("children") { if let Some(c) = c.num() { todo.push((c as usize, m, depth + 1)); } } }
+        let Some(mesh) = n.index("mesh").and_then(|k| meshes.get(k)) else { continue };
+        let name = n.get("name").and_then(|s| s.str()).unwrap_or("");
+        if fbx::is_collision(name) || fbx::lod(name).unwrap_or(0) > 0 { continue; }
+        let mut t = Vec::new();
+        for p in mesh.list("primitives") {
+            if p.index("mode").unwrap_or(4) != 4 { continue; }
+            let v = nums(p.get("attributes")?.index("POSITION")?, 3)?;
+            let ix: Vec<usize> = match p.index("indices") { Some(a) => nums(a, 1)?.iter().map(|x| *x as usize).collect(), None => (0..v.len() / 3).collect() };
+            for c in ix.chunks_exact(3) {
+                if c.iter().any(|k| k * 3 + 2 >= v.len()) { continue; }
+                t.push([c[0], c[1], c[2]].map(|k| [0, 1, 2].map(|r| m[r][0] * v[k * 3] + m[r][1] * v[k * 3 + 1] + m[r][2] * v[k * 3 + 2] + m[r][3])));
+            }
+        }
+        if !t.is_empty() { out.push((name.to_string(), t)); }
+    }
+    Some(out)
+}
 fn local(n: &Json) -> M {
     let l = |k: &str| n.list(k).iter().filter_map(|x| x.num()).collect::<Vec<f64>>();
     let m = l("matrix");
