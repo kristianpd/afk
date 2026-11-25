@@ -392,6 +392,30 @@ fn sized(r: &Rec) -> Vec<&'static str> {
     if most >= 0.45 { match h { x if (0.3..0.65).contains(&x) => v.push("knee-high"), x if (0.75..1.35).contains(&x) => v.push("waist-high"), x if (1.5..2.2).contains(&x) => v.push("head-high"), x if x < 0.12 && side > 0.9 => v.push("ground-level"), _ => {} } }
     v
 }
+/// What each pack is like as a whole: how fine its models are, and the words most of its things share.
+fn looks(recs: &[Rec]) -> HashMap<&str, String> {
+    let mut by: BTreeMap<(&str, &str), (u32, HashMap<&str, u32>, Vec<u32>)> = BTreeMap::new();
+    for r in recs.iter().filter(|r| matches!(r.kind.as_str(), "model" | "texture" | "sound" | "ui" | "anim" | "material")) {
+        let e = by.entry((&r.pack, &r.kind)).or_default();
+        if r.facts.tags.is_empty() { continue; }
+        e.0 += 1;
+        for t in r.facts.tags.split(' ').filter(|t| !t.ends_with("-sized") && !t.ends_with("-high")) { *e.1.entry(t).or_default() += 1; }
+        let x = match r.kind.as_str() { "model" => r.facts.tris, "sound" | "anim" => r.facts.ms, _ => 0 };
+        if x > 0 { e.2.push(x); }
+    }
+    let mut out: HashMap<&str, Vec<String>> = HashMap::new();
+    for ((pack, kind), (n, t, mut x)) in by {
+        if n < 5 { continue; }
+        x.sort_unstable();
+        let mid = x.get(x.len() / 2).map(|m| if kind == "model" { format!("mostly near {m} triangles") } else { format!("mostly near {:.1} s", *m as f32 / 1000.0) });
+        let mut t: Vec<_> = t.into_iter().filter(|x| x.1 * 4 >= n).collect();
+        t.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let w = t.iter().take(5).map(|x| format!("{} {}%", x.0, x.1 * 100 / n));
+        let s: Vec<String> = mid.into_iter().chain(w).collect();
+        if !s.is_empty() { out.entry(pack).or_default().push(format!("{kind}: {}", s.join(", "))); }
+    }
+    out.into_iter().map(|(p, v)| (p, v.join("; "))).collect()
+}
 /// What demo scenes put beside each model, the packs' own scenes voting. A scene keeps only what it holds.
 fn near(recs: &mut [Rec]) {
     let mut votes: HashMap<(String, String), HashMap<String, f32>> = HashMap::new();
@@ -597,7 +621,8 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
     let e = |e: std::io::Error| e.to_string();
     write_atomic(&home().join("index.tsv"), &tsv).map_err(e)?;
     write_atomic(&home().join("index.bin"), &head).map_err(e)?;
-    let pt: String = counts.iter().map(|(p, k)| format!("{p}\t{}\t{}\n", k.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "), labels.get(*p).map(|s| s.as_str()).unwrap_or(""))).collect();
+    let looks = looks(recs);
+    let pt: String = counts.iter().map(|(p, k)| format!("{p}\t{}\t{}\t{}\n", k.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "), labels.get(*p).map(|s| s.as_str()).unwrap_or(""), looks.get(*p).map(|s| s.as_str()).unwrap_or(""))).collect();
     write_atomic(&home().join("packs.tsv"), pt.as_bytes()).map_err(e)?;
     Ok(recs.len())
 }

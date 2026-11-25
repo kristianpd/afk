@@ -713,11 +713,11 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if kin.len() > 20 { let _ = writeln!(out, "  and {} more", kin.len() - 20); }
 }
 
-fn pack_table() -> Vec<[String; 3]> {
+fn pack_table() -> Vec<[String; 4]> {
     let t = std::fs::read_to_string(home().join("packs.tsv")).unwrap_or_default();
-    t.lines().map(|l| { let mut c = l.split('\t').map(|s| s.to_string()); [c.next().unwrap_or_default(), c.next().unwrap_or_default(), c.next().unwrap_or_default()] }).collect()
+    t.lines().map(|l| { let mut c = l.split('\t').map(|s| s.to_string()); [c.next().unwrap_or_default(), c.next().unwrap_or_default(), c.next().unwrap_or_default(), c.next().unwrap_or_default()] }).collect()
 }
-fn matching(words: &[String]) -> Vec<[String; 3]> {
+fn matching(words: &[String]) -> Vec<[String; 4]> {
     let want: Vec<String> = words.iter().flat_map(|w| util::words(w)).map(|w| singular(&w)).collect();
     pack_table().into_iter().filter(|p| {
         let have: Vec<String> = util::words(&p[0]).into_iter().chain(util::words(&p[2])).map(|w| singular(&w)).collect();
@@ -726,7 +726,12 @@ fn matching(words: &[String]) -> Vec<[String; 3]> {
 }
 fn packs(a: &Args, out: &mut String) -> Result<(), String> {
     Index::open()?;
-    for p in matching(&a.words) { let _ = writeln!(out, "{}  {}{}", p[0], p[1], if p[2].is_empty() { String::new() } else { format!("  ({})", p[2]) }); }
+    let m = matching(&a.words);
+    for p in &m {
+        let _ = writeln!(out, "{}  {}{}", p[0], p[1], if p[2].is_empty() { String::new() } else { format!("  ({})", p[2]) });
+        // a whole list stays one line a pack
+        if !p[3].is_empty() && m.len() <= 12 { for l in p[3].split("; ") { let _ = writeln!(out, "  {l}"); } }
+    }
     Ok(())
 }
 /// No list is longer than this, or than as many lines of 80 letters.
