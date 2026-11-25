@@ -50,6 +50,52 @@ pub fn point(m: Option<&Mat>, pic: Option<&Pic>, uv: [f32; 2]) -> [f32; 4] {
     if let Alpha::Cut(a) = m.alpha { o[3] = (o[3] > a) as u8 as f32; }
     o
 }
+/// Numbers that stay the same when a model is moved, turned or made larger, and when its triangles come in another
+/// order: how many triangles, the root of its surface (its own scale), then six of its form and three of where its
+/// corners fall on its picture. The same model saved twice is a hair off in each, so they are compared, never hashed.
+pub fn core(s: &Solid) -> Option<Vec<f64>> {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let len = |a: [f64; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let (mut n, mut area, mut edges, mut mid) = (0u32, 0f64, 0f64, [0f64; 3]);
+    let (mut uv, mut on) = ([0f64; 3], Vec::with_capacity(s.tris.len()));
+    for t in &s.tris {
+        let q = t.p.map(|p| p.map(|x| x as f64));
+        let a = len(cross(sub(q[1], q[0]), sub(q[2], q[0]))) / 2.0;
+        if !(a.is_finite() && a > 0.0) { continue; }
+        n += 1;
+        area += a;
+        for k in 0..3 { edges += len(sub(q[(k + 1) % 3], q[k])); mid[k] += a * (q[0][k] + q[1][k] + q[2][k]) / 3.0; }
+        for c in t.uv { let (u, v) = (c[0] as f64, c[1] as f64); if u.is_finite() && v.is_finite() { uv[0] += a * u; uv[1] += a * v; uv[2] += a * (u * u + v * v); } }
+        on.push((a, q));
+    }
+    if n == 0 { return None; }
+    let root = area.sqrt();
+    let mid = mid.map(|x| x / area);
+    // the spread of its surface about its middle; what of it no turn changes
+    let (mut m, mut four, mut vol) = ([[0f64; 3]; 3], 0f64, 0f64);
+    for (a, q) in &on {
+        let q = q.map(|x| sub(x, mid));
+        let c = [0, 1, 2].map(|k| (q[0][k] + q[1][k] + q[2][k]) / 3.0);
+        for x in q.iter().chain([&c]) {
+            for i in 0..3 { for j in 0..3 { m[i][j] += a * x[i] * x[j] / 4.0; } }
+            four += a * len(*x).powi(4) / 4.0;
+        }
+        let z = cross(q[1], q[2]);
+        vol += q[0][0] * z[0] + q[0][1] * z[1] + q[0][2] * z[2];
+    }
+    // along its three main ways: worked out so that a hair's difference in a corner stays one
+    let t = (m[0][0] + m[1][1] + m[2][2]) / 3.0;
+    let off = m[0][1] * m[0][1] + m[0][2] * m[0][2] + m[1][2] * m[1][2];
+    let r = (((0..3).map(|k| (m[k][k] - t).powi(2)).sum::<f64>() + 2.0 * off) / 6.0).sqrt();
+    let b = |i: usize, j: usize| if r > 0.0 { (m[i][j] - if i == j { t } else { 0.0 }) / r } else { 0.0 };
+    let det = b(0, 0) * (b(1, 1) * b(2, 2) - b(1, 2) * b(2, 1)) - b(0, 1) * (b(1, 0) * b(2, 2) - b(1, 2) * b(2, 0)) + b(0, 2) * (b(1, 0) * b(2, 1) - b(1, 1) * b(2, 0));
+    let turn = (det / 2.0).clamp(-1.0, 1.0).acos() / 3.0;
+    let (one, three) = (t + 2.0 * r * turn.cos(), t + 2.0 * r * (turn + 2.0 * std::f64::consts::FRAC_PI_3).cos());
+    let two = area * area;
+    let o = vec![n as f64, root, edges / root / n as f64, one / two, (3.0 * t - one - three) / two, three / two, (four / (two * area)).sqrt(), vol.abs() / 6.0 / (area * root), uv[0] / area / 3.0, uv[1] / area / 3.0, uv[2] / area / 3.0];
+    o.iter().all(|x| x.is_finite()).then_some(o)
+}
 pub fn shape(s: &Solid, pics: &[Option<Arc<Pic>>]) -> Option<Shape> {
     let mut sum = Vec::with_capacity(s.tris.len());
     let (mut area, mut lo, mut hi) = (0f64, [f32::MAX; 3], [f32::MIN; 3]);
@@ -362,6 +408,32 @@ pub mod tests {
         assert!(!t(&half).contains(&"symmetric"), "{:?}", shape(&half, &[]));
         assert_eq!(shape(&half, &[]).unwrap().parts, 2);
         assert!(shape(&Solid::default(), &[]).is_none());
+    }
+    #[test]
+    fn a_core_stays_when_a_model_is_moved_turned_or_grown() {
+        let mut odd = block(3.0, 1.0, 0.4);
+        odd.tris.extend(ball().tris.into_iter().map(|mut t| { for p in &mut t.p { for k in 0..3 { p[k] = p[k] * 0.6 + 1.0; } } t }));
+        let was = core(&odd).unwrap();
+        let near = |a: &[f64], b: &[f64]| a.iter().zip(b).enumerate().all(|(k, (x, y))| k == 1 || (x - y).abs() < 2e-5 * x.abs().max(1.0));
+        let (s, c) = 0.7f32.sin_cos();
+        let mut o = odd.clone();
+        o.tris.reverse();
+        for t in &mut o.tris { t.p.rotate_left(1); t.uv.rotate_left(1); for p in &mut t.p { *p = [p[0] * c - p[1] * s, p[2], p[0] * s + p[1] * c].map(|x| x * 100.0 + 7.0); } }
+        let is = core(&o).unwrap();
+        assert!(near(&was, &is), "{was:?} {is:?}");
+        assert!((is[1] / was[1] - 100.0).abs() < 0.01);
+        // a corner moved a little, or a picture's place, is another thing
+        let mut o = odd.clone();
+        o.tris[20].p[0][1] += 0.05;
+        assert!(!near(&was, &core(&o).unwrap()));
+        let mut o = odd.clone();
+        for t in &mut o.tris { for u in &mut t.uv { u[0] += 0.1; } }
+        let is = core(&o).unwrap();
+        assert!(near(&was[..8], &is[..8]) && !near(&was, &is));
+        // a flat thing's third way is nothing, however it lies
+        let flat = |turn: f32| { let mut f = Solid::default(); let (s, c) = turn.sin_cos(); f.tris = block(2.0, 0.0, 1.0).tris.into_iter().map(|mut t| { for p in &mut t.p { *p = [p[0] * c, p[0] * s, p[2]]; } t }).collect(); core(&f).unwrap() };
+        assert!(near(&flat(0.0), &flat(0.9)), "{:?} {:?}", flat(0.0), flat(0.9));
+        assert!(core(&Solid::default()).is_none());
     }
     #[test]
     fn origins_grids_rooms_and_pieces() {

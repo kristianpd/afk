@@ -168,7 +168,7 @@ impl Rec {
         let u = |i: usize| c[i].parse().unwrap_or(0);
         let px = c[11].split_once('x').map(|(a, b)| [a.parse().unwrap_or(0), b.parse().unwrap_or(0)]).unwrap_or([0, 0]);
         Some(Rec { id: u32::from_str_radix(c[0], 16).ok()?, kind: c[1].into(), name: c[2].into(), pack: c[3].into(),
-            facts: Facts { size: [f(4), f(5), f(6)], tris: u(7), colliders: c[8].into(), lods: u(9), ms: u(10), px, textures: c[18].into(), err: String::new(), tags: c.get(20).unwrap_or(&"").to_string(), print: c.get(21).unwrap_or(&"").to_string(), parts: c.get(22).unwrap_or(&"").to_string(), ver: 0 },
+            facts: Facts { size: [f(4), f(5), f(6)], tris: u(7), colliders: c[8].into(), lods: u(9), ms: u(10), px, textures: c[18].into(), err: String::new(), tags: c.get(20).unwrap_or(&"").to_string(), print: c.get(21).unwrap_or(&"").to_string(), parts: c.get(22).unwrap_or(&"").to_string(), core: String::new(), ver: 0 },
             variants: u(12), flags: c[13].into(), builds: c[14].into(), games: c[15].into(), also: c[16].into(), src: c[17].into(),
             paths: c[19].split('|').map(|s| s.into()).collect(), beside: c.get(23).unwrap_or(&"").to_string(), kin: c.get(24).unwrap_or(&"").to_string() })
     }
@@ -280,6 +280,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         eprintln!("\r{done} files measured in {:.1}s", t2.elapsed().as_secs_f32());
         write(&src, &files, &groups, &known)?;
     }
+    let _sums = sums(&src, &files)?;
     // drop lines for files that are gone, and older lines for files that changed
     let live: HashSet<String> = files.iter().map(key).collect();
     let mut t: Vec<String> = known.iter().filter(|(k, _)| live.contains(*k)).map(|(k, v)| format!("{k}\t{}\t{}\t{}\n", v.0, v.1, v.2.line())).collect();
@@ -287,6 +288,52 @@ pub fn run(read_facts: bool) -> Result<(), String> {
     write_atomic(&fpath, t.concat().as_bytes()).map_err(|e| e.to_string())?;
     eprintln!("done in {:.1}s", t0.elapsed().as_secs_f32());
     Ok(())
+}
+
+/// The sums of files that could be copies of one another: those as large as another of their kind. A file no other is
+/// as large as cannot be a copy, and is not read.
+fn sums(src: &[Source], files: &[File]) -> Result<Vec<String>, String> {
+    let path = home().join("sums.tsv");
+    let key = |f: &File| format!("{}/{}", src[f.src].name, f.rel);
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut known: HashMap<&str, (u64, u64, &str)> = HashMap::new();
+    for l in old.lines() {
+        let c: Vec<&str> = l.split('\t').collect();
+        if let [k, s, m, h] = c[..] { if let (Ok(s), Ok(m)) = (s.parse(), m.parse()) { known.insert(k, (s, m, h)); } }
+    }
+    let of = |f: &File| (ext(&f.rel).unwrap_or("").to_ascii_lowercase(), f.size);
+    let mut many: HashMap<(String, u64), u32> = HashMap::new();
+    for f in files { *many.entry(of(f)).or_default() += 1; }
+    let mut out = vec![String::new(); files.len()];
+    let mut todo = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        if many[&of(f)] < 2 || f.size == 0 { continue; }
+        match known.get(key(f).as_str()) { Some(k) if k.0 == f.size && k.1 == f.mtime => out[i] = k.2.into(), _ => todo.push(i) }
+    }
+    if todo.is_empty() { return Ok(out); }
+    let t = Instant::now();
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| e.to_string())?;
+    let (mut buf, mut done, mut last) = (String::new(), 0usize, Instant::now());
+    par(&todo, threads().max(8) * 2, |i| sum_of(&src[files[*i].src].path.join(&files[*i].rel)), |k, r| {
+        done += 1;
+        if let Some(h) = r {
+            let f = &files[todo[k]];
+            buf.push_str(&format!("{}\t{}\t{}\t{h}\n", key(f), f.size, f.mtime));
+            out[todo[k]] = h;
+        }
+        if last.elapsed().as_secs() >= 3 {
+            let _ = log.write_all(buf.as_bytes());
+            buf.clear();
+            eprint!("\r{done} of {} files as large as another compared", todo.len());
+            last = Instant::now();
+        }
+    });
+    let _ = log.write_all(buf.as_bytes());
+    let mut all: Vec<String> = files.iter().zip(&out).filter(|x| !x.1.is_empty()).map(|(f, h)| format!("{}\t{}\t{}\t{h}\n", key(f), f.size, f.mtime)).collect();
+    all.sort();
+    write_atomic(&path, all.concat().as_bytes()).map_err(|e| e.to_string())?;
+    eprintln!("\r{done} files as large as another compared in {:.1}s", t.elapsed().as_secs_f32());
+    Ok(out)
 }
 
 type Known = HashMap<String, (u64, u64, Facts)>;
@@ -652,7 +699,7 @@ mod tests {
     }
     #[test]
     fn records_survive_the_file() {
-        let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into(), tags: "red tiling".into(), print: "ab".into(), parts: "turret;wheel".into(), ver: 0 }, beside: "b,c".into(), kin: "part:00000009".into(),
+        let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into(), tags: "red tiling".into(), print: "ab".into(), parts: "turret;wheel".into(), core: String::new(), ver: 0 }, beside: "b,c".into(), kin: "part:00000009".into(),
             flags: "twin".into(), builds: "fbx tscn".into(), variants: 3, also: "q".into(), games: "g".into(), src: "s".into(), paths: vec!["x/a.fbx".into(), "y/a.tscn".into()] };
         let l = r.line();
         assert_eq!(l.split('\t').count(), Rec::HEAD.split('\t').count());

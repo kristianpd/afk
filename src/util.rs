@@ -46,6 +46,78 @@ pub fn fnv(s: &str) -> u64 {
 /// Ids come from source, pack, kind and name, so they survive a re-index and a moved library.
 pub fn id_of(key: &str) -> u32 { let h = fnv(key); (h ^ (h >> 32)) as u32 }
 
+/// SHA-256, fed in pieces. Only its first half is kept: 128 bits are plenty to tell files apart.
+pub struct Sum { h: [u32; 8], buf: [u8; 64], n: usize, len: u64 }
+/// The first 32 bits of what follows the point in the roots of the first primes: what the method's tables are.
+fn roots<const N: usize>(cube: bool) -> [u32; N] {
+    let (mut o, mut n, mut i) = ([0; N], 2u128, 0);
+    while i < N {
+        if (2..n).take_while(|d| d * d <= n).all(|d| n % d != 0) {
+            // the largest whole number whose power is not over the prime moved up by as many bits
+            let (mut lo, mut hi) = (0u128, 1 << 37);
+            while hi - lo > 1 {
+                let m = (lo + hi) / 2;
+                if if cube { m * m * m <= n << 96 } else { m * m <= n << 64 } { lo = m } else { hi = m }
+            }
+            o[i] = lo as u32;
+            i += 1;
+        }
+        n += 1;
+    }
+    o
+}
+impl Sum {
+    pub fn new() -> Sum { Sum { h: roots(false), buf: [0; 64], n: 0, len: 0 } }
+    fn block(h: &mut [u32; 8], b: &[u8]) {
+        static K: std::sync::OnceLock<[u32; 64]> = std::sync::OnceLock::new();
+        let k = K.get_or_init(|| roots(true));
+        let mut w = [0u32; 64];
+        for (x, c) in w.iter_mut().zip(b.chunks_exact(4)) { *x = u32::from_be_bytes([c[0], c[1], c[2], c[3]]); }
+        for i in 16..64 {
+            let (a, e) = (w[i - 15], w[i - 2]);
+            w[i] = w[i - 16].wrapping_add(a.rotate_right(7) ^ a.rotate_right(18) ^ a >> 3).wrapping_add(w[i - 7]).wrapping_add(e.rotate_right(17) ^ e.rotate_right(19) ^ e >> 10);
+        }
+        let mut s = *h;
+        for i in 0..64 {
+            let [a, b, c, d, e, f, g, z] = s;
+            let t = z.wrapping_add(e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25)).wrapping_add(e & f ^ !e & g).wrapping_add(k[i]).wrapping_add(w[i]);
+            let u = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22)).wrapping_add(a & b ^ a & c ^ b & c);
+            s = [t.wrapping_add(u), a, b, c, d.wrapping_add(t), e, f, g];
+        }
+        for (x, y) in h.iter_mut().zip(s) { *x = x.wrapping_add(y); }
+    }
+    pub fn add(&mut self, mut b: &[u8]) {
+        self.len = self.len.wrapping_add(b.len() as u64);
+        if self.n > 0 {
+            let k = b.len().min(64 - self.n);
+            self.buf[self.n..self.n + k].copy_from_slice(&b[..k]);
+            self.n += k;
+            b = &b[k..];
+            if self.n < 64 { return; }
+            Sum::block(&mut self.h, &self.buf);
+        }
+        let mut c = b.chunks_exact(64);
+        for x in &mut c { Sum::block(&mut self.h, x); }
+        let r = c.remainder();
+        self.buf[..r.len()].copy_from_slice(r);
+        self.n = r.len();
+    }
+    pub fn end(mut self) -> String {
+        let bits = self.len.wrapping_mul(8);
+        let mut pad = vec![0x80u8];
+        pad.resize(1 + (119 - self.n) % 64, 0);
+        pad.extend(bits.to_be_bytes());
+        self.add(&pad);
+        self.h[..4].iter().map(|x| format!("{x:08x}")).collect()
+    }
+}
+/// The sum of a whole file, read in pieces.
+pub fn sum_of(p: &Path) -> Option<String> {
+    use std::io::Read;
+    let (mut f, mut s, mut b) = (std::fs::File::open(p).ok()?, Sum::new(), vec![0u8; 1 << 18]);
+    loop { match f.read(&mut b) { Ok(0) => return Some(s.end()), Ok(n) => s.add(&b[..n]), Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {} Err(_) => return None } }
+}
+
 pub fn home() -> PathBuf {
     if let Some(h) = std::env::var_os("AFK_HOME") { return h.into(); }
     let h = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
@@ -238,6 +310,17 @@ mod tests {
         assert_eq!(j.list("a")[2].str(), Some("x\"A"));
         assert!(Json::parse(b"{\"a\":").is_none());
         assert_eq!(json_str("a\"\n"), "\"a\\\"\\n\"");
+    }
+    #[test]
+    fn sums_are_the_usual_ones() {
+        let of = |b: &[u8], n: usize| { let mut s = Sum::new(); for c in b.chunks(n) { s.add(c); } s.end() };
+        assert_eq!(of(b"", 1), "e3b0c44298fc1c149afbf4c8996fb924");
+        assert_eq!(of(b"abc", 64), "ba7816bf8f01cfea414140de5dae2223");
+        let m = vec![b'a'; 1_000_000];
+        for n in [1, 63, 64, 65, 1 << 18] { assert_eq!(of(&m, n), "cdc76e5c9914fb9281a1c7e284d73e67", "in pieces of {n}"); }
+        // every way the last piece can end
+        let all: std::collections::HashSet<String> = (0..200).map(|n| of(&m[..n], 7)).collect();
+        assert_eq!(all.len(), 200);
     }
     #[test]
     fn par_visits_all() {

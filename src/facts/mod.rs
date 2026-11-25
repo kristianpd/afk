@@ -29,6 +29,8 @@ pub struct Facts {
     pub print: String,
     /// What its pieces, marked places, shapes and takes are called.
     pub parts: String,
+    /// What it is, however it was saved: a model's `solid::core`, or the sum of a picture's pixels or a sound's samples.
+    pub core: String,
     /// Which version of its reader measured it.
     pub ver: u32,
 }
@@ -36,19 +38,19 @@ impl Facts {
     pub fn err(e: &str) -> Facts { Facts { err: e.into(), ..Default::default() } }
     pub fn line(&self) -> String {
         let c = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        format!("{:.3}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", self.size[0], self.size[1], self.size[2], self.tris,
-            c(&self.colliders), self.lods, self.ms, self.px[0], self.px[1], c(&self.textures), c(&self.err), c(&self.tags), self.print, self.ver, c(&self.parts))
+        format!("{:.3}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", self.size[0], self.size[1], self.size[2], self.tris,
+            c(&self.colliders), self.lods, self.ms, self.px[0], self.px[1], c(&self.textures), c(&self.err), c(&self.tags), self.print, self.ver, c(&self.parts), self.core)
     }
     pub fn parse(c: &[&str]) -> Option<Facts> {
         if c.len() < 11 { return None; }
         let f = |i: usize| c[i].parse().unwrap_or(0.0);
         let u = |i: usize| c[i].parse().unwrap_or(0);
-        Some(Facts { size: [f(0), f(1), f(2)], tris: u(3), colliders: c[4].into(), lods: u(5), ms: u(6), px: [u(7), u(8)], textures: c[9].into(), err: c[10].into(), tags: c.get(11).unwrap_or(&"").to_string(), print: c.get(12).unwrap_or(&"").to_string(), ver: c.get(13).and_then(|v| v.parse().ok()).unwrap_or(0), parts: c.get(14).unwrap_or(&"").to_string() })
+        Some(Facts { size: [f(0), f(1), f(2)], tris: u(3), colliders: c[4].into(), lods: u(5), ms: u(6), px: [u(7), u(8)], textures: c[9].into(), err: c[10].into(), tags: c.get(11).unwrap_or(&"").to_string(), print: c.get(12).unwrap_or(&"").to_string(), ver: c.get(13).and_then(|v| v.parse().ok()).unwrap_or(0), parts: c.get(14).unwrap_or(&"").to_string(), core: c.get(15).unwrap_or(&"").to_string() })
     }
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "wav" | "fbx" | "glb" | "gltf" | "obj" | "tres" | "mat" => 1, "png" | "tga" | "tscn" => 2, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "mat" => 1, "wav" | "fbx" | "glb" | "gltf" | "obj" => 2, "png" | "tga" | "tscn" => 3, _ => 0 } }
 /// A print as it is kept in a line.
 pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<[u8; 32]> {
@@ -117,6 +119,7 @@ pub fn pics(path: &Path, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Pics
 }
 fn shaped(path: &Path, f: Facts, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Facts {
     let pics = pics(path, s, pack, c);
+    let f = Facts { core: solid::core(s).map(|c| c.iter().map(|x| format!("{x:.6}")).collect::<Vec<_>>().join(":")).unwrap_or_default(), ..f };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| solid::shape(s, &pics))) {
         Ok(Some(o)) => {
             let mut v = solid::pieces(s, &path.file_stem().unwrap_or_default().to_string_lossy());
@@ -214,12 +217,13 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
 fn described(path: &Path, ext: &str, f: Facts) -> Facts {
     use std::io::Read;
     static BIG: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let go = || -> Option<(Vec<String>, [u8; 32])> {
+    let go = || -> Option<(Vec<String>, [u8; 32], String)> {
         match ext {
             "wav" => {
                 let mut b = Vec::new();
                 std::fs::File::open(path).ok()?.take(48 << 20).read_to_end(&mut b).ok()?;
-                sound::read(&b)
+                let (t, p, core) = sound::read(&b)?;
+                Some((t, p, format!("{core}:{}", f.ms)))
             }
             "png" | "tga" => {
                 // only one very large picture at a time: each takes hundreds of megabytes
@@ -230,13 +234,13 @@ fn described(path: &Path, ext: &str, f: Facts) -> Facts {
                 let l = look::look(&p);
                 let mut t: Vec<String> = l.tags(&name).into_iter().map(String::from).collect();
                 if let Some(r) = look::role(&name).or(l.normal.then_some("normal")) { for w in feel::Feel::map(r, &name, &p).tags() { if !t.iter().any(|x| x == w) { t.push(w.into()); } } }
-                Some((t, l.print))
+                Some((t, l.print, p.sum()))
             }
             _ => None,
         }
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)) {
-        Ok(Some((t, p))) => Facts { tags: t.join(" "), print: hex(&p), ..f },
+        Ok(Some((t, p, core))) => Facts { tags: t.join(" "), print: hex(&p), core, ..f },
         _ => f,
     }
 }

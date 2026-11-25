@@ -26,6 +26,13 @@ impl Pic {
     /// Made smaller only, to hold many at once; its own size is kept for the caller to say.
     pub fn shrunk(self, side: usize) -> Pic { if self.w > side || self.h > side { self.fit(side, side) } else { self } }
     /// The average of what each new pixel covers, weighted by how solid it is.
+    /// The sum of what can be seen of it: what is wholly see-through has no colour.
+    pub fn sum(&self) -> String {
+        let mut s = crate::util::Sum::new();
+        s.add(format!("{}x{}", self.w, self.h).as_bytes());
+        for c in self.px.chunks(4096) { s.add(&c.iter().flat_map(|p| if p[3] == 0 { [0; 4] } else { *p }).collect::<Vec<_>>()); }
+        s.end()
+    }
     pub fn fit(&self, w: usize, h: usize) -> Pic {
         let k = (w as f64 / self.w as f64).min(h as f64 / self.h as f64);
         let (nw, nh) = (((self.w as f64 * k) as usize).max(1), ((self.h as f64 * k) as usize).max(1));

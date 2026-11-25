@@ -357,12 +357,14 @@ impl Sound {
     }
 }
 /// Tags and print of a whole WAV file, and its length.
-pub fn read(b: &[u8]) -> Option<(Vec<String>, [u8; 32])> {
+pub fn read(b: &[u8]) -> Option<(Vec<String>, [u8; 32], String)> {
     let p = wav(b, Some(SECONDS))?;
     let s = measure(&p)?;
     let mut t: Vec<String> = Vec::new();
     for w in s.tags().into_iter().map(String::from).chain(p.words) { if !t.contains(&w) { t.push(w); } }
-    Some((t, s.print()))
+    let mut sum = crate::util::Sum::new();
+    for c in &p.ch { for x in c.chunks(4096) { sum.add(&x.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()); } }
+    Some((t, s.print(), sum.end()))
 }
 
 // ---- made to order
