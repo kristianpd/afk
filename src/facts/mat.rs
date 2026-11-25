@@ -320,13 +320,7 @@ impl Mat {
         put(blend && self.rough < 0.4 && !self.unlit, "glass");
         put(blend, "see-through");
         put(matches!(self.alpha, Alpha::Cut(_)), "cutout");
-        put(self.emit != [0.0; 3], "glowing");
-        if self.shader.is_none() {
-            put(self.metal > 0.6 && self.metal_tex.is_none(), "metallic");
-            put(self.rough < 0.3 && self.rough_tex.is_none(), "shiny");
-            put(self.rough > 0.85 && self.rough_tex.is_none() && !self.unlit, "matte");
-        }
-        put(self.normal.is_some(), "bumpy");
+        put(self.emit != [0.0; 3] && self.power > 0.0, "glowing");
         put(self.unlit, "unlit");
         put(self.two, "double-sided");
         put(self.base_tex.is_none(), "untextured");
@@ -364,7 +358,7 @@ mod tests {
         assert_eq!((m.emit, m.uv, &m.left[..]), ([1.0, 0.5, 0.0], [4.0, 2.0, 0.0, 0.0], &["rim".to_string()][..]));
         assert_eq!(m.textures(), [("colour", "res://T/a.png"), ("normal", "res://T/n.png"), ("roughness", "res://T/a.png")]);
         assert_eq!(m.rough_tex.as_ref().unwrap().ch, 1);
-        assert_eq!(m.tags(), ["cutout", "glowing", "bumpy", "double-sided", "repeated"]);
+        assert_eq!(m.tags(), ["cutout", "glowing", "double-sided", "repeated"]);
         let o = to_godot(&m, &|t| Some(t.replace("T/", "X/")));
         for l in ["path=\"res://X/a.png\"", "transparency = 2", "alpha_scissor_threshold = 0.4", "albedo_color = Color(0.5, 0.25, 1, 1)", "roughness_texture_channel = 1", "normal_scale = 0.5", "uv1_scale = Vector3(4, 2, 1)", "emission_energy_multiplier = 2.5", "cull_mode = 2"] { assert!(o.contains(l), "{l}\n{o}"); }
         assert_eq!(from_godot("[gd_resource type=\"Skin\" format=3]\n[resource]\n").unwrap_err(), "Skin");

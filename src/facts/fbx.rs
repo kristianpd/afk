@@ -1,6 +1,7 @@
 //! Binary FBX: size, triangles, collision meshes, LODs, materials and their textures, animation length.
 use super::mat::{Alpha, Mat, Slot};
 use super::solid::{Solid, Tri};
+use super::motion::{self, Motion, Take};
 use super::{counted, mul, Bounds, Facts, ID, M};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -82,6 +83,11 @@ fn ints(p: &P) -> Option<Vec<i32>> {
     if t != b'i' { return None; }
     Some(b.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect())
 }
+fn longs(p: &P) -> Option<Vec<i64>> {
+    let (t, b) = raw(p)?;
+    if t != b'l' { return None; }
+    Some(b.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect())
+}
 fn first_of<'a, 'b>(n: Option<&'a N<'b>>, k: &[u8]) -> Option<&'a P<'b>> { n?.k.iter().find(|q| q.name == k)?.p.first() }
 fn name_of(b: &[u8]) -> String { String::from_utf8_lossy(b.split(|c| *c == 0).next().unwrap_or(b"")).into_owned() }
 
@@ -133,7 +139,9 @@ pub fn lod(name: &str) -> Option<u32> {
 
 /// What is drawn, in file units, and how the file's units and axes relate to metres and y up.
 struct Geo { v: Vec<f64>, ix: Vec<i32>, tris: u32, uv: Vec<f64>, uvix: Vec<i32>, corner: bool, mat: Vec<i32> }
-struct Scene { geo: HashMap<i64, Geo>, models: HashMap<i64, (String, Props)>, parent: HashMap<i64, i64>, inst: Vec<(i64, i64)>, skin: HashMap<i64, Vec<Bone>>, unit: f64, z_up: bool, ms: u32, textures: String, mats: Vec<Mat>, uses: HashMap<i64, Vec<usize>> }
+struct Scene { geo: HashMap<i64, Geo>, models: HashMap<i64, (String, Props)>, parent: HashMap<i64, i64>, inst: Vec<(i64, i64)>, skin: HashMap<i64, Vec<Bone>>, unit: f64, z_up: bool, ms: u32, textures: String, mats: Vec<Mat>, uses: HashMap<i64, Vec<usize>>, sort: HashMap<i64, Vec<u8>>, morphs: Vec<String>, takes: Vec<String>, curves: HashMap<(i64, u8, u8), Curve> }
+/// Moments in seconds and the value at each.
+type Curve = Vec<(f64, f64)>;
 /// A bone, and how much it moves each point.
 struct Bone { model: i64, ix: Vec<i32>, w: Vec<f64> }
 
@@ -157,6 +165,8 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
     let mut tex = BTreeSet::new();
     let (mut tex_name, mut mat_at, mut mats) = (HashMap::<i64, String>::new(), HashMap::<i64, usize>::new(), Vec::<Mat>::new());
     let mut ms = 0u32;
+    let (mut sort, mut morphs, mut takes) = (HashMap::new(), Vec::new(), Vec::<(i64, String)>::new());
+    let (mut curve, mut nodes, mut layers) = (HashMap::<i64, Curve>::new(), HashSet::new(), HashSet::new());
     for n in &objects.k {
         let Some(id) = n.p.first().and_then(|x| x.i()) else { continue };
         match n.name {
@@ -178,8 +188,9 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
                     geo.insert(id, Geo { v, ix, tris: t, uv, uvix, corner, mat });
                 }
             }
-            b"Model" => { models.insert(id, (n.p.get(1).and_then(|x| x.s()).map(name_of).unwrap_or_default(), p70(&n.k))); }
+            b"Model" => { sort.insert(id, n.p.get(2).and_then(|x| x.s()).unwrap_or(b"").to_vec()); models.insert(id, (n.p.get(1).and_then(|x| x.s()).map(name_of).unwrap_or_default(), p70(&n.k))); }
             b"Deformer" => match n.p.get(2).and_then(|x| x.s()) {
+                Some(b"BlendShapeChannel") => morphs.push(n.p.get(1).and_then(|x| x.s()).map(name_of).unwrap_or_default()),
                 Some(b"Skin") => { skins.insert(id); }
                 Some(b"Cluster") => {
                     let find = |k: &[u8]| n.k.iter().find(|q| q.name == k).and_then(|q| q.p.first());
@@ -212,7 +223,16 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
                 mat_at.insert(id, mats.len());
                 mats.push(m);
             }
+            b"AnimationLayer" => { layers.insert(id); }
+            b"AnimationCurveNode" => { nodes.insert(id); }
+            b"AnimationCurve" => {
+                let find = |k: &[u8]| n.k.iter().find(|q| q.name == k).and_then(|q| q.p.first());
+                if let (Some(t), Some(v)) = (find(b"KeyTime").and_then(longs), find(b"KeyValueFloat").and_then(floats)) {
+                    curve.insert(id, t.iter().zip(v).map(|(t, v)| (*t as f64 / 46186158000.0, v)).filter(|x| x.1.is_finite()).collect());
+                }
+            }
             b"AnimationStack" => {
+                takes.push((id, n.p.get(1).and_then(|x| x.s()).map(name_of).unwrap_or_default()));
                 let d = p70(&n.k);
                 let g = |k: &str| d.get(k.as_bytes()).and_then(|v| v.first().copied()).unwrap_or(0.0);
                 let t = (g("LocalStop") - g("LocalStart")) / 46186158.0;
@@ -222,6 +242,7 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
         }
     }
     let (mut parent, mut inst, mut uses) = (HashMap::new(), Vec::new(), HashMap::<i64, Vec<usize>>::new());
+    let (mut stack_of, mut layer_of, mut moves, mut axis) = (HashMap::new(), HashMap::new(), Vec::new(), Vec::new());
     let (mut bone_of, mut skin_of, mut geo_of) = (HashMap::new(), HashMap::new(), HashMap::new());
     if let Some(c) = top.get(&b"Connections"[..]) {
         for n in &c.k {
@@ -239,7 +260,15 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
                 }
                 continue;
             }
+            if n.p[0].s() == Some(b"OP") {
+                let on = n.p.get(3).and_then(|x| x.s()).unwrap_or(b"");
+                if nodes.contains(&a) && models.contains_key(&z) { if let Some(k) = [&b"Lcl Translation"[..], b"Lcl Rotation", b"Lcl Scaling"].iter().position(|x| *x == on) { moves.push((a, z, k as u8)); } }
+                else if curve.contains_key(&a) && nodes.contains(&z) { if let Some(k) = [&b"d|X"[..], b"d|Y", b"d|Z"].iter().position(|x| *x == on) { axis.push((a, z, k as u8)); } }
+                continue;
+            }
             if n.p[0].s() != Some(b"OO") { continue; }
+            if nodes.contains(&a) && layers.contains(&z) { layer_of.insert(a, z); }
+            if layers.contains(&a) { stack_of.insert(a, z); }
             if let (Some(m), true) = (mat_at.get(&a), models.contains_key(&z)) { uses.entry(z).or_default().push(*m); continue; }
             if models.contains_key(&a) && models.contains_key(&z) { parent.insert(a, z); }
             else if geo.contains_key(&a) && models.contains_key(&z) { inst.push((a, z)); }
@@ -256,7 +285,18 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
         let (Some(m), Some(g)) = (bone_of.get(&id), skin_of.get(&id).and_then(|s| geo_of.get(s))) else { continue };
         skin.entry(*g).or_default().push(Bone { model: *m, ix, w });
     }
-    Ok(Scene { geo, models, parent, inst, skin, unit, z_up, ms, textures, mats, uses })
+    // a file may hold many takes; the first speaks for it
+    let first_take = takes.first().map(|t| t.0);
+    let mut by_node: HashMap<i64, Vec<(i64, u8)>> = HashMap::new();
+    for (c, n, k) in axis { by_node.entry(n).or_default().push((c, k)); }
+    let mut curves = HashMap::new();
+    for (n, m, k) in moves {
+        let stack = layer_of.get(&n).and_then(|l| stack_of.get(l));
+        if stack.is_some() && stack.copied() != first_take { continue; }
+        for (c, x) in by_node.get(&n).into_iter().flatten() { if let Some(v) = curve.get(c).filter(|v| !v.is_empty()) { curves.insert((m, k, *x), v.clone()); } }
+    }
+    let takes = takes.into_iter().map(|t| t.1).collect();
+    Ok(Scene { geo, models, parent, inst, skin, unit, z_up, ms, textures, mats, uses, sort, morphs, takes, curves })
 }
 impl Scene {
     fn nm(&self, m: &i64) -> &str { self.models[m].0.as_str() }
@@ -341,6 +381,56 @@ fn limbs(s: &Scene, bones: &[Bone], n: usize) -> Vec<String> {
         m
     };
     top.iter().map(|t| bones.get(t.1).map(|b| s.nm(&home(b.model)).to_string()).unwrap_or_default()).collect()
+}
+
+fn at_time(c: &Curve, t: f64) -> f64 {
+    let k = c.partition_point(|x| x.0 <= t);
+    if k == 0 { return c[0].1; }
+    let Some(b) = c.get(k) else { return c[c.len() - 1].1 };
+    let a = c[k - 1];
+    a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0).max(1e-9)
+}
+/// Where every joint is at up to 60 moments of the first take.
+pub fn take(b: &[u8]) -> Result<Take, &'static str> { moved(&scene(b)?).ok_or("nothing moves in it") }
+fn moved(s: &Scene) -> Option<Take> {
+    if s.curves.is_empty() { return None; }
+    let (lo, hi) = s.curves.values().fold((f64::MAX, f64::MIN), |(a, z), c| (a.min(c[0].0), z.max(c[c.len() - 1].0)));
+    let secs = hi - lo;
+    if !(secs > 0.0 && secs < 3600.0) { return None; }
+    let bone = |m: &i64| s.sort.get(m).is_some_and(|t| t == b"LimbNode" || t == b"Root");
+    let any = s.models.keys().any(bone);
+    // joints in the order their parents come
+    let mut ids: Vec<i64> = s.models.keys().copied().filter(|m| if any { bone(m) } else { true }).collect();
+    let deep = |m: i64| { let (mut at, mut n) = (m, 0); while let Some(p) = s.parent.get(&at) { at = *p; n += 1; if n > 200 { break; } } n };
+    ids.sort_by_key(|m| (deep(*m), *m));
+    if ids.len() < 2 || ids.len() > 2000 { return None; }
+    let place: HashMap<i64, usize> = ids.iter().enumerate().map(|(i, m)| (*m, i)).collect();
+    let up: Vec<Option<usize>> = ids.iter().map(|m| s.parent.get(m).and_then(|p| place.get(p)).copied()).collect();
+    // what stands above the skeleton does not move
+    let above: Vec<M> = ids.iter().zip(&up).map(|(m, u)| if u.is_some() { ID } else { s.parent.get(m).filter(|p| s.models.contains_key(p)).map_or(ID, |p| s.place(*p)) }).collect();
+    let n = ((secs * 30.0) as usize).clamp(2, 60);
+    let mut frames = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let t = lo + secs * k as f64 / n as f64;
+        let mut w: Vec<M> = Vec::with_capacity(ids.len());
+        for (i, m) in ids.iter().enumerate() {
+            let mut d = s.models[m].1.clone();
+            for (j, (key, df)) in [("Lcl Translation", 0.0), ("Lcl Rotation", 0.0), ("Lcl Scaling", 1.0)].iter().enumerate() {
+                let mut v = v3(&d, key, *df);
+                for x in 0..3 { if let Some(c) = s.curves.get(&(*m, j as u8, x as u8)) { v[x] = at_time(c, t); } }
+                d.insert(key.as_bytes().to_vec(), v.to_vec());
+            }
+            let l = local(&d);
+            w.push(match up[i] { Some(p) if p < i => mul(&w[p], &l), _ => mul(&above[i], &l) });
+        }
+        frames.push(w.iter().map(|m| { let p = [0, 1, 2].map(|i| (m[i][3] * s.unit) as f32); if s.z_up { [p[0], p[2], -p[1]] } else { p } }).collect());
+    }
+    Some(Take { joints: ids.iter().map(|m| s.nm(m).to_string()).zip(up).collect(), frames, secs: secs as f32 })
+}
+/// Animation facts, when there is something that moves.
+pub fn motion(b: &[u8]) -> Option<(Motion, Vec<String>)> {
+    let s = scene(b).ok()?;
+    Some((motion::measure(&moved(&s)?)?, s.takes))
 }
 
 /// The drawn triangles with where each corner lies on its material's picture.

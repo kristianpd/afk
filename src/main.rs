@@ -377,8 +377,20 @@ fn material(r: &Rec, c: &Cache) -> Result<(facts::mat::Mat, Option<std::sync::Ar
     let t = m.base_tex.as_deref().and_then(|t| c.pic(&facts::texture_of(&p, &r.pack, t, c)?));
     Ok((m, t))
 }
+/// What a material is like, its settings after what its maps say.
+fn felt(r: &Rec, m: &facts::mat::Mat, c: &Cache) -> String {
+    let at = surfaced(r).unwrap_or_default();
+    let f = facts::feel::Feel::of(m, &|t| c.pic(&facts::texture_of(&at, &r.pack, t, c)?));
+    [r.facts.tags.clone(), f.text(), m.text()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ")
+}
 /// A tile for a sheet, and what is said of it.
 fn tile(r: &Rec, c: &Cache, side: usize, cut: bool) -> Result<(art::Pic, String), String> {
+    if r.kind == "anim" {
+        if let Some(t) = built(r, "fbx").and_then(|p| std::fs::read(p).ok()).and_then(|b| facts::fbx::take(&b).ok()) {
+            let m = facts::motion::measure(&t).map(|m| format!("{}; {}", m.tags().join(" "), m.text())).unwrap_or("nothing moves in it".into());
+            return Ok((facts::motion::strip(&t, side), m));
+        }
+    }
     if matches!(r.kind.as_str(), "model" | "anim") {
         let (s, p) = solid(r, c)?;
         let t = facts::solid::shape(&s, &p).map(|s| format!("{}; {}", s.tags().join(" "), s.text())).unwrap_or("nothing drawn in it".into());
@@ -386,7 +398,7 @@ fn tile(r: &Rec, c: &Cache, side: usize, cut: bool) -> Result<(art::Pic, String)
     }
     if r.kind == "material" {
         let (m, p) = material(r, c)?;
-        return Ok((facts::solid::ball(&m, p.as_deref(), side), format!("{}; {}", r.facts.tags, m.text())));
+        return Ok((facts::solid::ball(&m, p.as_deref(), side), felt(r, &m, c)));
     }
     if r.kind == "sound" {
         let p = heard(r).ok_or("no WAV of it that can be read")?;
@@ -673,7 +685,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     }
     if matches!(r.kind.as_str(), "model" | "material") {
         let c = textures(ix, std::slice::from_ref(r));
-        if r.kind == "material" { if let Ok((m, _)) = material(r, &c) { let _ = writeln!(out, "  {}", m.text()); if !m.left.is_empty() { let _ = writeln!(out, "  also says: {}", m.left.join(", ")); } } }
+        if r.kind == "material" { if let Ok((m, _)) = material(r, &c) { let _ = writeln!(out, "  {}", felt(r, &m, &c)); if !m.left.is_empty() { let _ = writeln!(out, "  also says: {}", m.left.join(", ")); } } }
         else if let Ok((s, p)) = solid(r, &c) {
             if let Some(h) = facts::solid::shape(&s, &p) { let _ = writeln!(out, "  {}", h.text()); }
             for m in s.mats.iter().take(8) { let _ = writeln!(out, "  material {}: {}", m.name, m.text()); }

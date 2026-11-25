@@ -253,7 +253,8 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&fpath).map_err(|e| e.to_string())?;
         let mut cache = godot::Cache::default();
         let mut pack = vec![""; files.len()];
-        for g in &groups { for i in &g.files { pack[*i] = &g.pack; } }
+        let mut anim = vec![false; files.len()];
+        for g in &groups { for i in &g.files { pack[*i] = &g.pack; anim[*i] = g.kind == "anim"; } }
         for (i, f) in files.iter().enumerate() {
             let Some(e) = ext(&f.rel) else { continue };
             if !matches!(e.to_ascii_lowercase().as_str(), "png" | "tga") { continue; }
@@ -262,7 +263,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         let (mut buf, mut done, mut last) = (String::new(), 0usize, Instant::now());
         par(&todo, threads().max(8) * 2, |i| {
             let f = &files[*i];
-            facts::read(&src[f.src].path.join(&f.rel), &ext(&f.rel).unwrap_or("").to_ascii_lowercase(), pack[*i], &cache)
+            facts::read(&src[f.src].path.join(&f.rel), &ext(&f.rel).unwrap_or("").to_ascii_lowercase(), pack[*i], anim[*i], &cache)
         }, |k, r| {
             let f = &files[todo[k]];
             buf.push_str(&format!("{}\t{}\t{}\t{}\n", key(f), f.size, f.mtime, r.line()));

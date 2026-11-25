@@ -1,10 +1,12 @@
 //! Measured facts read straight from asset files. No engine is started and nothing in a file is run.
 pub mod fbx;
+pub mod feel;
 pub mod godot;
 pub mod gltf;
 pub mod look;
 pub mod mat;
 pub mod media;
+pub mod motion;
 pub mod solid;
 pub mod sound;
 use std::path::Path;
@@ -43,7 +45,7 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "wav" | "png" | "tga" | "fbx" | "glb" | "gltf" | "obj" | "tres" | "mat" => 1, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "wav" | "fbx" | "glb" | "gltf" | "obj" | "tscn" | "tres" | "mat" => 1, "png" | "tga" => 2, _ => 0 } }
 /// A print as it is kept in a line.
 pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<[u8; 32]> {
@@ -58,8 +60,9 @@ pub fn apart(a: &[u8], b: &[u8]) -> Option<f32> {
     const PICTURE: [u8; 32] = [0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 3, 3, 2, 2, 5];
     const MATERIAL: [u8; 32] = [0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 3, 4, 3, 4, 3];
     const SHAPE: [u8; 32] = [0, 5, 5, 4, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1];
+    const MOTION: [u8; 32] = [0, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5, 4, 4, 4, 2, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
     if a[0] != b[0] { return None; }
-    let w = match a[0] { 1 => &SOUND, 2 => &PICTURE, 3 => &SHAPE, 4 => &MATERIAL, _ => return None };
+    let w = match a[0] { 1 => &SOUND, 2 => &PICTURE, 3 => &SHAPE, 4 => &MATERIAL, 5 => &MOTION, _ => return None };
     let (mut d, mut t) = (0u32, 0u32);
     for i in 1..32 { d += w[i] as u32 * a[i].abs_diff(b[i]) as u32; t += w[i] as u32; }
     Some(d as f32 / (t * 255) as f32)
@@ -134,6 +137,8 @@ fn surface(path: &Path, pack: &str, c: &godot::Cache) -> Result<Facts, String> {
         m => m?,
     };
     let mut t: Vec<String> = m.tags().into_iter().map(String::from).collect();
+    let feel = feel::Feel::of(&m, &|t| art_of(path, pack, t, c));
+    t.extend(feel.tags().into_iter().map(String::from));
     let pic = m.base_tex.as_deref().and_then(|t| art_of(path, pack, t, c)).map(|p| tinted(&p, m.base));
     let plain = pic.is_none() && m.base_tex.is_none() && m.shader.is_none();
     let name = m.base_tex.as_deref().map(|t| t.rsplit('/').next().unwrap_or(t).to_string()).unwrap_or_default();
@@ -142,13 +147,14 @@ fn surface(path: &Path, pack: &str, c: &godot::Cache) -> Result<Facts, String> {
     if let Some(p) = &p {
         let l = look::look(p);
         print = l.print;
-        for w in l.tags(&name) { if !matches!(w, "map" | "colour" | "cutout" | "see-through" | "plain") && !t.iter().any(|x| x == w) { t.push(w.into()); } }
+        for w in l.tags(&name) { if !matches!(w, "map" | "colour" | "cutout" | "see-through" | "plain" | "smooth") && !t.iter().any(|x| x == w) { t.push(w.into()); } }
     }
     let q = |x: f32| (x * 255.0).clamp(0.0, 255.0) as u8;
     print[0] = 4;
     let seen = match m.alpha { mat::Alpha::Solid => 0.0, mat::Alpha::Cut(_) => 0.4, _ => 1.0 };
-    for (k, v) in [q(m.metal), q(m.rough), q(seen), q(m.emit.iter().copied().fold(0.0, f32::max))].into_iter().enumerate() { print[28 + k] = v; }
+    for (k, v) in [q(feel.metal.unwrap_or(m.metal)), q(feel.rough.unwrap_or(m.rough)), q(seen), q(m.emit.iter().copied().fold(0.0, f32::max))].into_iter().enumerate() { print[28 + k] = v; }
     let textures: Vec<String> = { let mut v: Vec<String> = m.textures().iter().filter(|t| !t.1.starts_with("guid:")).map(|t| t.1.rsplit('/').next().unwrap_or(t.1).replace([';', '|'], "_")).collect(); v.sort(); v.dedup(); v };
+    print[26] = q(feel.bump / 30.0);
     Ok(Facts { tags: t.join(" "), print: if p.is_some() { hex(&print) } else { String::new() }, textures: textures.join(";"), ..Default::default() })
 }
 fn art_of(path: &Path, pack: &str, t: &str, c: &godot::Cache) -> Option<std::sync::Arc<crate::art::Pic>> { c.pic(&texture_of(path, pack, t, c)?) }
@@ -160,9 +166,20 @@ pub fn tinted(p: &crate::art::Pic, by: [f32; 4]) -> crate::art::Pic {
 }
 
 /// `pack`: the pack its textures are looked for in.
-pub fn read(path: &Path, ext: &str, pack: &str, cache: &godot::Cache) -> Facts {
+/// `anim`: it is kept as an animation, so what moves in it matters more than what it is drawn as.
+pub fn read(path: &Path, ext: &str, pack: &str, anim: bool, cache: &godot::Cache) -> Facts {
     let go = || match ext {
-        "fbx" => fbx::both(&bytes(path)?).map(|(f, s)| shaped(path, f, &s, pack, cache)).map_err(|e| e.to_string()),
+        "fbx" => {
+            let b = bytes(path)?;
+            let o = fbx::both(&b).map(|(f, s)| shaped(path, f, &s, pack, cache)).map_err(|e| e.to_string());
+            if !anim { return o; }
+            let f = o.unwrap_or_default();
+            match fbx::motion(&b) {
+                Some((m, _)) => Ok(Facts { tags: m.tags().join(" "), print: hex(&m.print), ms: f.ms.max((m.secs * 1000.0) as u32), ..f }),
+                None if f.ms > 0 || f.tris > 0 => Ok(f),
+                None => Err("nothing moves in it".into()),
+            }
+        }
         "glb" | "gltf" => gltf::read(path).map(|f| match gltf::solid(path) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
         "obj" => media::obj(path).map(|f| match solid(path) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
         "tres" | "mat" => surface(path, pack, cache),
@@ -190,8 +207,12 @@ fn described(path: &Path, ext: &str, f: Facts) -> Facts {
                 // only one very large picture at a time: each takes hundreds of megabytes
                 let area = f.px[0] as u64 * f.px[1] as u64;
                 let _one = (area > 4096 * 2048).then(|| BIG.lock().unwrap_or_else(|e| e.into_inner()));
-                let l = look::look(&crate::art::load(path).ok()?);
-                Some((l.tags(&path.file_stem()?.to_string_lossy()).into_iter().map(String::from).collect(), l.print))
+                let p = crate::art::load(path).ok()?;
+                let name = path.file_stem()?.to_string_lossy();
+                let l = look::look(&p);
+                let mut t: Vec<String> = l.tags(&name).into_iter().map(String::from).collect();
+                if let Some(r) = look::role(&name).or(l.normal.then_some("normal")) { for w in feel::Feel::map(r, &name, &p).tags() { if !t.iter().any(|x| x == w) { t.push(w.into()); } } }
+                Some((t, l.print))
             }
             _ => None,
         }
