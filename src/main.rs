@@ -311,7 +311,7 @@ fn draw(a: &Args, recs: &[Rec], sides: &[usize], out: &mut String) -> Result<(),
     }, |i, g| got[i] = g);
     let mut tiles = Vec::new();
     for (i, (r, (p, t))) in recs.iter().zip(got).enumerate() {
-        if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).collect::<Vec<_>>().join(", ")); }
+        if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some(SCENE_ONLY)).collect::<Vec<_>>().join(", ")); }
         else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
         let used = sides.get(i).copied().unwrap_or(0);
         tiles.push((format!("{:08x}", r.id), if used > 0 { p.map(|p| p.shrunk(used)) } else { p }, used > 0));
@@ -467,6 +467,8 @@ fn metres(f: &facts::Facts) -> Option<String> {
     let n = |x: f32| if x >= 10.0 { format!("{x:.0}") } else if x >= 0.1 { format!("{x:.1}") } else { format!("{x:.2}") };
     Some(format!("{}x{}x{}m", n(f.size[0]), n(f.size[1]), n(f.size[2])))
 }
+const SCENE_ONLY: &str = "engine scene only: no mesh file";
+fn scene_only(r: &Rec) -> bool { matches!(r.kind.as_str(), "model" | "scene" | "vfx") && r.builds.split(' ').all(|b| matches!(b.to_ascii_lowercase().as_str(), "tscn" | "prefab" | "uasset")) }
 /// What an agent needs to choose, and no more. Width x height x depth.
 fn line(r: &Rec) -> String {
     let f = &r.facts;
@@ -482,6 +484,7 @@ fn line(r: &Rec) -> String {
     if !r.flags.is_empty() { put(r.flags.clone()); }
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
     if r.kind == "model" { put(format!("[{}]", r.builds)); }
+    if scene_only(r) { put(SCENE_ONLY.into()); }
     if !r.games.is_empty() { put(format!("in game: {}", r.games)); }
     s
 }

@@ -27,8 +27,8 @@ afk collider 32859b9c --godot tower.tscn              # a few simple shapes; --s
 ```
 
 One line a result: id, name, pack, width x height x depth, triangles, colliders, `twin` (an intact and a
-broken version exist), variants, builds, and the games that already use it. A question nothing answers
-well says so, shows the closest three and exits with 1.
+broken version exist), variants, builds, and the games that already use it. `engine scene only` means it
+comes with no mesh file. A question nothing answers well says so, shows the closest three and exits with 1.
 
 ## What it knows
 

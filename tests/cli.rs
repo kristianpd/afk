@@ -503,3 +503,28 @@ fn borders_set_by_hand_are_kept() {
     b.ok(&["get", "--look", "bad", "bad"]);
     assert!(json("bad").contains("\"across\":[1,1]"), "{}", json("bad"));
 }
+
+#[test]
+fn what_is_only_an_engine_scene_says_so() {
+    let b = Box_::new("scene");
+    b.library();
+    b.put("lib/models/fort-pack/Prefabs/SM_Hut_01.tscn", b"[gd_scene]\n");
+    b.put("lib/models/fort-pack/Prefabs/SM_Shed_01.prefab", b"x");
+    b.put("lib/models/fort-pack/Prefabs/SM_Shed_01.uasset", b"x");
+    b.put("lib/models/fort-pack/Prefabs/FX_Smoke_01.tscn", b"[gd_scene]\n");
+    b.put("lib/models/fort-pack/Prefabs/SM_Barn_01.tscn", b"[gd_scene]\n");
+    b.put("lib/models/fort-pack/Meshes/SM_Barn_01.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    b.ok(&["index"]);
+    let said = "engine scene only: no mesh file";
+    for (q, only) in [("hut", true), ("shed", true), ("smoke", true), ("barn", false), ("crate", false), ("skull", false), ("rifle", false)] {
+        let o = b.ok(&["find", q]);
+        assert_eq!(o.lines().nth(1).unwrap().contains(said), only, "{q}: {o}");
+        let k = if q == "smoke" { "vfx" } else { "model" };
+        if q != "skull" && q != "rifle" { for brief in [vec![], vec!["--brief"]] {
+            let mut v = vec!["sheet", q, "-k", k, "-n", "1", "-o", "s.png"];
+            v.extend(brief);
+            let o = b.ok(&v);
+            assert_eq!(o.matches(said).count(), only as usize, "{v:?}: {o}");
+        } }
+    }
+}
