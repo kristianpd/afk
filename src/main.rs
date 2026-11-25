@@ -32,7 +32,7 @@ const HELP: &str = "afk, the asset finder kit
       --plain      no synonyms              --json
   afk show ID|NAME...     everything known about an asset, with full paths
   afk packs [WORDS]       the packs, what is in them, their labels
-  afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here)
+  afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on)
   afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites and textures, and what each can be used as
       -p PACK     everything in a pack (--from 97 for the next page)     --variants  every variant of what is found
       --on dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
@@ -286,6 +286,8 @@ fn draw(a: &Args, recs: &[Rec], sides: &[usize], out: &mut String) -> Result<(),
     let _ = writeln!(out, "wrote {}", file.display());
     Ok(())
 }
+/// How many `--from` skips.
+fn from(a: &Args) -> Result<usize, String> { Ok(a.get("from").map(|s| s.parse::<usize>().ok().filter(|n| *n > 0).ok_or("--from takes a number from 1")).transpose()?.unwrap_or(1) - 1) }
 const PAGE: usize = 96;
 fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     let ix = Index::open()?;
@@ -316,7 +318,7 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     }
     let mut seen = std::collections::HashSet::new();
     rows.retain(|r| seen.insert(*r));
-    let from: usize = a.get("from").map(|s| s.parse().ok().filter(|n| *n > 0).ok_or("--from takes a number from 1")).transpose()?.unwrap_or(1) - 1;
+    let from = from(a)?;
     let left = rows.len().saturating_sub(from + PAGE);
     let recs: Vec<Rec> = rows.into_iter().skip(from).take(PAGE).map(|r| asked(a, ix.rec(r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
@@ -547,6 +549,8 @@ fn packs(a: &Args, out: &mut String) -> Result<(), String> {
     for p in matching(&a.words) { let _ = writeln!(out, "{}  {}{}", p[0], p[1], if p[2].is_empty() { String::new() } else { format!("  ({})", p[2]) }); }
     Ok(())
 }
+/// No list is longer than this, or than as many lines of 80 letters.
+const LINES: usize = 150;
 /// A pack as a short catalogue: one line a folder, numbered variants folded into one entry.
 fn list(a: &Args, out: &mut String) -> Result<(), String> {
     let ix = Index::open()?;
@@ -578,14 +582,16 @@ fn list(a: &Args, out: &mut String) -> Result<(), String> {
     // a long one is cut to its folders; a folder's words give the rest
     let short = a.words.len() == 1 && by.values().flatten().map(|x| x.1.name.len()).sum::<usize>() > 6000;
     if short { let _ = writeln!(out, "too many to name; afk list {pack} FOLDER for one of these"); }
+    let mut all: Vec<(String, String)> = Vec::new(); // folder, what is said of one thing in it
     for (place, v) in by {
         if short {
             let mut eg: Vec<&str> = Vec::new();
             for x in v.iter().step_by((v.len() / 4).max(1)).take(4) { eg.push(&x.1.name); }
-            let _ = writeln!(out, "{place}: {} designs, {} files, such as {}", v.len(), v.iter().map(|x| x.2).sum::<u32>(), eg.join(", "));
+            let t = format!("{} designs, {} files, such as {}", v.len(), v.iter().map(|x| x.2).sum::<u32>(), eg.join(", "));
+            all.push((place, t));
             continue;
         }
-        let items: Vec<String> = v.iter().map(|(_, r, n)| {
+        for (_, r, n) in &v {
             let nm = r.name.trim_start_matches("SM_").trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
             let mut s = if nm.is_empty() { r.name.clone() } else { nm.to_string() };
             if *n > 1 { let _ = write!(s, " x{n}"); }
@@ -593,10 +599,21 @@ fn list(a: &Args, out: &mut String) -> Result<(), String> {
             if r.facts.ms > 0 { let _ = write!(s, " {:.1}s", r.facts.ms as f32 / 1000.0); }
             if r.has("twin") { s.push_str(" twin"); }
             if !r.games.is_empty() { s.push_str(" in-game"); }
-            s
-        }).collect();
-        let _ = writeln!(out, "{place}: {}", items.join(", "));
+            all.push((place.clone(), s));
+        }
     }
+    let (from, start) = (from(a)?, out.len());
+    let (mut lines, mut last) = (0, "");
+    for (i, (place, t)) in all.iter().enumerate().skip(from) {
+        let new = i == from || place != last;
+        if (new && lines == LINES) || out.len() - start > LINES * 80 {
+            let _ = write!(out, "\n{} more: --from {} for the next, or words to narrow it", all.len() - i, i + 1);
+            break;
+        }
+        if new { let _ = write!(out, "{}{place}: {t}", if i == from { "" } else { "\n" }); lines += 1; } else { let _ = write!(out, ", {t}"); }
+        last = place;
+    }
+    if out.len() > start { out.push('\n'); }
     Ok(())
 }
 fn credit(a: &Args, dest: &Path, l: &str) -> Result<(), String> {

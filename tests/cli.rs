@@ -385,3 +385,30 @@ fn finishes_fold_cards_sink_and_long_packs_are_summed_up() {
     let o = b.ok(&["sheet", "-p", "big", "--variants", "-o", "g.png"]);
     assert!(o.starts_with(&format!("{} more than fit", o.split(' ').next().unwrap())), "{o}");
 }
+
+#[test]
+fn a_long_list_is_cut_and_goes_on() {
+    let b = Box_::new("long");
+    let word = |mut i: usize| { let mut w = String::new(); for _ in 0..3 { w.push((b'a' + (i % 26) as u8) as char); i /= 26; } w };
+    for i in 0..600 { b.put(&format!("lib/ui/wide-pack/Set/ICON_Thing_Called_Something_{}.png", word(i)), &fixture::frame_png(16, 16, 1 + i as u32 % 5)); }
+    for i in 0..400 { b.put(&format!("lib/ui/deep-pack/Dir{}/ICON_Thing_Here_{}.png", word(i), word(i)), &fixture::frame_png(16, 16, 1 + i as u32 % 5)); }
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    // few lines that are long, and many that are short
+    for (pack, n) in [("wide-pack", 600), ("deep-pack", 400)] {
+        let (mut from, mut seen, mut pages) = (1, std::collections::HashSet::new(), 0);
+        loop {
+            let o = b.ok(&["list", pack, "thing", "--from", &from.to_string()]);
+            assert!(o.len() < 14_000 && o.lines().count() <= 152, "{} bytes, {} lines", o.len(), o.lines().count());
+            for w in o.split([' ', ',', '\n']).filter(|w| w.starts_with("ICON_Thing")) { assert!(seen.insert(w.to_string()), "{w} twice"); }
+            pages += 1;
+            let Some(l) = o.lines().last().filter(|l| l.contains(" more: --from ")) else { break };
+            assert_eq!(l.split(' ').next().unwrap().parse::<usize>().unwrap() + seen.len(), n, "{l}");
+            from = l.split("--from ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        }
+        assert!(seen.len() == n && pages > 1, "{pack}: {} in {pages} pages", seen.len());
+    }
+    // a list of folders is cut the same way
+    let o = b.ok(&["list", "deep-pack"]);
+    assert!(o.lines().count() <= 153 && o.contains("too many to name") && o.contains("250 more: --from 151"), "{o}");
+}
