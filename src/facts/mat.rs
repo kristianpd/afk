@@ -23,13 +23,15 @@ pub struct Mat {
     pub uv: [f32; 4],
     /// A custom shader: the rest is then a guess from the names of its inputs.
     pub shader: Option<String>,
+    /// Its colour was chosen, even if it is plain white.
+    pub sure: bool,
     /// What the file says that this record has no place for.
     pub left: Vec<String>,
 }
 impl Default for Mat {
     fn default() -> Mat {
         Mat { name: String::new(), base: [1.0; 4], base_tex: None, normal: None, bump: 1.0, metal: 0.0, metal_tex: None, rough: 1.0, rough_tex: None, occ_tex: None,
-            emit: [0.0; 3], power: 1.0, emit_tex: None, alpha: Alpha::Solid, two: false, unlit: false, uv: [1.0, 1.0, 0.0, 0.0], shader: None, left: vec![] }
+            emit: [0.0; 3], power: 1.0, emit_tex: None, alpha: Alpha::Solid, two: false, unlit: false, uv: [1.0, 1.0, 0.0, 0.0], shader: None, sure: false, left: vec![] }
     }
 }
 fn nums(s: &str) -> Vec<f32> { s.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e' | '+'))).filter_map(|x| x.parse::<f32>().ok()).filter(|x| x.is_finite()).collect() }
@@ -45,6 +47,13 @@ pub fn from_godot(text: &str) -> Result<Mat, String> {
     let ext: Vec<(&str, &str)> = tags.iter().filter(|t| t.tag == "ext_resource").filter_map(|t| Some((godot::attr(t.head, "id")?, godot::attr(t.head, "path")?))).collect();
     let body = &tags.iter().find(|t| t.tag == "resource").ok_or("no resource in it")?.body;
     let res = |v: &str| { let id = v.split('"').nth(1)?; v.starts_with("ExtResource").then(|| ext.iter().find(|e| e.0 == id).map(|e| e.1.to_string()))? };
+    let mut m = godot_said(kind, body, &res);
+    // in a file of its own it is as someone made it; within a mesh it may be what an importer put there
+    m.sure = m.shader.is_none();
+    Ok(m)
+}
+/// A material from what a Godot resource says of it; `res` gives the file a value points at.
+pub fn godot_said(kind: &str, body: &[(&str, &str)], res: &dyn Fn(&str) -> Option<String>) -> Mat {
     let mut m = Mat::default();
     if kind == "ORMMaterial3D" { m.metal = 1.0; }
     let (mut em, mut em_set, mut energy) = (false, [0.0; 3], 1.0);
@@ -94,7 +103,18 @@ pub fn from_godot(text: &str) -> Result<Mat, String> {
         if em { (m.emit, m.power) = (em_set, energy); if m.emit_tex.is_some() && m.emit == [0.0; 3] { m.emit = [1.0; 3]; } } else { m.emit_tex = None; }
         m.alpha = match (mix, alpha) { (1, _) => Alpha::Add, (_, 0) => Alpha::Solid, (_, 2) => Alpha::Cut(cut), _ => Alpha::Blend };
     }
-    Ok(m)
+    m
+}
+/// The one picture a shader made of nodes has in it, when it has no more than one that could be its colour.
+pub fn shader_picture(text: &str) -> Option<String> {
+    let tags = godot::tags(text);
+    if godot::attr(tags.first().filter(|t| t.tag == "gd_resource")?.head, "type")? != "VisualShader" { return None; }
+    let mut v: Vec<&str> = tags.iter().filter(|t| t.tag == "ext_resource" && godot::attr(t.head, "type").is_some_and(|k| k.contains("Texture2D"))).filter_map(|t| godot::attr(t.head, "path")).collect();
+    v.retain(|p| super::look::role(p.rsplit('/').next().unwrap_or(p).rsplit_once('.').map_or(p, |x| x.0)).is_none_or(|r| r == "colour"));
+    v.sort_unstable();
+    v.dedup();
+    let [one] = v[..] else { return None };
+    Some(one.into())
 }
 /// An input of a custom shader, by its name.
 fn guess(m: &mut Mat, key: &str, v: &str, tex: Option<String>) {

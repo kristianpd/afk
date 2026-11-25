@@ -38,6 +38,19 @@ pub fn singular(w: &str) -> String {
     w.to_string()
 }
 
+/// Bytes from base64 text; nothing when it is damaged.
+pub fn unbase64(t: &str) -> Option<Vec<u8>> {
+    let t = t.trim_end_matches('=');
+    let mut out = Vec::with_capacity(t.len() / 4 * 3 + 3);
+    let (mut bits, mut n) = (0u32, 0);
+    for c in t.bytes() {
+        let v = match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' => 62, b'/' => 63, _ => return None };
+        bits = bits << 6 | v as u32;
+        n += 6;
+        if n >= 8 { n -= 8; out.push((bits >> n) as u8); }
+    }
+    Some(out)
+}
 pub fn is_num(w: &str) -> bool { w.bytes().all(|b| b.is_ascii_digit()) }
 
 pub fn fnv(s: &str) -> u64 {
@@ -291,6 +304,11 @@ fn val(b: &[u8], p: &mut usize, depth: usize) -> Option<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn base64_is_read_back() {
+        for (t, b) in [("", &b""[..]), ("TQ==", b"M"), ("TWE=", b"Ma"), ("TWFu+/8=", b"Man\xfb\xff")] { assert_eq!(unbase64(t).as_deref(), Some(b), "{t}"); }
+        assert_eq!(unbase64("TW!u"), None);
+    }
     #[test]
     fn splits_names() {
         assert_eq!(words("SM_Bld_GuardTower_01"), ["sm", "bld", "guard", "tower", "01"]);

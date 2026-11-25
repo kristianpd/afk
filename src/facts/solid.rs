@@ -131,7 +131,7 @@ pub fn shape(s: &Solid, pics: &[Option<Arc<Pic>>]) -> Option<Shape> {
     let spread: f64 = ways.iter().filter(|w| **w > 0.0).map(|w| { let p = w / area; -p * p.ln() }).sum::<f64>() / 26f64.ln();
     // points spread evenly over the surface; the same model always gives the same ones
     let (mut pts, mut colours, mut glass, mut glow) = (Vec::with_capacity(N), std::collections::BTreeMap::<&str, f32>::new(), 0, 0);
-    let mut seen = 0f32;
+    let (mut seen, mut known) = (0f32, 0f32);
     for k in 0..N {
         let at = (k as f64 + 0.5) / N as f64 * area;
         let t = &s.tris[sum.partition_point(|x| *x < at).min(s.tris.len() - 1)];
@@ -144,15 +144,17 @@ pub fn shape(s: &Solid, pics: &[Option<Arc<Pic>>]) -> Option<Shape> {
         if m.is_some_and(|m| matches!(m.alpha, Alpha::Blend | Alpha::Add)) && q[3] < 0.95 { glass += 1; }
         if m.is_some_and(|m| m.emit != [0.0; 3] && (m.emit_tex.is_none())) { glow += 1; }
         // no picture and no colour of its own is not "grey"
-        let told = m.is_some_and(|m| m.base_tex.is_none() && m.base[..3] != [1.0; 3] && m.base[..3] != [0.8; 3]) || pics.get(t.mat).is_some_and(|p| p.is_some());
+        let told = m.is_some_and(|m| m.base_tex.is_none() && (m.sure || m.base[..3] != [1.0; 3] && m.base[..3] != [0.8; 3])) || pics.get(t.mat).is_some_and(|p| p.is_some());
+        if told { known += 1.0; }
         if told && q[3] > 0.1 { *colours.entry(look::name(look::lab([0, 1, 2, 3].map(|i| (q[i] * 255.0) as u8)))).or_default() += 1.0; seen += 1.0; }
     }
     let mut colours: Vec<_> = colours.into_iter().map(|(k, v)| (k, v / seen.max(1.0))).collect();
     colours.sort_by(|a, b| b.1.total_cmp(&a.1));
     // nor is one plain paint all over, which is what a file is saved with when its picture is kept elsewhere
     let paint = |m: &Mat| (m.base[..3].iter().copied().fold(0.0, f32::max) - m.base[..3].iter().copied().fold(1.0, f32::min) < 0.02 && m.base[0] > 0.3).then_some(m.base[0]);
-    let plain = pics.iter().all(|p| p.is_none()) && s.mats.first().and_then(paint).is_some_and(|b| s.mats.iter().all(|m| paint(m) == Some(b)));
-    if plain || seen < N as f32 * 0.3 { colours.clear(); }
+    let plain = pics.iter().all(|p| p.is_none()) && s.mats.first().and_then(paint).is_some_and(|b| s.mats.iter().all(|m| paint(m) == Some(b) && !m.sure));
+    // of what is cut out of a picture, as leaves are, little may be left to see
+    if plain || known < N as f32 * 0.3 || seen < N as f32 * 0.02 { colours.clear(); }
     // two halves are alike when the points of one fall where the points of the other do
     let half = |ax: usize| {
         let mut g = vec![[0f32; 2]; 6 * 6 * 6];

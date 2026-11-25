@@ -218,6 +218,36 @@ pub fn attr<'a>(head: &'a str, key: &str) -> Option<&'a str> {
 }
 fn quoted(v: &str) -> Option<&str> { v.split('"').nth(1) }
 
+fn inner(v: &str) -> Option<&str> { v.starts_with("SubResource").then(|| quoted(v)).flatten() }
+/// A material written in the scene itself.
+fn within_mat(tags: &[Tag], ext: &HashMap<&str, &str>, id: &str) -> Option<Arc<Mat>> {
+    let t = tags.iter().find(|t| t.tag == "sub_resource" && attr(t.head, "id") == Some(id))?;
+    let kind = attr(t.head, "type").filter(|k| matches!(*k, "StandardMaterial3D" | "ORMMaterial3D" | "ShaderMaterial"))?;
+    Some(Arc::new(super::mat::godot_said(kind, &t.body, &|v| v.starts_with("ExtResource").then(|| quoted(v)).flatten().and_then(|i| ext.get(i)).map(|p| format!("res://{p}")))))
+}
+/// A mesh written in the scene itself.
+fn within(text: &str, tags: &[Tag], ext: &HashMap<&str, &str>, id: &str) -> Option<Arc<Vec<Surface>>> {
+    let t = tags.iter().find(|t| t.tag == "sub_resource" && attr(t.head, "id") == Some(id))?;
+    let kind = attr(t.head, "type")?;
+    if kind != "ArrayMesh" {
+        let mut s = res::made(kind, &t.body)?;
+        let m = t.body.iter().find(|x| x.0 == "material").map(|x| x.1);
+        s.own = m.and_then(inner).and_then(|i| within_mat(tags, ext, i));
+        s.mat = m.filter(|v| v.starts_with("ExtResource")).and_then(quoted).and_then(|i| ext.get(i)).map(|p| p.to_string());
+        return Some(Arc::new(vec![s]));
+    }
+    let from = t.head.as_ptr() as usize - text.as_ptr() as usize + t.head.len();
+    let mut s = vec![];
+    let rest = &text[from..];
+    let end = rest.match_indices("\n[").find(|(i, _)| ["sub_resource ", "node ", "resource]", "ext_resource ", "connection ", "editable "].iter().any(|t| rest[i + 2..].starts_with(t))).map_or(rest.len(), |x| x.0);
+    for (mut f, m) in res::written(&rest[..end])? {
+        f.own = m.and_then(|i| within_mat(tags, ext, &i));
+        f.mat = f.mat.and_then(|i| ext.get(i.as_str())).map(|p| p.to_string());
+        s.push(f);
+    }
+    Some(Arc::new(s))
+}
+
 /// The triangles, materials and named pieces of a scene. Meshes are read from the files it points at.
 pub fn solid(path: &Path, c: &Cache) -> Result<Solid, String> {
     let (mut o, mut mats) = (Solid::default(), HashMap::new());
@@ -231,6 +261,7 @@ fn whole(path: &Path, c: &Cache, by: &M, depth: u32, o: &mut Solid, mats: &mut H
     let tags = tags(&text);
     let ext: HashMap<&str, &str> = tags.iter().filter(|t| t.tag == "ext_resource").filter_map(|t| Some((attr(t.head, "id")?, attr(t.head, "path")?.trim_start_matches("res://")))).collect();
     let file = |p: &str| (!p.split('/').any(|x| x == "..")).then(|| root(path, p, c).join(p));
+    let mut own: HashMap<&str, Option<Arc<Vec<Surface>>>> = HashMap::new();
     let mut at = HashMap::<String, M>::new();
     for t in tags.iter().filter(|t| t.tag == "node") {
         let (name, parent) = (attr(t.head, "name").unwrap_or(""), attr(t.head, "parent"));
@@ -244,16 +275,27 @@ fn whole(path: &Path, c: &Cache, by: &M, depth: u32, o: &mut Solid, mats: &mut H
         if get("visible") == Some("false") || fbx::is_collision(name) || fbx::lod(name).unwrap_or(0) > 0 { continue; }
         if matches!(kind, "MeshInstance3D" | "Node3D" | "Marker3D") && o.nodes.len() < 400 { o.nodes.push(name.to_string()); }
         let id = |v: &str| v.starts_with("ExtResource").then(|| quoted(v)).flatten().and_then(|id| ext.get(id)).copied();
-        if let Some(f) = get("mesh").and_then(id).and_then(file) {
-            for (k, s) in c.surfaces(&f).iter().enumerate() {
-                let own = get(&format!("surface_material_override/{k}")).or(get("material_override")).and_then(id);
-                let mat = match own.map(String::from).or(s.mat.as_ref().map(|m| m.trim_start_matches("res://").to_string())) {
+        let mesh = get("mesh").unwrap_or("");
+        let faces = match id(mesh) { Some(p) => file(p).map(|f| c.surfaces(&f)), None => inner(mesh).and_then(|i| own.entry(i).or_insert_with(|| within(&text, &tags, &ext, i)).clone()) };
+        if let Some(faces) = faces {
+            for (k, s) in faces.iter().enumerate() {
+                let said = get(&format!("surface_material_override/{k}")).or(get("material_override"));
+                // one by its file; one that lies in the scene or beside its mesh by where it lies
+                let (key, lies) = match said {
+                    Some(v) => match (id(v), inner(v)) { (Some(p), _) => (Some(p.to_string()), None), (None, Some(i)) => (Some(format!("{}#{i}", path.display())), within_mat(&tags, &ext, i)), _ => (None, None) },
+                    None => match (&s.own, &s.mat) { (Some(m), _) => (Some(format!("{m:?}")), Some(m.clone())), (None, p) => (p.as_ref().map(|m| m.trim_start_matches("res://").to_string()), None) },
+                };
+                let mat = match key {
                     None => usize::MAX,
                     Some(p) => match mats.get(&p) {
                         Some(n) => *n,
                         None => {
-                            let mut r = file(&p).and_then(|f| super::material(&f).ok()).unwrap_or(Mat { base: [0.8, 0.8, 0.8, 1.0], ..Default::default() });
-                            if r.name.is_empty() { r.name = p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".tres").into(); }
+                            let lain = lies.is_some();
+                            let mut r = lies.map(|m| (*m).clone()).or_else(|| file(&p).and_then(|f| super::material(&f).ok())).unwrap_or(Mat { base: [0.8, 0.8, 0.8, 1.0], ..Default::default() });
+                            if r.name.is_empty() { r.name = if lain { "its own" } else { p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".tres") }.into(); }
+                            if let (None, Some(f)) = (&r.base_tex, r.shader.as_deref().and_then(|s| file(s.strip_prefix("res://")?)).filter(|f| f.extension().is_some_and(|x| x == "tres"))) {
+                                r.base_tex = std::fs::metadata(&f).ok().filter(|m| m.len() < 4 << 20).and_then(|_| std::fs::read(&f).ok()).and_then(|b| super::mat::shader_picture(&String::from_utf8_lossy(&b)));
+                            }
                             o.mats.push(r);
                             mats.insert(p, o.mats.len() - 1);
                             o.mats.len() - 1
@@ -346,6 +388,7 @@ fn scene(path: &Path, c: &Cache, depth: u32) -> std::io::Result<Out> {
     let bytes = std::fs::read(path)?;
     let text = String::from_utf8_lossy(&bytes);
     let (mut ext, mut sub, mut at) = (HashMap::new(), HashMap::new(), HashMap::<String, M>::new());
+    let mut own: HashMap<&str, Option<Arc<Vec<Surface>>>> = HashMap::new();
     let mut o = Out { bb: Bounds::empty(), tris: 0, cols: vec![], mats: BTreeSet::new() };
     let tags = tags(&text);
     for t in &tags {
@@ -367,6 +410,12 @@ fn scene(path: &Path, c: &Cache, depth: u32) -> std::io::Result<Out> {
                 if let Some(v) = get("mesh").filter(|v| v.starts_with("ExtResource") && !fbx::is_collision(name)) {
                     if let Some(p) = quoted(v).and_then(|id| ext.get(id)) {
                         if let Some((b, t)) = load_mesh(&root(path, p, c).join(p), c) { o.bb.add_box(&m, &b); o.tris += t; }
+                    }
+                } else if let Some(i) = get("mesh").filter(|_| !fbx::is_collision(name)).and_then(inner) {
+                    for s in own.entry(i).or_insert_with(|| within(&text, &tags, &ext, i)).iter().flat_map(|s| s.iter()) {
+                        let mut b = Bounds::empty();
+                        for p in &s.p { b.add(&ID, p.map(|x| x as f64)); }
+                        if !b.is_empty() { o.bb.add_box(&m, &b); o.tris += s.ix.len() as u32 / 3; }
                     }
                 }
                 if attr(t.head, "type") == Some("CollisionShape3D") {
@@ -466,6 +515,81 @@ shape = SubResource("Box_1")
         for b in [&b"RSCC"[..], b"RSCC\x02\0\0\0\0\x10\0\0\xff\xff\0\0\x05\0\0\0abcde"] { let _ = plain(b.to_vec()); }
         let b = mesh_bytes();
         for n in 0..b.len() { let _ = mesh(&b[..n]); }
+    }
+    /// A scene with its meshes written in it: one square as bytes in base64 or as numbers, a plane, and an empty mesh.
+    #[test]
+    fn meshes_and_materials_written_in_a_scene() {
+        let d = std::env::temp_dir().join(format!("afk-within-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("project.godot"), "").unwrap();
+        std::fs::write(d.join("glow.tres"), "[gd_resource type=\"VisualShader\" format=3]\n[ext_resource type=\"Texture2D\" path=\"res://sign.png\" id=\"1\"]\n[ext_resource type=\"Texture2D\" path=\"res://sign_normal.png\" id=\"2\"]\n[resource]\n").unwrap();
+        std::fs::write(d.join("sign.tres"), "[gd_resource type=\"ShaderMaterial\" format=3]\n[ext_resource type=\"Shader\" path=\"res://glow.tres\" id=\"1\"]\n[resource]\nshader = ExtResource(\"1\")\n").unwrap();
+        std::fs::write(d.join("white.tres"), "[gd_resource type=\"StandardMaterial3D\" format=3]\n[resource]\nroughness = 0.5\n").unwrap();
+        let v: Vec<u8> = [[0f32, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 2.0, 0.0], [0.0, 2.0, 0.0]].iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+        let nums = |b: &[u8]| b.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ");
+        let b64 = "AAAAAAAAAAAAAAAAAABAQAAAAAAAAAAAAABAQAAAAEAAAAAAAAAAAAAAAEAAAAAA";
+        assert_eq!(crate::util::unbase64(b64).unwrap(), v);
+        for bytes in [format!("\"{b64}\""), nums(&v)] {
+            let t = format!(r#"[gd_scene format=4]
+
+[ext_resource type="Material" path="res://sign.tres" id="1_a"]
+[ext_resource type="Material" path="res://white.tres" id="2_b"]
+[ext_resource type="Texture2D" path="res://in.png" id="3_c"]
+
+[sub_resource type="StandardMaterial3D" id="Mat_x"]
+albedo_color = Color(0, 0.5, 1, 1)
+albedo_texture = ExtResource("3_c")
+
+[sub_resource type="ArrayMesh" id="Mesh_none"]
+resource_name = "none"
+
+[sub_resource type="ArrayMesh" id="Mesh_x"]
+_surfaces = [{{
+"aabb": AABB(0, 0, 0, 3, 2, 0.1),
+"format": 34359742465,
+"index_count": 6,
+"index_data": PackedByteArray({}),
+"lods": [0.1, PackedByteArray("AAAA")],
+"material": SubResource("Mat_x"),
+"primitive": 3,
+"vertex_count": 4,
+"vertex_data": PackedByteArray({bytes})
+}}, {{
+"aabb": AABB(0, 0, 0, 3, 2, 0.1),
+"format": 34359742465,
+"index_data": PackedByteArray({}),
+"material": ExtResource("1_a"),
+"name": "two",
+"primitive": 3,
+"vertex_count": 4,
+"vertex_data": PackedByteArray({bytes})
+}}]
+
+[sub_resource type="PlaneMesh" id="Plane_x"]
+size = Vector2(10, 4)
+
+[node name="A" type="MeshInstance3D"]
+mesh = SubResource("Mesh_x")
+
+[node name="B" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0)
+material_override = ExtResource("2_b")
+mesh = SubResource("Plane_x")
+
+[node name="C" type="MeshInstance3D" parent="."]
+mesh = SubResource("Mesh_none")
+"#, nums(&[0, 0, 1, 0, 2, 0, 0, 0, 2, 0, 3, 0]), nums(&[0, 0, 1, 0, 2, 0]));
+            let f = d.join("a.tscn");
+            std::fs::write(&f, &t).unwrap();
+            let c = Cache::default();
+            let (a, s) = (read(&f, &c).unwrap(), solid(&f, &c).unwrap());
+            assert_eq!((a.size, a.tris, s.tris.len()), ([10.0, 3.0, 4.0], 5, 5));
+            assert_eq!(s.mats.iter().map(|m| (m.name.as_str(), m.base_tex.as_deref(), m.base[2], m.sure)).collect::<Vec<_>>(), [("its own", Some("res://in.png"), 1.0, false), ("sign", Some("res://sign.png"), 1.0, false), ("white", None, 1.0, true)]);
+            let full = std::fs::read(&f).unwrap();
+            for n in (0..full.len()).step_by(7) { std::fs::write(&f, &full[..n]).unwrap(); let _ = (read(&f, &c), solid(&f, &c)); }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
     #[test]
     fn neighbours_in_a_scene() {
