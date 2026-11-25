@@ -242,6 +242,8 @@ fn described(path: &Path, ext: &str, f: Facts) -> Facts {
 }
 
 pub type M = [[f64; 4]; 3];
+/// Below zero for a place that mirrors.
+pub fn det(m: &M) -> f64 { m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]) }
 pub const ID: M = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
 pub fn mul(a: &M, b: &M) -> M {
     let mut o = [[0.0; 4]; 3];

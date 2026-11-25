@@ -248,9 +248,11 @@ fn whole(path: &Path, c: &Cache, by: &M, depth: u32, o: &mut Solid, mats: &mut H
                         }
                     },
                 };
+                // Godot's front is the clockwise side; everywhere else here it is the other
+                let turn = super::det(&m) > 0.0;
                 for t in s.ix.chunks_exact(3) {
                     if o.tris.len() > 2_000_000 { return Ok(()); }
-                    let t = [t[0] as usize, t[1] as usize, t[2] as usize];
+                    let t = if turn { [t[0] as usize, t[2] as usize, t[1] as usize] } else { [t[0] as usize, t[1] as usize, t[2] as usize] };
                     if t.iter().any(|i| *i >= s.p.len()) { continue; }
                     let p = t.map(|i| { let q = s.p[i].map(|x| x as f64); [0, 1, 2].map(|r| (m[r][0] * q[0] + m[r][1] * q[1] + m[r][2] * q[2] + m[r][3]) as f32) });
                     if p.iter().flatten().all(|x| x.is_finite()) { o.tris.push(Tri { p, uv: t.map(|i| s.uv.get(i).copied().unwrap_or([0.0; 2])), mat }); }

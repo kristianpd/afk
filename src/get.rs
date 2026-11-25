@@ -65,10 +65,46 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
         std::fs::copy(&from, &to).map_err(|x| format!("{}: {x}", from.display()))?;
         copied.push(to);
     }
-    let pack = pack_dir(&src.path, main, &r.pack);
+    Ok(Got { copied, kept, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main) })
+}
+pub fn credit(r: &Rec, root: &Path, main: &str) -> String {
+    let pack = pack_dir(root, main, &r.pack);
     let licence = std::fs::read_dir(&pack).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).find(|n| { let n = n.to_lowercase(); n.contains("licen") || n.contains("eula") || n == "pack.md" })).unwrap_or(None);
-    let credit = format!("- {} from {}{}", r.name, r.pack, licence.map(|l| format!(" (see {} in the pack)", l)).unwrap_or_else(|| " (licence not found in the pack)".into()));
-    Ok(Got { copied, kept, missing, rooted: has(main, "tscn"), credit })
+    format!("- {} from {}{}", r.name, r.pack, licence.map(|l| format!(" (see {} in the pack)", l)).unwrap_or_else(|| " (licence not found in the pack)".into()))
+}
+/// A Unity file and everything it points at by guid, each with its note, all byte for byte in their places.
+pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<Got, String> {
+    let root = godot::unity_root(full).ok_or("no .meta file beside it")?;
+    let guids = c.guids(full);
+    let (mut todo, mut seen, mut missing) = (vec![full.to_path_buf()], BTreeSet::new(), BTreeSet::new());
+    let meta = |p: &Path| { let mut s = p.as_os_str().to_owned(); s.push(".meta"); PathBuf::from(s) };
+    let text = |p: &Path| p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "mat" | "prefab" | "unity" | "asset" | "controller" | "overridecontroller" | "anim" | "meta" | "shadergraph" | "shadersubgraph" | "playable" | "mask"));
+    while let Some(p) = todo.pop() {
+        if !seen.insert(p.clone()) { continue; }
+        for f in [p.clone(), meta(&p)] {
+            if !text(&f) || std::fs::metadata(&f).is_ok_and(|m| m.len() > 64 << 20) { continue; }
+            let t = std::fs::read(&f).unwrap_or_default();
+            let t = String::from_utf8_lossy(&t);
+            for l in t.lines().filter(|l| !l.starts_with("guid:")) {
+                for g in l.match_indices("guid").filter_map(|(i, _)| { let g: String = l[i + 4..].trim_start_matches(['"', '\\', ':', ' ']).chars().take_while(|c| c.is_ascii_hexdigit()).collect(); (g.len() == 32).then_some(g) }) {
+                    // Unity's own start with zeros
+                    if g.starts_with("0000000000000000") { continue; }
+                    match guids.get(&g.to_ascii_lowercase()) { Some(q) => todo.push(q.clone()), None => { missing.insert(format!("guid {g}")); } }
+                }
+            }
+        }
+    }
+    let (mut copied, mut kept) = (Vec::new(), Vec::new());
+    for p in &seen { for f in [p.clone(), meta(p)] {
+        let Ok(rel) = f.strip_prefix(&root) else { continue };
+        if !f.is_file() { continue; }
+        let at = dest.join(rel);
+        if at.exists() && !force { kept.push(at); continue; }
+        if let Some(d) = at.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
+        std::fs::copy(&f, &at).map_err(|x| format!("{}: {x}", f.display()))?;
+        copied.push(at);
+    } }
+    Ok(Got { copied, kept, missing: missing.into_iter().collect(), rooted: false, credit: String::new() })
 }
 pub fn pack_dir(root: &Path, rel: &str, pack: &str) -> PathBuf {
     let mut d = root.to_path_buf();

@@ -442,6 +442,7 @@ fn whole(s: &Scene) -> Solid {
     for (g, m) in s.draw() {
         let (geo, w, uses) = (&s.geo[&g], s.place(m), s.uses.get(&m));
         let (mut poly, mut face): (Vec<(usize, usize)>, usize) = (Vec::new(), 0);
+        let turn = super::det(&w) < 0.0;
         let at = |vi: usize| {
             let q = |j: usize| geo.v.get(vi.saturating_mul(3).saturating_add(j)).copied().unwrap_or(0.0);
             let p = [0, 1, 2].map(|i| ((w[i][0] * q(0) + w[i][1] * q(1) + w[i][2] * q(2) + w[i][3]) * s.unit) as f32);
@@ -459,7 +460,7 @@ fn whole(s: &Scene) -> Solid {
             let k = geo.mat.get(if geo.mat.len() == 1 { 0 } else { face }).copied().unwrap_or(0).max(0) as usize;
             let mat = uses.and_then(|u| u.get(k).or(u.first())).copied().unwrap_or(usize::MAX);
             for j in 1..poly.len().saturating_sub(1) {
-                let t = [poly[0], poly[j], poly[j + 1]];
+                let t = if turn { [poly[0], poly[j + 1], poly[j]] } else { [poly[0], poly[j], poly[j + 1]] };
                 let p = t.map(|(v, _)| at(v));
                 if p.iter().flatten().all(|x| x.is_finite()) { o.tris.push(Tri { p, uv: t.map(|(v, c)| uv(v, c)), mat }); }
             }
@@ -470,6 +471,19 @@ fn whole(s: &Scene) -> Solid {
     o
 }
 
+/// One mesh of a file: the names from the top down to it, the materials it uses in order, whether bones move it.
+pub struct Piece { pub path: Vec<String>, pub mats: Vec<String>, pub skinned: bool }
+/// Every mesh of a file, and whether its z points up.
+pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool), &'static str> {
+    let s = scene(b)?;
+    let out = s.inst.iter().map(|(g, m)| {
+        let (mut path, mut at) = (vec![s.nm(m).to_string()], *m);
+        while let Some(q) = s.parent.get(&at).filter(|_| path.len() < 60) { path.push(s.nm(q).to_string()); at = *q; }
+        path.reverse();
+        Piece { path, mats: s.uses.get(m).into_iter().flatten().filter_map(|k| s.mats.get(*k)).map(|m| m.name.clone()).collect(), skinned: s.skin.contains_key(g) }
+    }).collect();
+    Ok((out, s.z_up))
+}
 /// Facts, and the triangles they were read from.
 pub fn read(b: &[u8]) -> Result<Facts, &'static str> { both(b).map(|x| x.0) }
 pub fn both(b: &[u8]) -> Result<(Facts, Solid), &'static str> {

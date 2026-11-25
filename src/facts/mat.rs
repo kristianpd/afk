@@ -211,7 +211,8 @@ pub fn from_unity(text: &str) -> Result<Mat, String> {
     }
     if let (Some(b), true) = (&m.base_tex, g(&["_SmoothnessTextureChannel"]).unwrap_or(0.0) > 0.5) { m.rough = 1.0; m.rough_tex = Some(Slot { tex: b.clone(), ch: 3, inv: true }); }
     m.occ_tex = t(&["_OcclusionMap"]).map(|x| Slot { tex: name(x), ch: 1, inv: false });
-    let on = g(&["_EmissionEnabled"]).is_some_and(|x| x > 0.5) || text.contains("_EMISSION") || !known;
+    let off = g(&["_Enable_Emission"]) == Some(0.0);
+    let on = !off && g(&["_EmissionEnabled"]).is_some_and(|x| x > 0.5) || text.contains("_EMISSION") || (!known && !off);
     if let Some(e) = c(&["_EmissionColor", "_Emission_Color"]).filter(|_| on) {
         let top = e[..3].iter().copied().fold(0.0, f32::max);
         m.power = top.max(1.0);

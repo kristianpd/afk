@@ -71,6 +71,16 @@ fn split(b: &[u8]) -> Option<(Json, &[u8])> {
     let bin = b.get(20usize.checked_add(n)?.checked_add(8)?..).unwrap_or(&[]);
     Some((Json::parse(b.get(20..20 + n)?)?, bin))
 }
+/// The files a .gltf needs beside it.
+pub fn beside(path: &Path) -> Vec<String> {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf")) { return vec![]; }
+    let Some(j) = std::fs::read(path).ok().and_then(|b| Json::parse(&b)) else { return vec![] };
+    let plain = |u: &&str| !u.contains(':') && !u.contains("..") && !u.starts_with('/') && !u.contains('\\');
+    let mut v: Vec<String> = ["buffers", "images"].iter().flat_map(|k| j.list(k)).filter_map(|x| x.get("uri")?.str()).filter(plain).map(String::from).collect();
+    v.sort();
+    v.dedup();
+    v
+}
 /// An embedded picture's bytes.
 pub fn image(path: &Path, i: usize) -> Option<Vec<u8>> {
     let b = std::fs::read(path).ok()?;

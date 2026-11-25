@@ -1,6 +1,7 @@
 //! afk, the asset finder kit: find game assets across local libraries from the command line.
 mod art;
 mod collider;
+mod convert;
 mod dir;
 #[cfg(test)]
 #[path = "../tests/fixture/mod.rs"]
@@ -42,6 +43,7 @@ const HELP: &str = "afk, the asset finder kit
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks, --credits FILE)
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
+      --for godot|unity|unreal|gltf   made ready for that engine: its own files as they are, else converted, and what was lost said
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
@@ -73,7 +75,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for"];
         let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -185,6 +187,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
                 let key = if p.key.is_empty() { project::plain(&r.name) } else { p.key.clone() };
                 todo.push((r, key, if p.side > 0 { Some(p.side) } else { all }, p.border));
             }
+            if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, out)?; return Ok(0); }
             let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s, b)| (s.is_some() || b.is_some()) && r.kind == "ui" || (r.kind == "texture" && b.is_some()));
             for (r, ..) in plain { get_one(a, &ix, &r, dest, out)?; }
             if !ready.is_empty() { get_ready(a, &ready, dest, out)?; }
@@ -338,6 +341,72 @@ fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Resu
     for (f, n) in [("x100?", "100"), ("x0.01?", "0.01")] { if r.has(f) { let _ = writeln!(out, "likely saved at the wrong scale: import it scaled by {n}"); } }
     credit(a, dest, &g.credit)?;
     let _ = writeln!(out, "credit {}: {}", credits(a, dest).display(), g.credit);
+    Ok(())
+}
+/// Copies made ready for an engine.
+fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, out: &mut String) -> Result<(), String> {
+    use convert::To;
+    let recs: Vec<Rec> = todo.iter().map(|t| t.0.clone()).collect();
+    let cache = textures(ix, &recs);
+    let mut job = convert::Job::new(to, dest, a.on("force"));
+    let mut credits_of = Vec::new();
+    for (r, ..) in todo {
+        let root = index::sources().into_iter().find(|s| s.name == r.src).ok_or("its source folder is no longer listed")?.path;
+        let has = |e: &str| r.paths.iter().find(|p| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e)));
+        let e = |x: String| format!("{}: {x}", r.name);
+        let pick = match (a.get("as"), r.kind.as_str()) {
+            (Some(f), _) => Some(has(f).ok_or(format!("{}: no {f} build; it has: {}", r.name, r.builds))?),
+            (_, "model" | "scene" | "anim" | "vfx") => to.wants().iter().find_map(|x| has(x)),
+            (_, "material") => has(to.surface()).or(has("tres")).or(has("mat")),
+            (_, "texture" | "ui") => ["png", "tga", "jpg", "jpeg"].iter().find_map(|x| has(x)),
+            (_, "sound") => ["wav", "ogg", "mp3", "flac"].iter().find_map(|x| has(x)),
+            _ => None,
+        };
+        let main = pick.unwrap_or(&r.paths[0]);
+        let from = root.join(main);
+        if !from.is_file() { return Err(format!("{} is gone; run afk index", from.display())); }
+        credits_of.push(get::credit(r, &root, main));
+        let ext = main.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let name = project::file(&r.name);
+        let place = project::file(main.rsplit('/').next().unwrap_or(main));
+        // what is this engine's own is copied with what it needs, byte for byte
+        let meta = { let mut m = from.as_os_str().to_owned(); m.push(".meta"); PathBuf::from(m).is_file() };
+        let native = match to { To::Godot => matches!(ext.as_str(), "tscn" | "tres"), To::Unity => meta, _ => false };
+        if native {
+            let g = if to == To::Unity { get::unity(&from, dest, &cache, a.on("force")).map_err(e)? } else { get::get(ix, r, dest, Some(&ext), a.on("force"))? };
+            job.exact.insert(format!("{}: its own files, as they are", r.name));
+            for m in g.missing { job.left.insert(format!("{}: {m} not found in the pack", r.name)); }
+            if g.rooted && !dest.join("project.godot").exists() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is the project's root"); }
+            job.wrote.extend(g.copied);
+            job.kept.extend(g.kept);
+            continue;
+        }
+        match r.kind.as_str() {
+            "model" | "scene" | "anim" | "vfx" if matches!(ext.as_str(), "fbx" | "glb" | "gltf" | "obj" | "tscn") => { job.model(&from, &name, &r.pack, &cache).map_err(e)?; }
+            "material" => {
+                let m = facts::material(&from).map_err(e)?;
+                let find = |t: &str| convert::find_of(&from, &r.pack, t, &cache);
+                if to == To::Gltf { job.square(&m, &format!("{name}.glb"), &find).map_err(e)?; } else { job.surface(&m, &name, &find).map_err(e)?; }
+            }
+            "texture" | "ui" => {
+                let tags: Vec<&str> = r.facts.tags.split(' ').collect();
+                let role = if r.kind == "ui" { "sprite" } else if facts::look::role(&r.name) == Some("normal") || tags.first() == Some(&"normal") { "normal" } else if tags.contains(&"map") { "data" } else { "colour" };
+                job.textures = String::new();
+                job.texture(&convert::Src::File(from.clone()), role).map_err(e)?;
+                job.textures = "Textures".into();
+            }
+            "sound" => job.sound(&from, &place).map_err(e)?,
+            "font" => job.asis(&from, &place).map_err(e)?,
+            _ => return Err(format!("{}: a {} file cannot be made ready for {}", r.name, ext, a.get("for").unwrap_or(""))),
+        }
+    }
+    job.done()?;
+    let at = |p: &Path| p.strip_prefix(&job.dest).map(|r| dest.join(r)).unwrap_or(p.to_path_buf());
+    for p in &job.wrote { let _ = writeln!(out, "wrote {}", at(p).display()); }
+    for p in &job.kept { let _ = writeln!(out, "already there {}", at(p).display()); }
+    out.push_str(&job.report());
+    for c in &credits_of { credit(a, dest, c)?; }
+    let _ = writeln!(out, "credit {}", credits(a, dest).display());
     Ok(())
 }
 fn built(r: &Rec, ext: &str) -> Option<PathBuf> { full(r).into_iter().map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))) }
