@@ -635,6 +635,15 @@ fn a_unity_project_is_carried_to_godot() {
     assert!(o.contains("from Unity:") && o.contains("1 models") && o.contains("1 prefabs") && o.contains("1 scenes"), "{o}");
     carried(&b, "out");
     assert_eq!(std::fs::read_dir(b.dir.join("u/Assets")).unwrap().count(), before);
+    // an older editor's files: a prefab notes itself, and what is held goes by other names
+    for (g, p, c, n) in unity_project() {
+        let c = String::from_utf8(c).map_or_else(|e| e.into_bytes(), |t| { let t = t.replace("m_SourcePrefab", "m_ParentPrefab").replace("PrefabInstance:", "Prefab:"); (if p.ends_with(".prefab") { t.replacen("--- !u!1 &1", "--- !u!1001 &100100000\nPrefab:\n  m_Modification:\n    m_TransformParent: {fileID: 0}\n    m_Modifications: []\n  m_ParentPrefab: {fileID: 0}\n  m_RootGameObject: {fileID: 1}\n  m_IsPrefabParent: 1\n--- !u!1 &1", 1) } else { t }).into_bytes() });
+        b.put(&format!("old/{p}"), &c);
+        b.put(&format!("old/{p}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n{n}").as_bytes());
+    }
+    let o = b.ok(&["migrate", "../old", "../old-out", "--to", "godot"]);
+    assert!(!o.contains("not in the project"), "{o}");
+    carried(&b, "old-out");
     // what is there is kept
     std::fs::write(b.dir.join("out/Scenes/Yard.tscn"), "mine").unwrap();
     b.ok(&["migrate", "../u", "../out", "--to", "godot"]);

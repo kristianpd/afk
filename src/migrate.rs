@@ -190,6 +190,8 @@ impl Doc {
     fn get(&self, k: &str) -> Option<&str> { self.text.iter().find_map(|l| l.trim_start().strip_prefix(k)?.strip_prefix(':').map(str::trim)) }
     fn num(&self, k: &str, or: f64) -> f64 { self.get(k).and_then(|v| v.parse().ok()).filter(|x: &f64| x.is_finite()).unwrap_or(or) }
     fn rf(&self, k: &str) -> Ref { self.get(k).map(rf).unwrap_or_default() }
+    /// What older writers call by another name.
+    fn older(&self, k: &str, was: &str) -> Ref { self.rf(if self.get(k).is_some() { k } else { was }) }
     fn xyz<const N: usize>(&self, k: &str, or: [f64; N]) -> [f64; N] { self.get(k).map_or(or, |v| flow(v, or)) }
     /// The `- ` lines under a key.
     fn list(&self, k: &str) -> Vec<&str> {
@@ -578,6 +580,8 @@ impl<'a> Writer<'a> {
         for d in docs {
             match d.class {
                 4 | 224 if !d.stripped => w.kids.entry(d.rf("m_Father").id).or_default().push(d.id),
+                // an older prefab has a note of itself
+                1001 if d.num("m_IsPrefabParent", 0.0) == 1.0 => {}
                 1001 => w.insts.entry(d.rf("m_TransformParent").id).or_default().push(d),
                 1 | 4 | 224 => {}
                 _ => if !d.stripped { w.comps.entry(d.rf("m_GameObject").id).or_default().push(d) },
@@ -777,7 +781,7 @@ impl<'a> Writer<'a> {
     /// A prefab or model held in this one, with what is changed in it.
     fn inst(&mut self, c: &mut Carry, d: &'a Doc, parent: Option<&str>) -> Result<(), String> {
         if !self.seen.insert(d.id) { return Ok(()); }
-        let src = d.rf("m_SourcePrefab").guid;
+        let src = d.older("m_SourcePrefab", "m_ParentPrefab").guid;
         let Some(f) = c.guid.get(&src).cloned() else { return Err("not in the project".into()) };
         let list = changes(d);
         let model = c.fbx.get(&src).cloned();
@@ -843,8 +847,8 @@ impl<'a> Writer<'a> {
             self.text += &o;
         }
         // what hangs on it here
-        for s in self.docs.iter().filter(|s| s.stripped && s.rf("m_PrefabInstance").id == d.id) {
-            let p = self.out.paths.get(&s.id).cloned().or_else(|| held.paths.get(&s.rf("m_CorrespondingSourceObject").id).map(|p| full(p))).unwrap_or(path.clone());
+        for s in self.docs.iter().filter(|s| s.stripped && s.older("m_PrefabInstance", "m_PrefabInternal").id == d.id) {
+            let p = self.out.paths.get(&s.id).cloned().or_else(|| held.paths.get(&s.older("m_CorrespondingSourceObject", "m_PrefabParentObject").id).map(|p| full(p))).unwrap_or(path.clone());
             if s.class == 4 {
                 for k in self.kids.get(&s.id).cloned().unwrap_or_default() { self.go(c, k, Some(&p), 1); }
                 for i in self.insts.get(&s.id).cloned().unwrap_or_default() { if let Err(e) = self.inst(c, i, Some(&p)) { c.lost(format!("held prefabs: {e}")); } }
