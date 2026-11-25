@@ -412,9 +412,15 @@ fn scales(recs: &mut [Rec]) {
         let most = mid(v);
         (*up >= 3 && *up * 10 >= *n, *down >= 3 && *down * 10 >= *n, *n >= 8 && !(0.08..=200.0).contains(&most))
     }).collect();
+    // a pack where next to nothing measures right was saved wrong as a whole, so its unclear ones were too
+    let mut fine = vec![0; packs.len()];
+    for m in &models { if odd[m.pack].0 && m.off.is_some_and(|d| d >= 0.0) { fine[m.pack] += 1; } }
     for m in &models {
         let (up, down, far_out) = odd[m.pack];
+        let all = up && fine[m.pack] * 20 <= seen[m.pack].0 && seen[m.pack].1 * 4 >= seen[m.pack].0;
         let mark = match m.off {
+            Some(d) if all && d < 0.0 => "x100?",
+            None if all => "x100?",
             Some(d) if up && d < -ten => "x100?",
             Some(d) if down && d > ten => "x0.01?",
             Some(d) if up && d < 0.0 => "scale?",
