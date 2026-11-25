@@ -216,6 +216,17 @@ impl Index {
         v.truncate(want);
         Answer { hits: v.into_iter().map(|(_, (_, score, rec))| Hit { rec, score }).collect(), verdict, unknown, designs }
     }
+    /// Everything the filter lets through, one a design, in the order of the index.
+    pub fn every(&self, f: &Filter, want: usize) -> Answer {
+        let pack = f.pack.as_ref().map(|p| self.in_pack(p));
+        let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32);
+        let mut seen = HashSet::new();
+        let mut v: Vec<u32> = (0..self.n as u32).filter(|r| { let row = self.row(*r); keep(&row, f, kind) && pack.as_ref().is_none_or(|p| p.contains(r)) && !f.hide.contains(r) && seen.insert(row.design) }).collect();
+        v.sort_by_key(|r| !f.like.contains(r));
+        let designs = v.len();
+        v.truncate(want);
+        Answer { hits: v.into_iter().map(|rec| Hit { rec, score: 1.0 }).collect(), verdict: if designs > 0 { "all" } else { "none" }, unknown: vec![], designs }
+    }
 }
 
 pub fn keep(row: &Row, f: &Filter, kind: Option<u32>) -> bool {

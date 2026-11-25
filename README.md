@@ -13,6 +13,7 @@ afk index                            # searchable by name at once, then measured
 
 afk find "guard tower" "sandbag wall" "burnt truck"
 afk find "warehouse" -k model -s 15..40 -c        # 15 to 40 m, with a collider
+afk find -k vfx                      # what there is of a kind
 afk list castle-pack walls           # browse a pack, variants folded together; --from 151 goes on
 afk show 32859b9c
 afk get 32859b9c art/towers          # the file, what it needs, and a credit line

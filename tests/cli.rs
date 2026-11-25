@@ -438,3 +438,27 @@ fn picks_come_in_lines() {
     assert_eq!(b.fed(&["pick", "--look", "hud", "-"], "").0, 2, "nothing to pick is said");
     assert_eq!(b.fed(&["pick", "--look", "hud", "--key", "one", "-"], "SPR_Frame_Rust\n").0, 2, "--key names one asset");
 }
+
+#[test]
+fn a_kind_alone_is_listed() {
+    let b = Box_::new("kind");
+    b.library();
+    for n in ["Alpha", "Beta", "Gamma", "Delta", "Eta", "Theta", "Iota"] { b.put(&format!("lib/ui/hud-pack/Icons/ICON_{n}.png"), &fixture::frame_png(20, 20, 3)); }
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "-k", "model"]);
+    assert!(o.starts_with("# model: 3 designs\n") && o.contains("SM_Prop_Crate_01") && !o.contains("ICON"), "{o}");
+    assert_eq!(o.matches("GuardTower_0").count(), 1, "variants are one result: {o}");
+    let o = b.ok(&["find", "-k", "ui"]);
+    assert!(o.starts_with("# ui: 8 designs, the first 5; -n for more\n") && o.lines().count() == 6, "{o}");
+    assert_eq!(b.ok(&["find", "-k", "ui", "-n", "20"]).lines().count(), 9);
+    assert!(b.ok(&["find", "-k", "ui", "--json"]).starts_with("[{\"question\":\"\",\"match\":\"all\""));
+    assert!(b.ok(&["find", "-k", "model", "-s", "2..4"]).starts_with("# model: 1 designs\n"));
+    // a kind there is none of is said, with words or without
+    for a in [vec!["find", "-k", "font"], vec!["find", "stencil", "-k", "font"]] {
+        let (c, o) = b.afk(&a);
+        assert!(c == 1 && o.contains("there is no font in the library"), "{a:?}: {o}");
+    }
+    let (c, o) = b.afk(&["find", "-k", "model", "-s", "900.."]);
+    assert!(c == 1 && o.contains("nothing matches") && !o.contains("in the library"), "{o}");
+    assert_eq!(b.afk(&["find"]).0, 2, "with no kind either, it asks for words");
+}

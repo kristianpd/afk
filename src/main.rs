@@ -23,7 +23,7 @@ use util::{home, json_str, singular};
 const HELP: &str = "afk, the asset finder kit
 
   afk find \"guard tower\" \"sandbag wall\"   search; each quoted part is its own question
-      -k KIND      model anim sound ui texture material font scene vfx
+      -k KIND      model anim sound ui texture material font scene vfx (with no words: what there is of it)
       -s 8..14     longest side in metres (8.. and ..14 work too)
       -t 5000      at most this many triangles
       -p WORDS     only packs whose name or label has these words
@@ -119,7 +119,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         }
         "sources" => for s in index::sources() { let _ = writeln!(out, "{}\t{}\t{}", s.name, if s.game { "game" } else { "library" }, s.path.display()); },
         "index" => index::run(!a.on("names"))?,
-        "find" => { need(1, "find \"what you need\"")?; return find(a, out); }
+        "find" => { if !a.on("kind") { need(1, "find \"what you need\"")?; } return find(a, out); }
         "show" => {
             need(1, "show ID...")?;
             let ix = Index::open()?;
@@ -404,6 +404,7 @@ fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
     Ok(f)
 }
 
+fn none_of(ix: &Index, kind: &str) -> bool { (0..ix.n as u32).all(|r| KINDS[(ix.row(r).bits & 15) as usize] != kind) }
 fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     let ix = Index::open()?;
     let f = filter(a, &ix)?;
@@ -414,7 +415,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     let mut any = false;
     if a.on("json") { out.push('['); }
     for (i, q) in qs.iter().enumerate() {
-        let r = ix.find(q, &f, n);
+        let r = if a.words.is_empty() { ix.every(&f, n) } else { ix.find(q, &f, n) };
         any |= r.verdict != "none";
         if a.on("json") {
             let _ = write!(out, "{}{{\"question\":{},\"match\":{},\"unknown\":[{}],\"results\":[", if i > 0 { "," } else { "" }, json_str(q), json_str(r.verdict), r.unknown.iter().map(|u| json_str(u)).collect::<Vec<_>>().join(","));
@@ -422,7 +423,13 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             out.push_str("]}");
             continue;
         }
-        let head = match r.verdict { "none" if r.hits.is_empty() => "nothing matches".into(), "none" => "no good match; closest:".into(), v => format!("{v} match, {} designs", r.designs) };
+        let head = match r.verdict {
+            "none" if r.hits.is_empty() => match &f.kind { Some(k) if none_of(&ix, k) => format!("there is no {k} in the library"), _ => "nothing matches".into() },
+            "all" => format!("{} designs{}", r.designs, if r.designs > r.hits.len() { format!(", the first {}; -n for more", r.hits.len()) } else { String::new() }),
+            "none" => "no good match; closest:".into(),
+            v => format!("{v} match, {} designs", r.designs),
+        };
+        let q = f.kind.as_ref().filter(|_| a.words.is_empty()).unwrap_or(q);
         let _ = writeln!(out, "{}# {q}: {head}{}", if i > 0 { "\n" } else { "" }, if r.unknown.is_empty() { String::new() } else { format!("  (no asset has: {})", r.unknown.join(", ")) });
         for h in &r.hits { let _ = writeln!(out, "{}", line(&asked(a, ix.rec(h.rec)))); }
     }
