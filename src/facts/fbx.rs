@@ -439,7 +439,28 @@ pub fn solid(b: &[u8]) -> Result<Solid, &'static str> { Ok(whole(&scene(b)?)) }
 fn whole(s: &Scene) -> Solid {
     let of = |keep: &dyn Fn(&[u8]) -> bool| { let mut v: Vec<(i64, String)> = s.models.iter().filter(|(m, _)| s.sort.get(m).is_some_and(|t| keep(t))).map(|(m, x)| (*m, x.0.clone())).collect(); v.sort(); v.into_iter().map(|x| x.1).collect::<Vec<_>>() };
     let mut o = Solid { tris: Vec::new(), mats: s.mats.clone(), rigged: !s.skin.is_empty(), nodes: of(&|t| t == b"Mesh" || t == b"Null"), joints: of(&|t| t == b"LimbNode"), morphs: s.morphs.clone(), takes: s.takes.clone() };
-    for (g, m) in s.draw() {
+    for (g, m) in s.draw() { drawn(s, g, m, &mut o.tris); }
+    o
+}
+/// One drawn mesh: the name of its node, its triangles, and its materials in the order of its surfaces.
+pub struct Part { pub name: String, pub tris: Vec<Tri>, pub slots: Vec<usize> }
+/// A file as its materials and, apart, each drawn mesh.
+pub fn parts(b: &[u8]) -> Result<(Solid, Vec<Part>), &'static str> {
+    let s = scene(b)?;
+    let list = s.draw().into_iter().map(|(g, m)| {
+        let mut tris = vec![];
+        drawn(&s, g, m, &mut tris);
+        let mut slots: Vec<usize> = vec![];
+        for k in s.uses.get(&m).into_iter().flatten() { if !slots.contains(k) && tris.iter().any(|t| t.mat == *k) { slots.push(*k); } }
+        // with no material of its own it still has a surface
+        if slots.is_empty() && !tris.is_empty() { slots.push(usize::MAX); }
+        Part { name: s.nm(&m).to_string(), tris, slots }
+    }).collect();
+    let mut o = whole(&s);
+    o.tris.clear();
+    Ok((o, list))
+}
+fn drawn(s: &Scene, g: i64, m: i64, out: &mut Vec<Tri>) {
         let (geo, w, uses) = (&s.geo[&g], s.place(m), s.uses.get(&m));
         let (mut poly, mut face): (Vec<(usize, usize)>, usize) = (Vec::new(), 0);
         let turn = super::det(&w) < 0.0;
@@ -462,13 +483,11 @@ fn whole(s: &Scene) -> Solid {
             for j in 1..poly.len().saturating_sub(1) {
                 let t = if turn { [poly[0], poly[j + 1], poly[j]] } else { [poly[0], poly[j], poly[j + 1]] };
                 let p = t.map(|(v, _)| at(v));
-                if p.iter().flatten().all(|x| x.is_finite()) { o.tris.push(Tri { p, uv: t.map(|(v, c)| uv(v, c)), mat }); }
+                if p.iter().flatten().all(|x| x.is_finite()) { out.push(Tri { p, uv: t.map(|(v, c)| uv(v, c)), mat }); }
             }
             poly.clear();
             face += 1;
         }
-    }
-    o
 }
 
 /// One mesh of a file: the names from the top down to it, the materials it uses in order, whether bones move it.
@@ -495,6 +514,7 @@ pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool, f64), &'static str> {
     Ok((out, s.z_up, s.unit))
 }
 /// Facts, and the triangles they were read from.
+#[cfg(test)]
 pub fn read(b: &[u8]) -> Result<Facts, &'static str> { both(b).map(|x| x.0) }
 pub fn both(b: &[u8]) -> Result<(Facts, Solid), &'static str> {
     let s = scene(b)?;

@@ -600,12 +600,18 @@ fn what_is_only_an_engine_scene_says_so() {
 const MODEL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PAINT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const HUT: &str = "cccccccccccccccccccccccccccccccc";
+/// With a dot for its mesh's name, which Godot takes for a name with an underscore.
+fn dotted(mut b: Vec<u8>) -> Vec<u8> {
+    let at = b.windows(6).position(|w| w == b"S\x01\0\0\0g").unwrap();
+    b[at + 5] = b'.';
+    b
+}
 /// A small Unity project: guid, place, content, what its note adds.
 fn unity_project() -> Vec<(&'static str, &'static str, Vec<u8>, &'static str)> {
     let hut = format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {{fileID: 2}}\n  m_Name: Hut\n  m_IsActive: 1\n--- !u!4 &2\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_LocalRotation: {{x: 0, y: 0, z: 0, w: 1}}\n  m_LocalPosition: {{x: 0, y: 0, z: 0}}\n  m_LocalScale: {{x: 1, y: 1, z: 1}}\n  m_Father: {{fileID: 0}}\n--- !u!33 &3\nMeshFilter:\n  m_GameObject: {{fileID: 1}}\n  m_Mesh: {{fileID: 4300000, guid: {MODEL},\n    type: 3}}\n--- !u!23 &4\nMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Enabled: 1\n  m_Materials:\n  - {{fileID: 2100000, guid: {PAINT}, type: 2}}\n--- !u!65 &5\nBoxCollider:\n  m_GameObject: {{fileID: 1}}\n  m_IsTrigger: 0\n  m_Size: {{x: 1, y: 2, z: 3}}\n  m_Center: {{x: 4, y: 5, z: 6}}\n--- !u!114 &6\nMonoBehaviour:\n  m_GameObject: {{fileID: 1}}\n");
     let yard = format!("%YAML 1.1\n--- !u!1001 &50\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications:\n    - target: {{fileID: 2, guid: {HUT}, type: 3}}\n      propertyPath: m_LocalPosition.x\n      value: 7\n      objectReference: {{fileID: 0}}\n    - target: {{fileID: 1, guid: {HUT}, type: 3}}\n      propertyPath: m_Name\n      value: Hut by the gate\n      objectReference: {{fileID: 0}}\n  m_SourcePrefab: {{fileID: 100100000, guid: {HUT}, type: 3}}\n--- !u!1001 &60\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications: []\n  m_SourcePrefab: {{fileID: 100100000, guid: {HUT}, type: 3}}\n");
     vec![
-        (MODEL, "Assets/Models/Hut.fbx", fixture::cube(50.0, 100.0, 100.0, 1.0, true, true), "ModelImporter:\n  globalScale: 1\n  useFileScale: 1\n"),
+        (MODEL, "Assets/Models/Hut.fbx", dotted(fixture::cube(50.0, 100.0, 100.0, 1.0, true, true)), "ModelImporter:\n  globalScale: 1\n  useFileScale: 1\n"),
         (PAINT, "Assets/Paint/Red.mat", b"%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Red\n  m_SavedProperties:\n    m_Floats:\n    - _Metallic: 0\n    m_Colors:\n    - _Color: {r: 1, g: 0, b: 0, a: 1}\n".to_vec(), ""),
         (HUT, "Assets/Prefabs/Hut.prefab", hut.into_bytes(), ""),
         ("dddddddddddddddddddddddddddddddd", "Assets/Scenes/Yard.unity", yard.into_bytes(), ""),
@@ -622,6 +628,7 @@ fn carried(b: &Box_, at: &str) {
     for want in ["[node name=\"Yard\" type=\"Node3D\"]", "[node name=\"Hut by the gate\" instance=ExtResource(\"1\") parent=\".\"]", "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 0, 0)", "[node name=\"Hut\" instance="] { assert!(yard.contains(want), "{want}\n{yard}"); }
     assert_eq!(yard.matches("transform = ").count(), 1, "{yard}");
     let note = read("Models/Hut.fbx.import");
+    assert!(note.contains("\"_\": {\n"), "{note}");
     assert!(note.contains("\"save_to_file/enabled\": true") && note.contains("res://Models/Hut"), "{note}");
     assert!(b.dir.join(at).join("Art/wall.png").is_file() && !b.dir.join(at).join("Code").exists());
     assert!(read("migration.txt").contains("1 .cs scripts") && read("migration.txt").contains("1 script components"));

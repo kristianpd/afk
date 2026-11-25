@@ -19,6 +19,7 @@ pub struct Cache {
     pics: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<Pic>>>>>>,
     guids: Mutex<HashMap<PathBuf, Arc<HashMap<String, PathBuf>>>>,
     solid: Mutex<HashMap<PathBuf, Arc<Vec<Surface>>>>,
+    parts: Mutex<HashMap<PathBuf, Option<Arc<(Solid, Vec<fbx::Part>)>>>>,
     worn: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<super::worn::List>>>>>>,
 }
 impl Cache {
@@ -62,6 +63,15 @@ impl Cache {
         let s = Arc::new(read().unwrap_or_default());
         let mut m = self.solid.lock().unwrap_or_else(|e| e.into_inner());
         if m.len() > 400 { m.clear(); }
+        m.insert(p.to_path_buf(), s.clone());
+        s
+    }
+    /// The meshes of a model file, for a scene that stands it somewhere; many stand the same one.
+    fn parts(&self, p: &Path) -> Option<Arc<(Solid, Vec<fbx::Part>)>> {
+        if let Some(s) = self.parts.lock().unwrap_or_else(|e| e.into_inner()).get(p) { return s.clone(); }
+        let s = std::fs::metadata(p).ok().filter(|m| m.len() < 1 << 29).and_then(|_| std::fs::read(p).ok()).and_then(|b| fbx::parts(&b).ok()).map(Arc::new);
+        let mut m = self.parts.lock().unwrap_or_else(|e| e.into_inner());
+        if m.len() > 40 { m.clear(); }
         m.insert(p.to_path_buf(), s.clone());
         s
     }
@@ -248,6 +258,30 @@ fn within(text: &str, tags: &[Tag], ext: &HashMap<&str, &str>, id: &str) -> Opti
     Some(Arc::new(s))
 }
 
+/// A name as Godot gives it to a node.
+fn as_node(s: &str) -> String { s.chars().map(|c| if matches!(c, '.' | ':' | '@' | '/' | '"' | '%') { '_' } else { c }).collect() }
+fn at_key(parent: Option<&str>, name: &str) -> String { match parent { None => ".".into(), Some(".") => name.to_string(), Some(p) => format!("{p}/{name}") } }
+/// What a scene says of a piece of a model it stands at `key`.
+fn said_of<'a, 'b>(tags: &'b [Tag<'a>], key: &str) -> HashMap<&'a str, &'b Tag<'a>> {
+    tags.iter().filter(|t| t.tag == "node" && attr(t.head, "type").is_none() && !t.head.contains("instance=")).filter(|t| attr(t.head, "parent").is_some_and(|p| p == key || p.strip_prefix(key).is_some_and(|r| r.starts_with('/'))))
+        .filter_map(|t| Some((attr(t.head, "name")?, t))).collect()
+}
+/// Which material a model file's import note gives each of its own.
+fn tied(fbx: &Path) -> HashMap<String, String> {
+    let mut p = fbx.as_os_str().to_owned();
+    p.push(".import");
+    let t = std::fs::metadata(&p).ok().filter(|m| m.len() < 4 << 20).and_then(|_| std::fs::read_to_string(&p).ok()).unwrap_or_default();
+    let mut of = HashMap::new();
+    let Some((_, t)) = t.split_once("\"materials\": {") else { return of };
+    let mut name = "";
+    for l in t.lines().map(str::trim) {
+        if l == "}" && name.is_empty() || l == "\"meshes\": {" { break; }
+        if let Some(n) = l.strip_suffix(": {") { name = n.trim_matches('"'); }
+        // an id in place of a path has the path beside it
+        if let Some(v) = l.strip_prefix("\"use_external/path\": ").or_else(|| l.strip_prefix("\"use_external/fallback_path\": ")) { let v = v.trim_matches([',', '"']); if v.starts_with("res://") && !name.is_empty() { of.insert(name.into(), v[6..].into()); } }
+    }
+    of
+}
 /// The triangles, materials and named pieces of a scene. Meshes are read from the files it points at.
 pub fn solid(path: &Path, c: &Cache) -> Result<Solid, String> {
     let (mut o, mut mats) = (Solid::default(), HashMap::new());
@@ -315,7 +349,36 @@ fn whole(path: &Path, c: &Cache, by: &M, depth: u32, o: &mut Solid, mats: &mut H
         }
         if let Some(p) = t.head.split_once("instance=ExtResource(").and_then(|(_, v)| quoted(v)).and_then(|id| ext.get(id)) {
             if o.nodes.len() < 400 { o.nodes.push(name.to_string()); }
-            if p.to_ascii_lowercase().ends_with(".tscn") && depth < 4 { if let Some(f) = file(p) { let _ = whole(&f, c, &m, depth + 1, o, mats); } }
+            let low = p.to_ascii_lowercase();
+            if low.ends_with(".tscn") && depth < 4 { if let Some(f) = file(p) { let _ = whole(&f, c, &m, depth + 1, o, mats); } }
+            if let Some((f, all)) = file(p).filter(|_| low.ends_with(".fbx")).and_then(|f| { let all = c.parts(&f)?; Some((f, all)) }) {
+                let (said, ties) = (said_of(&tags, at_key(parent, name).as_str()), tied(&f));
+                o.rigged |= all.0.rigged;
+                if o.joints.is_empty() { o.joints = all.0.joints.clone(); }
+                for part in &all.1 {
+                    let t = said.get(as_node(&part.name).as_str());
+                    let is = |k: &str| t.and_then(|t| t.body.iter().find(|x| x.0 == k)).map(|x| x.1);
+                    if is("visible") == Some("false") { continue; }
+                    let wears: HashMap<usize, usize> = part.slots.iter().enumerate().map(|(k, s)| {
+                        let own = all.0.mats.get(*s);
+                        let by = is(&format!("surface_material_override/{k}")).or(is("material_override")).and_then(&id).map(str::to_string).or_else(|| own.and_then(|m| ties.get(&m.name)).cloned());
+                        if by.is_none() && own.is_none() { return (*s, usize::MAX); }
+                        let key = by.clone().unwrap_or_else(|| format!("{}#{s}", f.display()));
+                        (*s, *mats.entry(key).or_insert_with(|| {
+                            let mut r = by.as_ref().and_then(|p| file(p)).and_then(|f| super::material(&f).ok()).or_else(|| own.cloned()).unwrap_or(Mat { base: [0.8, 0.8, 0.8, 1.0], ..Default::default() });
+                            if let (true, Some(p)) = (r.name.is_empty(), &by) { r.name = p.rsplit('/').next().unwrap_or(p).trim_end_matches(".tres").into(); }
+                            o.mats.push(r);
+                            o.mats.len() - 1
+                        }))
+                    }).collect();
+                    for t in &part.tris {
+                        if o.tris.len() > 2_000_000 { return Ok(()); }
+                        let mut p = t.p.map(|q| [0, 1, 2].map(|r| (m[r][0] * q[0] as f64 + m[r][1] * q[1] as f64 + m[r][2] * q[2] as f64 + m[r][3]) as f32));
+                        if super::det(&m) < 0.0 { p.swap(1, 2); }
+                        if p.iter().flatten().all(|x| x.is_finite()) { o.tris.push(Tri { p, uv: t.uv, mat: wears.get(&t.mat).copied().unwrap_or(usize::MAX) }); }
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -433,10 +496,14 @@ fn scene(path: &Path, c: &Cache, depth: u32) -> std::io::Result<Out> {
                             o.mats.extend(k.mats);
                         }
                     } else if low.ends_with(".fbx") {
-                        if let Some(f) = std::fs::read(&full).ok().and_then(|b| fbx::read(&b).ok()) {
-                            let h = [0, 1, 2].map(|i| f.size[i] as f64);
-                            o.bb.add_box(&m, &Bounds { lo: [-h[0] / 2.0, 0.0, -h[2] / 2.0], hi: [h[0] / 2.0, h[1], h[2] / 2.0] });
-                            o.tris += f.tris;
+                        if let Some(all) = c.parts(&full) {
+                            let said = said_of(&tags, &at_key(parent, name));
+                            for part in &all.1 {
+                                if said.get(as_node(&part.name).as_str()).is_some_and(|t| t.body.iter().any(|x| *x == ("visible", "false"))) { continue; }
+                                let mut b = Bounds::empty();
+                                for p in part.tris.iter().flat_map(|t| &t.p) { b.add(&ID, p.map(|x| x as f64)); }
+                                if !b.is_empty() { o.bb.add_box(&m, &b); o.tris += part.tris.len() as u32; }
+                            }
                         }
                     }
                 }
@@ -589,6 +656,52 @@ mesh = SubResource("Mesh_none")
             let full = std::fs::read(&f).unwrap();
             for n in (0..full.len()).step_by(7) { std::fs::write(&f, &full[..n]).unwrap(); let _ = (read(&f, &c), solid(&f, &c)); }
         }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    /// A scene that stands a model file and says of its pieces what they wear and which are hidden.
+    #[test]
+    fn a_model_file_dressed_by_a_scene() {
+        let d = std::env::temp_dir().join(format!("afk-dressed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("project.godot"), "").unwrap();
+        std::fs::write(d.join("box.fbx"), crate::fixture::worn(100.0, 200.0, 300.0, &["paint", "two"])).unwrap();
+        std::fs::write(d.join("bare.fbx"), crate::fixture::cube(100.0, 200.0, 300.0, 1.0, true, true)).unwrap();
+        std::fs::write(d.join("red.tres"), "[gd_resource type=\"StandardMaterial3D\" format=3]\n[resource]\nalbedo_color = Color(1, 0, 0, 1)\n").unwrap();
+        let scene = |name: &str, over: &str| {
+            let f = d.join(name);
+            std::fs::write(&f, format!("[gd_scene format=3]\n[ext_resource type=\"PackedScene\" path=\"res://box.fbx\" id=\"1\"]\n[ext_resource type=\"Material\" path=\"res://red.tres\" id=\"2\"]\n[node name=\"A\" type=\"Node3D\"]\n[node name=\"rig\" instance=ExtResource(\"1\") parent=\".\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0)\n{over}")).unwrap();
+            let c = Cache::default();
+            let a = read(&f, &c).unwrap();
+            (a.size, a.tris, solid(&f, &c))
+        };
+        let worn = |s: &Solid| [0, 5, 6].map(|k| s.mats.get(s.tris[k].mat).map_or("none".to_string(), |m| m.name.clone()));
+        let (size, tris, s) = scene("plain.tscn", "");
+        let s = s.unwrap();
+        assert_eq!((size.map(|x| x.round()), tris, s.tris.len()), ([3.0, 2.0, 2.0], 12, 12));
+        assert!(s.tris.iter().flat_map(|t| t.p).all(|p| p[1] >= 4.99), "it stands where the scene puts it");
+        assert_eq!(worn(&s), ["paint", "paint", "two"]);
+        let on = "[node name=\"Cube\" parent=\"rig/Root\"]\nsurface_material_override/1 = ExtResource(\"2\")\n";
+        assert_eq!(worn(&scene("worn.tscn", on).2.unwrap()), ["paint", "paint", "red"]);
+        // one with no material of its own has a surface all the same
+        std::fs::rename(d.join("box.fbx"), d.join("kept.fbx")).unwrap();
+        std::fs::rename(d.join("bare.fbx"), d.join("box.fbx")).unwrap();
+        assert!(scene("bare.tscn", "").2.unwrap().mats.is_empty());
+        let s = scene("over.tscn", &on.replace("/1", "/0")).2.unwrap();
+        assert!(s.tris.iter().all(|t| s.mats.get(t.mat).is_some_and(|m| m.base == [1.0, 0.0, 0.0, 1.0])) && !s.mats.is_empty(), "{:?}", s.mats);
+        std::fs::rename(d.join("kept.fbx"), d.join("box.fbx")).unwrap();
+        // one whose name only starts alike is another
+        let (_, n, _) = scene("other.tscn", "[node name=\"Cube\" parent=\"rigged\"]\nvisible = false\n");
+        assert_eq!(n, 12);
+        let (_, n, s) = scene("hidden.tscn", "[node name=\"Cube\" parent=\"rig/Root\"]\nvisible = false\n");
+        assert_eq!((n, s.is_err()), (0, true));
+        std::fs::write(d.join("box.fbx.import"), "[params]\n_subresources={\n\"materials\": {\n\"paint\": {\n\"use_external/enabled\": true,\n\"use_external/path\": \"res://red.tres\"\n},\n\"two\": {\n\"use_external/fallback_path\": \"res://b.tres\",\n\"use_external/path\": \"uid://abc\"\n}\n},\n\"meshes\": {\n\"three\": {\n\"use_external/path\": \"res://no.tres\"\n}\n}\n}\n").unwrap();
+        let mut t: Vec<_> = tied(&d.join("box.fbx")).into_iter().collect();
+        t.sort();
+        assert_eq!(t, [("paint".into(), "red.tres".into()), ("two".to_string(), "b.tres".to_string())]);
+        assert_eq!(worn(&scene("tied.tscn", "").2.unwrap()), ["red", "red", "two"]);
+        // what the scene says goes before what the import says
+        assert_eq!(worn(&scene("both.tscn", &on.replace("/1", "/0").replace("\"2\"", "\"9\"")).2.unwrap()), ["red", "red", "two"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
     #[test]

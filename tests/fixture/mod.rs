@@ -39,16 +39,22 @@ pub fn p(name: &'static str, v: Vec<V>) -> Nd {
     Nd("P", a, vec![])
 }
 /// A box of w x h x d file units (a centimetre each unless `unit` says otherwise) on a node that doubles the width, under one that turns it a quarter, so width and depth change places.
-pub fn cube(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool) -> Vec<u8> {
+pub fn cube(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool) -> Vec<u8> { boxed(w, h, d, unit, big, zip, &[]) }
+/// The box with materials, one after another on its six sides by halves: the first half of them the first.
+#[allow(dead_code)]
+pub fn worn(w: f64, h: f64, d: f64, mats: &[&'static str]) -> Vec<u8> { boxed(w, h, d, 1.0, true, true, mats) }
+fn boxed(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool, mats: &[&'static str]) -> Vec<u8> {
     let mut v = Vec::new();
     for i in 0..8 { v.extend([if i & 1 > 0 { w } else { 0.0 }, if i & 2 > 0 { h } else { 0.0 }, if i & 4 > 0 { d } else { 0.0 }]); }
     let mut ix = Vec::new();
     for q in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] { ix.extend([q[0], q[1], q[2], -q[3] - 1]); }
     let hull = vec![Nd("Vertices", vec![V::Ds(vec![0.0, 0.0, 0.0, 9999.0, 9999.0, 9999.0])], vec![])];
-    let top = vec![
+    let mut g = vec![Nd("Vertices", vec![V::Ds(v)], vec![]), Nd("PolygonVertexIndex", vec![V::Is(ix)], vec![])];
+    if !mats.is_empty() { g.push(Nd("LayerElementMaterial", vec![], vec![Nd("Materials", vec![V::Is((0..6).map(|f| (f * mats.len() / 6) as i32).collect())], vec![])])); }
+    let mut top = vec![
         Nd("GlobalSettings", vec![], vec![Nd("Properties70", vec![], vec![p("UnitScaleFactor", vec![V::D(unit)])])]),
         Nd("Objects", vec![], vec![
-            Nd("Geometry", vec![V::L(1), V::S("g"), V::S("Mesh")], vec![Nd("Vertices", vec![V::Ds(v)], vec![]), Nd("PolygonVertexIndex", vec![V::Is(ix)], vec![])]),
+            Nd("Geometry", vec![V::L(1), V::S("g"), V::S("Mesh")], g),
             Nd("Geometry", vec![V::L(5), V::S("g"), V::S("Mesh")], hull),
             Nd("Model", vec![V::L(2), V::S("Cube"), V::S("Mesh")], vec![Nd("Properties70", vec![], vec![p("Lcl Scaling", vec![V::D(2.0), V::D(1.0), V::D(1.0)])])]),
             Nd("Model", vec![V::L(6), V::S("Root"), V::S("Null")], vec![Nd("Properties70", vec![], vec![p("Lcl Scaling", vec![V::D(1.0), V::D(1.0), V::D(1.0)]), p("Lcl Rotation", vec![V::D(0.0), V::D(90.0), V::D(0.0)])])]),
@@ -61,6 +67,10 @@ pub fn cube(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool) -> Vec<u8> 
             Nd("C", vec![V::S("OO"), V::L(2), V::L(6)], vec![]),
         ]),
     ];
+    for (k, m) in mats.iter().enumerate() {
+        top[1].2.push(Nd("Material", vec![V::L(20 + k as i64), V::S(m), V::S("")], vec![]));
+        top[2].2.push(Nd("C", vec![V::S("OO"), V::L(20 + k as i64), V::L(2)], vec![]));
+    }
     let mut o = b"Kaydara FBX Binary  \0\x1a\0".to_vec();
     o.extend((if big { 7500u32 } else { 7400 }).to_le_bytes());
     for n in &top { put(&mut o, n, big, zip); }

@@ -493,7 +493,9 @@ impl Carry<'_> {
         for p in &pieces {
             let n = name(p);
             let r = if pieces.len() == 1 { format!("{base}.mesh.res") } else { format!("{base}.{}.mesh.res", file(&n)) };
-            if save && !n.is_empty() && !p.skinned && seen.insert(n.clone()) && self.job.to == To::Godot { self.job.meshes.push((n, r.clone())); }
+            // Godot knows a mesh by the name it would give a node
+            let n = node(&n);
+            if save && !name(p).is_empty() && !p.skinned && seen.insert(n.clone()) && self.job.to == To::Godot { self.job.meshes.push((n, r.clone())); }
             res.push(r);
         }
         let mut list: Vec<(String, String)> = ties.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
