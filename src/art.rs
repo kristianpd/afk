@@ -104,7 +104,8 @@ pub fn decode(b: &[u8]) -> Option<Pic> {
 }
 pub fn encode(p: &Pic) -> Vec<u8> {
     let mut raw = Vec::with_capacity(p.h * (p.w * 3 + 1));
-    for y in 0..p.h { raw.push(0); for c in &p.px[y * p.w..(y + 1) * p.w] { raw.extend_from_slice(&c[..3]); } }
+    let n = if p.px.iter().all(|c| c[3] == 255) { 3 } else { 4 };
+    for y in 0..p.h { raw.push(0); for c in &p.px[y * p.w..(y + 1) * p.w] { raw.extend_from_slice(&c[..n]); } }
     let mut o = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut chunk = |t: &[u8], d: &[u8]| {
         o.extend_from_slice(&(d.len() as u32).to_be_bytes());
@@ -116,7 +117,7 @@ pub fn encode(p: &Pic) -> Vec<u8> {
     };
     let mut head = Vec::new();
     for v in [p.w, p.h] { head.extend_from_slice(&(v as u32).to_be_bytes()); }
-    head.extend_from_slice(&[8, 2, 0, 0, 0]);
+    head.extend_from_slice(&[8, if n == 3 { 2 } else { 6 }, 0, 0, 0]);
     chunk(b"IHDR", &head);
     chunk(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
     chunk(b"IEND", &[]);
@@ -175,11 +176,36 @@ pub fn sprite(p: &Pic) -> Option<Sprite> {
     let down = down.map(|[t, b]| [t + y0, b + p.h - 1 - y1]);
     Some(Sprite { drawn: [x0, y0, w, h], tint: grey * 100 >= a * 98 && colour.iter().all(|k| *k >= 190), colour, filled: a as f32 / 255.0 / (w * h) as f32, across, down, opaque })
 }
+/// A sprite made ready for a game: cut to what is drawn, no side longer than `side`, and the borders it then has.
+pub fn ready(p: &Pic, side: usize) -> Option<(Pic, Sprite)> {
+    let mut s = sprite(p)?;
+    let [x, y, w, h] = s.drawn;
+    let mut c = Pic::new(w, h, [0; 4]);
+    for j in 0..h { c.px[j * w..(j + 1) * w].copy_from_slice(&p.px[(y + j) * p.w + x..][..w]); }
+    let (right, bottom) = (p.w - x - w, p.h - y - h);
+    let mut c = c.shrunk(side.max(1));
+    // what is empty takes the sprite's own colour, so no edge is darkened when it is drawn smoothed
+    for q in &mut c.px { if q[3] == 0 { *q = [s.colour[0], s.colour[1], s.colour[2], 0]; } }
+    // rounded up, and always leaving something between the two to stretch
+    let part = |b: Option<[usize; 2]>, off: [usize; 2], from: usize, to: usize| {
+        let b = b.map(|b| [0, 1].map(|i| ((b[i] - off[i]) * to).div_ceil(from)))?;
+        (b[0] + b[1] < to).then_some(b)
+    };
+    s.across = part(s.across, [x, right], w, c.w);
+    s.down = part(s.down, [y, bottom], h, c.h);
+    s.drawn = [0, 0, c.w, c.h];
+    Some((c, s))
+}
 impl Sprite {
+    pub fn json(&self) -> String {
+        let l = |v: Option<[usize; 2]>| v.map(|v| format!("[{},{}]", v[0], v[1])).unwrap_or("null".into());
+        let [x, y, w, h] = self.drawn;
+        format!("\"drawn\":[{x},{y},{w},{h}],\"tint\":{},\"colour\":\"#{:02x}{:02x}{:02x}\",\"filled\":{:.2},\"across\":{},\"down\":{},\"opaque\":{}", self.tint, self.colour[0], self.colour[1], self.colour[2], self.filled, l(self.across), l(self.down), self.opaque)
+    }
     pub fn text(&self, p: &Pic) -> String {
         let mut s = Vec::new();
         if self.drawn != [0, 0, p.w, p.h] { let d = self.drawn; s.push(format!("drawn {}x{} at {},{}", d[2], d[3], d[0], d[1])); }
-        s.push(if self.tint { "white: tint it".into() } else { format!("colour #{:02x}{:02x}{:02x}", self.colour[0], self.colour[1], self.colour[2]) });
+        s.push(if self.tint { "white: tint it".into() } else { format!("colour #{:02x}{:02x}{:02x}: not for tinting", self.colour[0], self.colour[1], self.colour[2]) });
         s.push(match (self.across, self.down) {
             (Some(a), Some(d)) => format!("stretches, borders left {} right {} top {} bottom {}", a[0], a[1], d[0], d[1]),
             (Some(a), None) => format!("stretches across, borders left {} right {}", a[0], a[1]),

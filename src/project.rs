@@ -22,12 +22,13 @@ pub fn ensure() -> Result<PathBuf, String> {
     std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
     Ok(p)
 }
-pub fn note(verb: &str, id: &str, name: &str, why: &str, text: &str) -> Result<PathBuf, String> {
+pub fn note(verb: &str, id: &str, name: &str, why: &str, text: &str, more: &[&str]) -> Result<PathBuf, String> {
     let p = ensure()?.join("log.tsv");
     let c = |s: &str| s.replace(['\t', '\n', '\r'], " ");
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| e.to_string())?;
-    writeln!(f, "{t}\t{verb}\t{id}\t{}\t{why}\t{}", c(name), c(text)).map_err(|e| e.to_string())?;
+    let more: String = more.iter().map(|m| format!("\t{}", c(m))).collect();
+    writeln!(f, "{t}\t{verb}\t{id}\t{}\t{why}\t{}{more}", c(name), c(text)).map_err(|e| e.to_string())?;
     Ok(p)
 }
 /// Ids this game turned down for good. "need" only says it was wrong for one need, so it stays findable.
@@ -47,19 +48,24 @@ pub fn rejected(dir: Option<&Path>) -> HashSet<String> {
 
 /// A look is a named set of picks, such as `hud` or `desert`. Picks are suggestions until somebody approves them.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Pick { pub id: String, pub look: String, pub name: String, pub note: String, pub approved: bool }
+pub struct Pick { pub id: String, pub look: String, pub name: String, pub note: String, pub approved: bool, pub key: String, pub side: usize }
+/// Letters, digits, - and _ only.
+pub fn plain(s: &str) -> String { s.chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).collect() }
 pub fn picks(dir: Option<&Path>, look: Option<&str>) -> Vec<Pick> {
     let mut v: Vec<Pick> = Vec::new();
     let t = dir.and_then(|d| std::fs::read_to_string(d.join("log.tsv")).ok()).unwrap_or_default();
     for l in t.lines() {
         let c: Vec<&str> = l.split('\t').collect();
         if c.len() < 6 || !matches!(c[1], "pick" | "unpick" | "approve") { continue; }
+        // the log is plain text anybody may have written, and a key becomes a file name
+        let key = c.get(6).map(|k| plain(k)).unwrap_or_default();
+        let side = c.get(7).and_then(|s| s.parse().ok()).unwrap_or(0);
         let old = v.iter().position(|p| p.id == c[2] && p.look == c[4]);
         match (c[1], old) {
             ("unpick", Some(i)) => { v.remove(i); }
             ("unpick", None) => {}
-            (verb, Some(i)) => { if verb == "approve" { v[i].approved = true; } if !c[5].is_empty() { v[i].note = c[5].into(); } }
-            (verb, None) => v.push(Pick { id: c[2].into(), look: c[4].into(), name: c[3].into(), note: c[5].into(), approved: verb == "approve" }),
+            (verb, Some(i)) => { if verb == "approve" { v[i].approved = true; } if !c[5].is_empty() { v[i].note = c[5].into(); } if !key.is_empty() { v[i].key = key; } if side > 0 { v[i].side = side; } }
+            (verb, None) => v.push(Pick { id: c[2].into(), look: c[4].into(), name: c[3].into(), note: c[5].into(), approved: verb == "approve", key, side }),
         }
     }
     v.retain(|p| look.is_none_or(|l| l == p.look));

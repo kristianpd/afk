@@ -308,6 +308,31 @@ fn sheets_show_sprites_and_boards_keep_picks() {
     b.ok(&["get", "--look", "shop", "shop"]);
     assert!(b.dir.join("game/shop/SPR_Frame_Zebra.png").is_file());
     assert_eq!(b.afk(&["get", &steel]).0, 2);
+    // by name, and only by the whole name
+    assert!(b.ok(&["show", "spr_frame_steel"]).contains(&steel));
+    assert_eq!(b.afk(&["show", "SPR_Frame"]).0, 2);
+    assert!(b.ok(&["show", &steel, "--json"]).contains("\"sprite\":{\"drawn\":[0,0,64,32],\"tint\":true"), "facts are in the json too");
+    // a whole look made ready: named, cut, made small, with its borders
+    b.ok(&["pick", "SPR_Frame_Steel", "--look", "hud", "--key", "panel", "--side", "32"]);
+    b.ok(&["pick", &rust, "--look", "hud"]);
+    b.ok(&["get", "--look", "hud", "ready", "--side", "24"]);
+    let j = std::fs::read_to_string(b.dir.join("game/ready/sprites.json")).unwrap();
+    assert!(j.contains("\"panel\": {") && j.contains("\"px\":[32,16]") && j.contains("\"across\":[3,3],\"down\":[3,3]"), "{j}");
+    assert!(j.contains("\"SPR_Frame_Rust\": {") && j.contains("\"px\":[24,24]"), "{j}");
+    let png = std::fs::read(b.dir.join("game/ready/panel.png")).unwrap();
+    assert_eq!(&png[16..26], &[0, 0, 0, 32, 0, 0, 0, 16, 8, 6], "32 by 16, still see-through");
+    let o = b.ok(&["get", "--look", "hud", "ready", "--side", "24"]);
+    assert!(o.contains("already there") && o.contains("made 0"), "{o}");
+    b.ok(&["get", &zebra, "ready", "--side", "16"]);
+    let j = std::fs::read_to_string(b.dir.join("game/ready/sprites.json")).unwrap();
+    assert!(j.matches("\"id\"").count() == 3, "what was there is kept: {j}");
+    assert_eq!(b.afk(&["pick", &rust, "--look", "hud", "--key", "../up"]).0, 2);
+    // the log is only text: a key in it never leaves the folder
+    let log = b.dir.join("game/.afk/log.tsv");
+    let t = std::fs::read_to_string(&log).unwrap() + &format!("1\tpick\t{zebra}\tSPR_Frame_Zebra\tbad\t\t../../out\t16\n");
+    std::fs::write(&log, t).unwrap();
+    b.ok(&["get", "--look", "bad", "bad"]);
+    assert!(b.dir.join("game/bad/out.png").is_file() && !b.dir.join("out.png").exists());
 }
 #[test]
 fn still_things_get_one_shape_or_their_own_triangles() {

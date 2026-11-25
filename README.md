@@ -19,6 +19,7 @@ afk get 32859b9c art/towers          # the file, what it needs, and a credit lin
 
 afk sheet "panel frame" "warning icon" -o s.png      # numbered pictures, and what each sprite can be used as
 afk pick 2725cac9 a6e71ee6 --look hud --note panels   # this game's board for a look; afk board hud -o hud.png
+afk get --look hud art --side 128                      # a whole look, cut, made small, with sprites.json for the borders
 afk collider 32859b9c --godot tower.tscn              # a few simple shapes; --still for what never moves
 ```
 

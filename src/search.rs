@@ -75,6 +75,21 @@ impl Index {
         while a < z { let m = (a + z) / 2; if id(m) < lo { a = m + 1 } else { z = m } }
         (a..b.len() / 8).take_while(|i| id(*i) <= hi).map(|i| u32::from_le_bytes(b[i * 8 + 4..i * 8 + 8].try_into().unwrap())).collect()
     }
+    /// Every record with exactly this name.
+    pub fn called(&self, name: &str) -> Vec<u32> {
+        let mut out: Option<HashSet<u32>> = None;
+        for w in crate::util::words(name) {
+            if w.len() <= 2 && w.starts_with('0') { continue; }
+            let Some(i) = self.exact(&singular(&w)) else { continue };
+            let (_, at, n) = self.term(i);
+            let s: HashSet<u32> = self.list(at, n).filter(|(_, b)| b & crate::index::NAME != 0).map(|(r, _)| r).collect();
+            let all = match out { None => s, Some(o) => o.intersection(&s).copied().collect() };
+            out = Some(all);
+        }
+        let mut v: Vec<u32> = out.unwrap_or_default().into_iter().filter(|r| self.rec(*r).name.eq_ignore_ascii_case(name)).collect();
+        v.sort();
+        v
+    }
     /// Every record in the packs whose names or labels hold all the words.
     pub fn in_pack(&self, words: &str) -> HashSet<u32> {
         let mut out: Option<HashSet<u32>> = None;

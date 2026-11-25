@@ -30,7 +30,7 @@ const HELP: &str = "afk, the asset finder kit
       -c  has a collider     -b  has a broken twin     -g  already in a game
       -n 5         results per question     --all  also show what this game rejected
       --plain      no synonyms              --json
-  afk show ID...          everything known about an asset, with full paths
+  afk show ID|NAME...     everything known about an asset, with full paths
   afk packs [WORDS]       the packs, what is in them, their labels
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here)
   afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites and textures, and what each can be used as
@@ -38,6 +38,7 @@ const HELP: &str = "afk, the asset finder kit
       --on dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks)
+      --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
       --within 0.1  or how close in metres
@@ -47,6 +48,7 @@ const HELP: &str = "afk, the asset finder kit
   afk reject ID --why R   hide it in this game: thing look size broken need   [--note TEXT]
   afk unreject ID         show it again
   afk pick ID... --look L [--note TEXT]   put it in one of this game's looks (hud, desert); unpick takes it out
+      --key NAME  the file name it gets   --side 128  the size it is made ready at
   afk approve ID... --look L              the owner's yes to a pick
   afk board [LOOK]        the looks and what is in them   (-o FILE.png for pictures; find --like L prefers its packs)
   afk want \"TEXT\"         note something no pack has
@@ -64,7 +66,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side"];
         let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -120,17 +122,22 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         "show" => {
             need(1, "show ID...")?;
             let ix = Index::open()?;
-            for w in &a.words { let r = ix.rec(one(&ix, w)?); show(&ix, &r, a.on("json"), out); }
+            for w in &a.words { let r = ix.rec(named(a, &ix, w)?); show(&ix, &r, a.on("json"), out); }
         }
         "collider" => { need(1, "collider ID|FILE")?; fit_collider(a, out)?; }
         "sheet" => { if !a.on("pack") { need(1, "sheet ID|\"QUESTION\"... -o FILE.png")?; } sheet(a, out)?; }
         "pick" | "unpick" | "approve" => {
             need(1, &format!("{cmd} ID... --look NAME [--note TEXT]"))?;
             let look = a.get("look").filter(|l| !l.is_empty()).ok_or("which look? --look hud")?;
+            let key = a.get("key").unwrap_or("");
+            if key != project::plain(key) { return Err(format!("--key {key}: letters, digits, - and _")); }
+            if !key.is_empty() && a.words.len() > 1 { return Err("--key names one asset".into()); }
+            let side = side(a)?.map(|s| s.to_string()).unwrap_or_default();
+            let more: Vec<&str> = if key.is_empty() && side.is_empty() { vec![] } else { vec![key, &side] };
             let ix = Index::open()?;
             for w in &a.words {
-                let r = ix.rec(one(&ix, w)?);
-                project::note(cmd, &format!("{:08x}", r.id), &r.name, look, a.get("note").unwrap_or(""))?;
+                let r = ix.rec(named(a, &ix, w)?);
+                project::note(cmd, &format!("{:08x}", r.id), &r.name, look, a.get("note").unwrap_or(""), &more)?;
                 let _ = writeln!(out, "{cmd} {} in {look}", r.name);
             }
         }
@@ -144,7 +151,18 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let ix = Index::open()?;
             let (dest, ids) = a.words.split_last().ok_or("where to?")?;
             let dest = Path::new(dest);
-            for w in ids.iter().chain(look.iter().flatten().map(|p| &p.id)) { get_one(a, &ix, &ix.rec(one(&ix, w)?), dest, out)?; }
+            // each asset, the name it goes by, and the longest side it is made ready at
+            let all = side(a)?;
+            let mut todo: Vec<(Rec, String, Option<usize>)> = Vec::new();
+            for w in ids { let r = ix.rec(named(a, &ix, w)?); todo.push((r.clone(), project::plain(&r.name), all)); }
+            for p in look.iter().flatten() {
+                let r = ix.rec(one(&ix, &p.id)?);
+                let key = if p.key.is_empty() { project::plain(&r.name) } else { p.key.clone() };
+                todo.push((r, key, if p.side > 0 { Some(p.side) } else { all }));
+            }
+            let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && matches!(r.kind.as_str(), "ui" | "texture"));
+            for (r, ..) in plain { get_one(a, &ix, &r, dest, out)?; }
+            if !ready.is_empty() { get_ready(a, &ready, dest, out)?; }
         }
         "reject" | "unreject" => {
             need(1, "reject ID --why thing|look|size|broken|need [--note TEXT]")?;
@@ -152,12 +170,12 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let r = ix.rec(one(&ix, &a.words[0])?);
             let why = a.get("why").unwrap_or("");
             if cmd == "reject" && !project::REASONS.contains(&why) { return Err(format!("say why: --why {}", project::REASONS.join("|"))); }
-            let p = project::note(cmd, &format!("{:08x}", r.id), &r.name, why, a.get("note").unwrap_or(""))?;
+            let p = project::note(cmd, &format!("{:08x}", r.id), &r.name, why, a.get("note").unwrap_or(""), &[])?;
             let _ = writeln!(out, "{cmd}ed {} in {}", r.name, p.display());
         }
         "want" => {
             need(1, "want \"TEXT\"")?;
-            let p = project::note("want", "", "", "", &a.words.join(" "))?;
+            let p = project::note("want", "", "", "", &a.words.join(" "), &[])?;
             let _ = writeln!(out, "noted in {}", p.display());
         }
         "log" => if let Some(p) = project::find() { out.push_str(&std::fs::read_to_string(p.join("log.tsv")).unwrap_or_default()); },
@@ -182,6 +200,43 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
     Ok(0)
 }
 
+fn side(a: &Args) -> Result<Option<usize>, String> {
+    a.get("side").map(|s| s.parse().ok().filter(|s| (1..=8192).contains(s)).ok_or("--side takes pixels, 1 to 8192".to_string())).transpose()
+}
+/// Sprites cut to what is drawn and made smaller, with sprites.json to say what each can be used as.
+fn get_ready(a: &Args, todo: &[(Rec, String, Option<usize>)], dest: &Path, out: &mut String) -> Result<(), String> {
+    let mut keys = std::collections::HashSet::new();
+    for (r, k, _) in todo { if !keys.insert(k) { return Err(format!("two sprites would be called {k} ({}): give each a --key", r.name)); } }
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let list = dest.join("sprites.json");
+    let mut have: BTreeMap<String, String> = BTreeMap::new();
+    for l in std::fs::read_to_string(&list).unwrap_or_default().lines() {
+        if let Some((k, v)) = l.trim().trim_end_matches(',').strip_prefix('"').and_then(|l| l.split_once("\": ")) { have.insert(k.into(), v.into()); }
+    }
+    let mut got: Vec<Result<String, String>> = todo.iter().map(|_| Err(String::new())).collect();
+    util::par(todo, util::threads().min(8), |(r, k, s): &(Rec, String, Option<usize>)| {
+        let to = dest.join(format!("{k}.png"));
+        if to.exists() && !a.on("force") { return Err(format!("already there {}", to.display())); }
+        let go = || -> Result<String, String> {
+            let p = art::load(&picture(r).ok_or("no PNG of it")?)?;
+            let (p, f) = art::ready(&p, s.unwrap_or(8192)).ok_or("nothing is drawn in it")?;
+            std::fs::write(&to, art::encode(&p)).map_err(|e| e.to_string())?;
+            Ok(format!("{{\"id\":\"{:08x}\",\"of\":{},\"px\":[{},{}],{}}}", r.id, json_str(&r.name), p.w, p.h, f.json()))
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())).map_err(|e| format!("{}: {e}", r.name))
+    }, |i, g| got[i] = g);
+    let mut n = 0;
+    for ((r, k, _), g) in todo.iter().zip(got) {
+        match g {
+            Ok(j) => { have.insert(k.clone(), j); n += 1; credit(dest, &format!("- {} from {}", r.name, r.pack))?; }
+            Err(e) => { let _ = writeln!(out, "{e}"); }
+        }
+    }
+    let t: Vec<String> = have.iter().map(|(k, v)| format!("\"{k}\": {v}")).collect();
+    std::fs::write(&list, format!("{{\n{}\n}}\n", t.join(",\n"))).map_err(|e| e.to_string())?;
+    let _ = writeln!(out, "made {n} ready in {}; borders and what to tint: {}", dest.display(), list.display());
+    Ok(())
+}
 fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Result<(), String> {
     let g = get::get(ix, r, dest, a.get("as"), a.on("force"))?;
     for p in &g.copied { let _ = writeln!(out, "copied {}", p.display()); }
@@ -388,6 +443,18 @@ fn json(r: &Rec, score: Option<f32>) -> String {
         json_str(&f.colliders), f.lods, f.ms, f.px[0], f.px[1], r.variants, l(r.flags.split(' ').collect()), l(r.builds.split(' ').collect()), l(r.games.split(',').collect()),
         l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(paths.iter().map(|s| s.as_str()).collect()))
 }
+/// An id, or an asset's whole name.
+fn named(a: &Args, ix: &Index, w: &str) -> Result<u32, String> {
+    if !ix.by_id(w).is_empty() { return one(ix, w); }
+    let f = Filter { kind: kind(a)?, pack: a.get("pack").map(|s| s.into()), plain: true, ..Default::default() };
+    let mut v: Vec<u32> = ix.called(w).into_iter().filter(|n| f.kind.as_deref().is_none_or(|k| KINDS[(ix.row(*n).bits & 15) as usize] == k)).collect();
+    if let Some(p) = &f.pack { let inp = ix.in_pack(p); if !inp.is_empty() { v.retain(|n| inp.contains(n)); } }
+    match v[..] {
+        [] => one(ix, w),
+        [r] => Ok(r),
+        _ => Err(format!("{w} could be:\n{}", v.iter().take(20).map(|r| line(&ix.rec(*r))).collect::<Vec<_>>().join("\n"))),
+    }
+}
 fn one(ix: &Index, id: &str) -> Result<u32, String> {
     match ix.by_id(id)[..] {
         [] => Err(format!("no asset {id}")),
@@ -420,7 +487,12 @@ fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
     Ok(())
 }
 fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
-    if as_json { let _ = writeln!(out, "{}", json(r, None)); return; }
+    if as_json { 
+        let mut j = json(r, None);
+        if matches!(r.kind.as_str(), "ui" | "texture") { if let Some(s) = picture(r).and_then(|p| art::load(&p).ok()).and_then(|p| art::sprite(&p)) { j.pop(); j += &format!(",\"sprite\":{{{}}}}}", s.json()); } }
+        let _ = writeln!(out, "{j}");
+        return;
+    }
     let _ = writeln!(out, "{}", line(r));
     if r.has("x100?") { out.push_str("  x100?  far smaller than such things are in other packs: scale it by 100
 "); }
