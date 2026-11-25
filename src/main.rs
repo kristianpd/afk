@@ -697,7 +697,7 @@ fn line(r: &Rec) -> String {
     if f.ms > 0 && r.kind != "model" { put(format!("{:.1}s", f.ms as f32 / 1000.0)); }
     if f.px[0] > 0 { put(format!("{}x{}px", f.px[0], f.px[1])); }
     if !r.flags.is_empty() { put(r.flags.clone()); }
-    if matches!(r.kind.as_str(), "sound" | "texture" | "material") && !f.tags.is_empty() { put(f.tags.split(' ').take(8).collect::<Vec<_>>().join(" ")); }
+    if matches!(r.kind.as_str(), "sound" | "texture" | "material" | "anim") && !f.tags.is_empty() { put(f.tags.split(' ').take(8).collect::<Vec<_>>().join(" ")); }
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
     if r.kind == "model" { put(format!("[{}]", r.builds)); }
     if scene_only(r) { put(SCENE_ONLY.into()); }
