@@ -16,6 +16,10 @@ afk find "warehouse" -k model -s 15..40 -c        # 15 to 40 m, with a collider
 afk list castle-pack walls           # browse a pack, variants folded together
 afk show 32859b9c
 afk get 32859b9c art/towers          # the file, what it needs, and a credit line
+
+afk sheet "panel frame" "warning icon" -o s.png      # numbered pictures, and what each sprite can be used as
+afk pick 2725cac9 a6e71ee6 --look hud --note panels   # this game's board for a look; afk board hud -o hud.png
+afk collider 32859b9c --godot tower.tscn              # a few simple shapes; --still for what never moves
 ```
 
 One line a result: id, name, pack, width x height x depth, triangles, colliders, `twin` (an intact and a
@@ -29,6 +33,8 @@ well says so, shows the closest three and exits with 1.
 | Size, triangles, colliders, LODs | `.fbx` (binary), `.glb` `.gltf`, `.tscn` with its mesh resources, `.obj` (no colliders) |
 | Length | `.wav` `.ogg` `.flac`, animation clips in `.fbx` and glTF |
 | Pixels | `.png` `.tga` `.jpg` |
+| Stretch borders, tintable or not, the drawn box | `.png`, by `sheet` and `show` |
+| Collision shapes, volume, centre of mass | `.fbx` `.glb` `.gltf` `.obj`, by `collider` |
 | Name only | `.prefab` `.uasset` `.blend` `.mp3` `.psd` fonts, materials and the rest |
 
 Builds of one model in one pack (`.fbx` + `.prefab` + `.tscn`) are one asset. `_01 _02 _03` are variants
@@ -44,7 +50,7 @@ measures in other packs, and `-s` uses the corrected size; `scale?` means its pa
 - `index.bin`: the word index a search maps into memory. `packs.tsv`, `facts.tsv`: working files.
 - `sources.tsv`, `labels.tsv` (`afk label`), `synonyms.txt` (yours: one group of words a line).
 
-In a game, `.afk/log.tsv` holds what it rejected and wanted. Commit it. A folder with a `.afkignore` file is skipped.
+In a game, `.afk/log.tsv` holds what it rejected, wanted and picked. Commit it. A folder with a `.afkignore` file is skipped.
 
 ## Why not a database
 

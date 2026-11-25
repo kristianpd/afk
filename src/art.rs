@@ -1,0 +1,301 @@
+//! Pictures: reads PNG, says what a sprite can be used as, and draws numbered contact sheets.
+use std::path::Path;
+
+pub type Px = [u8; 4];
+pub struct Pic { pub w: usize, pub h: usize, pub px: Vec<Px> }
+const SIDE: usize = 16384;
+const AREA: usize = 64 << 20;
+
+impl Pic {
+    pub fn new(w: usize, h: usize, c: Px) -> Pic { Pic { w, h, px: vec![c; w * h] } }
+    fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, c: Px) {
+        for j in y..(y + h).min(self.h) { for i in x..(x + w).min(self.w) { self.px[j * self.w + i] = c; } }
+    }
+    /// Drawn over what is there.
+    fn over(&mut self, p: &Pic, x: usize, y: usize) {
+        for j in 0..p.h.min(self.h.saturating_sub(y)) {
+            for i in 0..p.w.min(self.w.saturating_sub(x)) {
+                let (s, d) = (p.px[j * p.w + i], &mut self.px[(y + j) * self.w + x + i]);
+                let a = s[3] as u32;
+                for k in 0..3 { d[k] = ((s[k] as u32 * a + d[k] as u32 * (255 - a) + 127) / 255) as u8; }
+                d[3] = 255;
+            }
+        }
+    }
+    /// Made smaller only, to hold many at once; its own size is kept for the caller to say.
+    pub fn shrunk(self, side: usize) -> Pic { if self.w > side || self.h > side { self.fit(side, side) } else { self } }
+    /// The average of what each new pixel covers, weighted by how solid it is.
+    pub fn fit(&self, w: usize, h: usize) -> Pic {
+        let k = (w as f64 / self.w as f64).min(h as f64 / self.h as f64);
+        let (nw, nh) = (((self.w as f64 * k) as usize).max(1), ((self.h as f64 * k) as usize).max(1));
+        let mut o = Pic::new(nw, nh, [0; 4]);
+        let span = |i: usize, n: usize, from: usize| { let a = i * from / n; (a, ((i + 1) * from).div_ceil(n).max(a + 1).min(from)) };
+        for y in 0..nh {
+            let (y0, y1) = span(y, nh, self.h);
+            for x in 0..nw {
+                let (x0, x1) = span(x, nw, self.w);
+                let (mut c, mut a) = ([0u64; 3], 0u64);
+                for j in y0..y1 { for p in &self.px[j * self.w + x0..j * self.w + x1] { let q = p[3] as u64; a += q; for i in 0..3 { c[i] += p[i] as u64 * q; } } }
+                if a > 0 { o.px[y * nw + x] = [(c[0] / a) as u8, (c[1] / a) as u8, (c[2] / a) as u8, (a / ((x1 - x0) * (y1 - y0)) as u64) as u8]; }
+            }
+        }
+        o
+    }
+}
+
+pub fn load(p: &Path) -> Result<Pic, String> {
+    let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    decode(&b).ok_or_else(|| format!("{}: not a picture that can be read (PNG, not interlaced)", p.display()))
+}
+pub fn decode(b: &[u8]) -> Option<Pic> {
+    if !b.starts_with(b"\x89PNG\r\n\x1a\n") { return None; }
+    let be = |o: usize| Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?) as usize);
+    let (mut at, mut z, mut pal, mut trns, mut head) = (8, Vec::new(), Vec::new(), Vec::new(), None);
+    while let (Some(n), Some(t)) = (be(at), b.get(at + 4..at + 8)) {
+        let Some(d) = b.get(at + 8..(at + 8).checked_add(n)?) else { break };
+        match t {
+            b"IHDR" if n >= 13 => head = Some((be(at + 8)?, be(at + 12)?, d[8] as usize, d[9], d[12])),
+            b"PLTE" => pal = d.to_vec(),
+            b"tRNS" => trns = d.to_vec(),
+            b"IDAT" => z.extend_from_slice(d),
+            b"IEND" => break,
+            _ => {}
+        }
+        at += n + 12;
+    }
+    let (w, h, depth, kind, lace) = head?;
+    let ch = match kind { 0 | 3 => 1, 2 => 3, 4 => 2, 6 => 4, _ => return None };
+    if w == 0 || h == 0 || w > SIDE || h > SIDE || w * h > AREA || lace != 0 || !matches!(depth, 1 | 2 | 4 | 8 | 16) { return None; }
+    if depth < 8 && ch > 1 { return None; }
+    let (row, bpp) = ((w * ch * depth).div_ceil(8), (ch * depth / 8).max(1));
+    let mut d = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&z, (row + 1) * h + 64).ok()?;
+    if d.len() < (row + 1) * h { return None; }
+    for y in 0..h {
+        let (a, f) = (y * (row + 1) + 1, d[y * (row + 1)]);
+        for i in 0..row {
+            let l = if i >= bpp { d[a + i - bpp] as i32 } else { 0 };
+            let u = if y > 0 { d[a + i - row - 1] as i32 } else { 0 };
+            let c = if y > 0 && i >= bpp { d[a + i - row - 1 - bpp] as i32 } else { 0 };
+            let p = match f {
+                0 => 0, 1 => l, 2 => u, 3 => (l + u) / 2,
+                4 => { let q = l + u - c; let (x, y, z) = ((q - l).abs(), (q - u).abs(), (q - c).abs()); if x <= y && x <= z { l } else if y <= z { u } else { c } }
+                _ => return None,
+            };
+            d[a + i] = d[a + i].wrapping_add(p as u8);
+        }
+    }
+    let mut o = Pic::new(w, h, [0, 0, 0, 255]);
+    let key16 = |i: usize| trns.get(i * 2..i * 2 + 2).map(|v| u16::from_be_bytes([v[0], v[1]]));
+    for y in 0..h {
+        let r = &d[y * (row + 1) + 1..][..row];
+        let s = |i: usize| -> u16 { match depth { 16 => u16::from_be_bytes([r[i * 2], r[i * 2 + 1]]), 8 => r[i] as u16, _ => (r[i * depth / 8] >> (8 - depth - i * depth % 8) & ((1 << depth) - 1)) as u16 } };
+        let e = |v: u16| -> u8 { match depth { 16 => (v >> 8) as u8, 8 => v as u8, _ => (v as u32 * 255 / ((1 << depth) - 1)) as u8 } };
+        for x in 0..w {
+            o.px[y * w + x] = match kind {
+                0 => { let v = s(x); let g = e(v); [g, g, g, if key16(0) == Some(v) { 0 } else { 255 }] }
+                2 => { let v = [s(x * 3), s(x * 3 + 1), s(x * 3 + 2)]; [e(v[0]), e(v[1]), e(v[2]), if trns.len() >= 6 && (0..3).all(|k| key16(k) == Some(v[k])) { 0 } else { 255 }] }
+                3 => { let i = s(x) as usize; let c = pal.get(i * 3..i * 3 + 3)?; [c[0], c[1], c[2], trns.get(i).copied().unwrap_or(255)] }
+                4 => { let g = e(s(x * 2)); [g, g, g, e(s(x * 2 + 1))] }
+                _ => [e(s(x * 4)), e(s(x * 4 + 1)), e(s(x * 4 + 2)), e(s(x * 4 + 3))],
+            };
+        }
+    }
+    Some(o)
+}
+pub fn encode(p: &Pic) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(p.h * (p.w * 3 + 1));
+    for y in 0..p.h { raw.push(0); for c in &p.px[y * p.w..(y + 1) * p.w] { raw.extend_from_slice(&c[..3]); } }
+    let mut o = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |t: &[u8], d: &[u8]| {
+        o.extend_from_slice(&(d.len() as u32).to_be_bytes());
+        let at = o.len();
+        o.extend_from_slice(t);
+        o.extend_from_slice(d);
+        let crc = o[at..].iter().fold(!0u32, |mut c, b| { c ^= *b as u32; for _ in 0..8 { c = if c & 1 == 1 { c >> 1 ^ 0xedb88320 } else { c >> 1 }; } c });
+        o.extend_from_slice(&(!crc).to_be_bytes());
+    };
+    let mut head = Vec::new();
+    for v in [p.w, p.h] { head.extend_from_slice(&(v as u32).to_be_bytes()); }
+    head.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &head);
+    chunk(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
+    chunk(b"IEND", &[]);
+    o
+}
+
+/// What a sprite can be used as, worked out from its pixels.
+#[derive(Debug, PartialEq)]
+pub struct Sprite {
+    /// Where anything is drawn: x, y, width, height.
+    pub drawn: [usize; 4],
+    /// One grey or white tone: it takes any colour it is multiplied by.
+    pub tint: bool,
+    /// Average colour of what is drawn.
+    pub colour: [u8; 3],
+    /// Share of the drawn box that is filled.
+    pub filled: f32,
+    /// Left, right, top and bottom borders to keep when it is stretched; none in a direction it cannot stretch.
+    pub across: Option<[usize; 2]>,
+    pub down: Option<[usize; 2]>,
+    /// No pixel is see-through.
+    pub opaque: bool,
+}
+pub fn sprite(p: &Pic) -> Option<Sprite> {
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    let (mut c, mut a, mut grey, mut opaque) = ([0u64; 3], 0u64, 0u64, true);
+    for (i, q) in p.px.iter().enumerate() {
+        if q[3] != 255 { opaque = false; }
+        if q[3] < 8 { continue; }
+        let (x, y) = (i % p.w, i / p.w);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        let w = q[3] as u64;
+        a += w;
+        for k in 0..3 { c[k] += q[k] as u64 * w; }
+        let (lo, hi) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]));
+        if hi - lo <= 12 { grey += w; }
+    }
+    if a == 0 { return None; }
+    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+    let colour = c.map(|k| (k / a) as u8);
+    let at = |x: usize, y: usize| p.px[y * p.w + x];
+    let same = |a: Px, b: Px| (a[3] < 4 && b[3] < 4) || (0..4).all(|k| a[k].abs_diff(b[k]) <= 3);
+    // the longest run of neighbours that are all alike is what may be stretched
+    let run = |n: usize, alike: &dyn Fn(usize) -> bool| -> Option<[usize; 2]> {
+        let (mut best, mut from) = ((0, 0), 0);
+        for i in 0..n {
+            if i + 1 == n || !alike(i) { if i + 1 - from > best.1 - best.0 { best = (from, i + 1); } from = i + 1; }
+        }
+        let len = best.1 - best.0;
+        (len >= 4 && len * 8 >= n).then_some([best.0, n - best.1])
+    };
+    let across = run(w, &|i| (y0..=y1).all(|y| same(at(x0 + i, y), at(x0 + i + 1, y))));
+    let down = run(h, &|i| (x0..=x1).all(|x| same(at(x, y0 + i), at(x, y0 + i + 1))));
+    // borders are counted from the edge of the file, as engines do
+    let across = across.map(|[l, r]| [l + x0, r + p.w - 1 - x1]);
+    let down = down.map(|[t, b]| [t + y0, b + p.h - 1 - y1]);
+    Some(Sprite { drawn: [x0, y0, w, h], tint: grey * 100 >= a * 98 && colour.iter().all(|k| *k >= 190), colour, filled: a as f32 / 255.0 / (w * h) as f32, across, down, opaque })
+}
+impl Sprite {
+    pub fn text(&self, p: &Pic) -> String {
+        let mut s = Vec::new();
+        if self.drawn != [0, 0, p.w, p.h] { let d = self.drawn; s.push(format!("drawn {}x{} at {},{}", d[2], d[3], d[0], d[1])); }
+        s.push(if self.tint { "white: tint it".into() } else { format!("colour #{:02x}{:02x}{:02x}", self.colour[0], self.colour[1], self.colour[2]) });
+        s.push(match (self.across, self.down) {
+            (Some(a), Some(d)) => format!("stretches, borders left {} right {} top {} bottom {}", a[0], a[1], d[0], d[1]),
+            (Some(a), None) => format!("stretches across, borders left {} right {}", a[0], a[1]),
+            (None, Some(d)) => format!("stretches down, borders top {} bottom {}", d[0], d[1]),
+            _ => "fixed shape".into(),
+        });
+        s.push(if self.opaque { "no see-through".into() } else { format!("{:.0}% filled", self.filled * 100.0) });
+        s.join(", ")
+    }
+}
+
+const FONT: [u16; 16] = [0o75557, 0o26227, 0o71747, 0o71717, 0o55711, 0o74717, 0o74757, 0o71111, 0o75757, 0o75717, 0o75755, 0o65656, 0o34443, 0o65556, 0o74647, 0o74644];
+fn write(p: &mut Pic, x: usize, y: usize, s: &str, k: usize, c: Px) {
+    for (i, ch) in s.chars().enumerate() {
+        let Some(d) = ch.to_digit(16) else { continue };
+        for r in 0..5 { for q in 0..3 { if FONT[d as usize] >> ((4 - r) * 3 + 2 - q) & 1 == 1 { p.fill(x + (i * 4 + q) * k, y + r * k, k, k, c); } } }
+    }
+}
+/// Numbered tiles on one picture. `back` is a plain colour, or a picture each tile is drawn over.
+pub fn sheet(tiles: &[(String, Option<Pic>)], cell: usize, cols: usize, back: &Back) -> Pic {
+    let (gap, strip) = (6, 18);
+    let cols = cols.min(tiles.len()).max(1);
+    let rows = tiles.len().div_ceil(cols);
+    let mut o = Pic::new(cols * (cell + gap) + gap, rows * (cell + strip + gap) + gap, [20, 22, 24, 255]);
+    for (i, (id, p)) in tiles.iter().enumerate() {
+        let (x, y) = (gap + i % cols * (cell + gap), gap + i / cols * (cell + strip + gap));
+        match back {
+            Back::Plain(c) => o.fill(x, y + strip, cell, cell, *c),
+            Back::Check => for j in 0..cell { for k in 0..cell { let c = if (j / 12 + k / 12) % 2 == 0 { 70 } else { 110 }; o.px[(y + strip + j) * o.w + x + k] = [c, c, c, 255]; } },
+            Back::Pic(b) => for j in 0..cell { for k in 0..cell { let q = b.px[(j + b.h.saturating_sub(cell) / 2) % b.h * b.w + (k + b.w.saturating_sub(cell) / 2) % b.w]; o.px[(y + strip + j) * o.w + x + k] = [q[0], q[1], q[2], 255]; } },
+        }
+        let n = (i + 1).to_string();
+        write(&mut o, x + 2, y + 2, &n, 3, [255, 210, 80, 255]);
+        write(&mut o, x + 10 + n.len() * 12, y + 5, id, 2, [150, 156, 160, 255]);
+        if let Some(p) = p {
+            let room = cell - 12;
+            // small things may be drawn twice as large, never more, so sizes can still be compared a little
+            let q = if p.w * 2 <= room && p.h * 2 <= room { p.fit(p.w * 2, p.h * 2) } else { p.fit(room.min(p.w), room.min(p.h)) };
+            o.over(&q, x + (cell - q.w) / 2, y + strip + (cell - q.h) / 2);
+        }
+    }
+    o
+}
+pub enum Back { Plain(Px), Check, Pic(Pic) }
+pub fn back(s: &str) -> Result<Back, String> {
+    Ok(match s {
+        "dark" => Back::Plain([38, 42, 46, 255]),
+        "mid" => Back::Plain([112, 116, 112, 255]),
+        "light" => Back::Plain([224, 224, 220, 255]),
+        "check" => Back::Check,
+        f => Back::Pic(load(Path::new(f)).map_err(|e| format!("--on takes dark, mid, light, check or a PNG: {e}"))?),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn panel() -> Pic {
+        // a white frame with 6 px corners cut off, 2 px of air around it
+        let mut p = Pic::new(64, 40, [255, 255, 255, 0]);
+        p.fill(2, 2, 60, 36, [255, 255, 255, 255]);
+        for i in 0..6 { p.fill(2, 2 + i, 6 - i, 1, [255, 255, 255, 0]); }
+        p
+    }
+    #[test]
+    fn sprites_say_what_they_are() {
+        let s = sprite(&panel()).unwrap();
+        assert_eq!(s.drawn, [2, 2, 60, 36]);
+        assert!(s.tint && !s.opaque);
+        assert_eq!((s.across, s.down), (Some([8, 2]), Some([8, 2])));
+        let mut dot = Pic::new(16, 16, [0; 4]);
+        for i in 0..256 { let (x, y) = (i % 16, i / 16); let d = (x as i32 - 8).pow(2) + (y as i32 - 8).pow(2); if d < 40 { dot.px[i] = [200, 30, 30, 255]; } }
+        let s = sprite(&dot).unwrap();
+        assert!(!s.tint && s.colour == [200, 30, 30]);
+        assert!(sprite(&Pic::new(8, 8, [255, 255, 255, 0])).is_none());
+    }
+    #[test]
+    fn pictures_round_trip_and_damage_is_an_error() {
+        let mut p = Pic::new(5, 3, [1, 2, 3, 255]);
+        p.px[7] = [250, 128, 9, 255];
+        let b = encode(&p);
+        assert_eq!(decode(&b).unwrap().px, p.px);
+        for i in 0..b.len() { let mut c = b.clone(); c[i] ^= 0x55; let _ = decode(&c); let _ = decode(&b[..i]); }
+        assert!(decode(&b[..b.len() / 2]).is_none());
+    }
+    #[test]
+    fn every_filter_and_depth() {
+        // rows filtered by hand: the picture must come out flat grey ramps
+        let raw = |rows: &[(u8, &[u8])]| rows.iter().flat_map(|(f, r)| std::iter::once(*f).chain(r.iter().copied())).collect::<Vec<u8>>();
+        let png = |w: u32, h: u32, depth: u8, kind: u8, d: &[u8], extra: &[(&[u8], &[u8])]| {
+            let mut o = b"\x89PNG\r\n\x1a\n".to_vec();
+            let mut put = |t: &[u8], d: &[u8]| { o.extend((d.len() as u32).to_be_bytes()); o.extend(t); o.extend(d); o.extend([0; 4]); };
+            let mut head = [w.to_be_bytes(), h.to_be_bytes()].concat();
+            head.extend([depth, kind, 0, 0, 0]);
+            put(b"IHDR", &head);
+            for (t, d) in extra { put(t, d); }
+            put(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(d, 6));
+            o
+        };
+        let d = raw(&[(0, &[10, 20, 30]), (1, &[10, 10, 10]), (2, &[0, 0, 0]), (3, &[5, 5, 5]), (4, &[0, 0, 0])]);
+        let p = decode(&png(3, 5, 8, 0, &d, &[])).unwrap();
+        let g: Vec<u8> = p.px.iter().map(|q| q[0]).collect();
+        assert_eq!(g, [10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30]);
+        // two bits a pixel into a palette, one entry see-through
+        let p = decode(&png(4, 1, 2, 3, &raw(&[(0, &[0b00011011])]), &[(b"PLTE", &[1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]), (b"tRNS", &[255, 0])])).unwrap();
+        assert_eq!(p.px, [[1, 1, 1, 255], [2, 2, 2, 0], [3, 3, 3, 255], [4, 4, 4, 255]]);
+        // a palette index past its end is an error
+        assert!(decode(&png(4, 1, 2, 3, &raw(&[(0, &[0b00011011])]), &[(b"PLTE", &[1, 1, 1])])).is_none());
+    }
+    #[test]
+    fn sheets_hold_every_tile() {
+        let t: Vec<(String, Option<Pic>)> = (0..5).map(|i| (format!("{i:08x}"), if i == 3 { None } else { Some(panel()) })).collect();
+        let s = sheet(&t, 100, 3, &Back::Plain([0, 0, 0, 255]));
+        assert_eq!((s.w, s.h), (3 * 106 + 6, 2 * 124 + 6));
+        // the middle of the first tile is the white panel, of the fourth (no picture) the back
+        assert_eq!(s.px[(6 + 18 + 50) * s.w + 56], [255, 255, 255, 255]);
+        assert_eq!(s.px[(6 + 124 + 18 + 50) * s.w + 56], [0, 0, 0, 255]);
+    }
+}

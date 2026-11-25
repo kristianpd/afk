@@ -267,3 +267,62 @@ fn colliders_are_fitted_and_written() {
     let id = f.split("\"id\":\"").nth(1).unwrap().split('"').next().unwrap();
     assert!(b.ok(&["collider", id]).contains("box  at"));
 }
+
+#[test]
+fn sheets_show_sprites_and_boards_keep_picks() {
+    let b = Box_::new("sheet");
+    b.library();
+    for (p, s) in [("ui/hud-pack/Frames/SPR_Frame_Steel.png", fixture::frame_png(64, 32, 6)), ("ui/hud-pack/Frames/SPR_Frame_Rust.png", fixture::frame_png(48, 48, 4)), ("ui/zoo-pack/SPR_Frame_Zebra.png", fixture::frame_png(40, 40, 4))] { b.put(&format!("lib/{p}"), &s); }
+    b.ok(&["index"]);
+    let o = b.ok(&["sheet", "steel frame", "skull", "-n", "1", "-o", "s.png"]);
+    assert!(o.contains("  1  ") && o.contains("SPR_Frame_Steel"), "{o}");
+    assert!(o.contains("white: tint it, stretches, borders left 6 right 6 top 6 bottom 6"), "{o}");
+    assert!(o.contains("not a picture that can be read"), "a damaged picture is said, not fatal: {o}");
+    assert!(std::fs::read(b.dir.join("game/s.png")).unwrap().starts_with(b"\x89PNG"));
+    let o = b.ok(&["sheet", "-p", "hud", "-o", "p.png", "--on", "check"]);
+    assert!(o.contains("Steel") && o.contains("Rust") && !o.contains("Zebra"), "{o}");
+    assert_eq!(b.afk(&["sheet", "frame"]).0, 2, "it asks where to write");
+    assert_eq!(b.afk(&["sheet", "frame", "-o", "x.png", "--on", "purple"]).0, 2);
+    let (steel, rust, zebra) = (b.id("steel frame"), b.id("rust frame"), b.id("zebra frame"));
+    assert!(b.ok(&["show", &steel]).contains("borders left 6"));
+    // picks are kept in the game, by look
+    assert_eq!(b.afk(&["pick", &steel]).0, 2, "which look is asked for");
+    b.ok(&["pick", &steel, &rust, "--look", "hud", "--note", "panels"]);
+    b.ok(&["pick", &zebra, "--look", "shop"]);
+    b.ok(&["approve", &steel, "--look", "hud"]);
+    b.ok(&["unpick", &rust, "--look", "hud"]);
+    let o = b.ok(&["board", "-o", "board.png"]);
+    assert!(o.contains("# hud: 1 picked, 1 approved") && o.contains("yes  ") && o.contains("-- panels") && o.contains("# shop: 1 picked, 0 approved"), "{o}");
+    assert!(!b.ok(&["board", "shop"]).contains("Steel"));
+    // a look's packs come first
+    let first = |l: &str| b.ok(&["find", "frame", "--like", l]).lines().nth(1).unwrap().to_string();
+    assert!(first("shop").contains("Zebra") && first("hud").contains("hud-pack"));
+    assert_eq!(b.afk(&["find", "frame", "--like", "nothing"]).0, 2);
+    // several at once, or a whole look
+    b.ok(&["get", &steel, &rust, "art"]);
+    assert!(b.dir.join("game/art/SPR_Frame_Steel.png").is_file() && b.dir.join("game/art/SPR_Frame_Rust.png").is_file());
+    b.ok(&["get", "--look", "shop", "shop"]);
+    assert!(b.dir.join("game/shop/SPR_Frame_Zebra.png").is_file());
+    assert_eq!(b.afk(&["get", &steel]).0, 2);
+}
+#[test]
+fn still_things_get_one_shape_or_their_own_triangles() {
+    let b = Box_::new("still");
+    let boxes = |v: &[([f64; 3], [f64; 3])]| {
+        let mut o = String::from("o x\n");
+        for (k, (c, h)) in v.iter().enumerate() {
+            for i in 0..8 { let s = |b: i32| if i >> b & 1 == 1 { 1.0 } else { -1.0 }; o += &format!("v {} {} {}\n", c[0] + s(0) * h[0], c[1] + s(1) * h[1], c[2] + s(2) * h[2]); }
+            for q in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] { o += &format!("f {} {} {} {}\n", q[0] + 1 + k * 8, q[1] + 1 + k * 8, q[2] + 1 + k * 8, q[3] + 1 + k * 8); }
+        }
+        o
+    };
+    b.put("game/crate.obj", boxes(&[([0.0; 3], [1.0, 1.0, 1.0])]).as_bytes());
+    b.put("game/steps.obj", boxes(&[([0.0, 0.0, 0.0], [2.0, 0.1, 1.0]), ([-1.8, 1.0, 0.0], [0.2, 1.0, 1.0]), ([1.8, 1.0, 0.0], [0.2, 1.0, 1.0])]).as_bytes());
+    assert!(b.ok(&["collider", "crate.obj", "--still"]).starts_with("box  at"));
+    let t = b.ok(&["collider", "steps.obj", "--still", "--godot", "steps.tscn"]);
+    assert!(t.contains("mesh  36 triangles, 24 points") && !t.contains("box  at"), "{t}");
+    let s = std::fs::read_to_string(b.dir.join("game/steps.tscn")).unwrap();
+    assert!(s.contains("ConcavePolygonShape3D") && s.contains("load_steps=2"), "{s}");
+    assert_eq!(s.split("PackedVector3Array(").nth(1).unwrap().split(')').next().unwrap().split(',').count(), 36 * 9);
+    assert!(b.ok(&["collider", "steps.obj", "--still", "--json"]).contains("\"mesh\":{\"points\":[["));
+}

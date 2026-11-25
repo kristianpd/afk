@@ -2,6 +2,7 @@
 use crate::facts;
 use crate::fit::{self, Shape, Tri, Want, P};
 use crate::util::json_str;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -13,18 +14,39 @@ pub fn load(p: &Path) -> Result<Vec<(String, Vec<Tri>)>, String> {
         _ => Err(format!("{}: colliders are fitted to fbx, glb, gltf and obj", p.display())),
     }
 }
-pub struct Fitted { pub shapes: Vec<(String, Shape)>, pub score: Option<fit::Score>, pub volume: f64, pub centre: P, pub longest: f64 }
+pub struct Fitted { pub shapes: Vec<(String, Shape)>, pub score: Option<fit::Score>, pub volume: f64, pub centre: P, pub longest: f64, pub mesh: Option<(Vec<P>, Vec<[usize; 3]>)> }
 /// `scale` corrects a model saved at the wrong size, so the numbers are right without a scaled node.
-pub fn run(p: &Path, want: Want, limbs: bool, scale: f64) -> Result<Fitted, String> {
+/// `still` is for things that never move: one shape if one is close enough, else the model's own triangles, so nothing
+/// sliding over it meets a seam between shapes.
+pub fn run(p: &Path, want: Want, limbs: bool, still: bool, scale: f64) -> Result<Fitted, String> {
     let mut parts = load(p)?;
     for x in parts.iter_mut().flat_map(|g| g.1.iter_mut()).flatten().flatten() { *x *= scale; }
     let all: Vec<Tri> = parts.iter().flat_map(|g| g.1.iter().copied()).collect();
     if all.is_empty() { return Err(format!("{}: nothing drawn in it", p.display())); }
     let (volume, centre, longest) = fit::solid(&all);
-    if limbs { return Ok(Fitted { shapes: fit::limbs(&parts), score: None, volume, centre, longest }); }
+    if limbs { return Ok(Fitted { shapes: fit::limbs(&parts), score: None, volume, centre, longest, mesh: None }); }
+    if still {
+        let groups: Vec<Vec<Tri>> = vec![all.clone()];
+        let (v, s) = fit::fit(&groups, Want { max: 1, ..want });
+        let near = want.within.unwrap_or(want.tol * longest);
+        if v.len() == 1 && s.gap <= near && s.bare <= 0.02 { return Ok(Fitted { shapes: v.into_iter().map(|s| (String::new(), s)).collect(), score: Some(s), volume, centre, longest, mesh: None }); }
+        return Ok(Fitted { shapes: vec![], score: None, volume, centre, longest, mesh: Some(welded(&all, longest * 1e-6)) });
+    }
     let groups: Vec<Vec<Tri>> = parts.into_iter().map(|g| g.1).collect();
     let (v, s) = fit::fit(&groups, want);
-    Ok(Fitted { shapes: v.into_iter().map(|s| (String::new(), s)).collect(), score: Some(s), volume, centre, longest })
+    Ok(Fitted { shapes: v.into_iter().map(|s| (String::new(), s)).collect(), score: Some(s), volume, centre, longest, mesh: None })
+}
+/// Shared corners once, slivers and repeats dropped.
+fn welded(t: &[Tri], eps: f64) -> (Vec<P>, Vec<[usize; 3]>) {
+    let (mut v, mut f, mut at) = (Vec::new(), Vec::new(), HashMap::new());
+    let mut seen = std::collections::HashSet::new();
+    for q in t {
+        let i = q.map(|p| *at.entry(p.map(|k| (k / eps.max(1e-9)).round() as i64)).or_insert_with(|| { v.push(p); v.len() - 1 }));
+        let mut key = i;
+        key.sort();
+        if key[0] != key[1] && key[1] != key[2] && seen.insert(key) { f.push(i); }
+    }
+    (v, f)
 }
 fn n(x: f64) -> String { let s = format!("{x:.4}"); let s = s.trim_end_matches('0').trim_end_matches('.'); if s == "-0" { "0".into() } else { s.into() } }
 fn v3(p: &P) -> String { format!("{},{},{}", n(p[0]), n(p[1]), n(p[2])) }
@@ -40,6 +62,7 @@ pub fn text(f: &Fitted, out: &mut String) {
         if !name.is_empty() { let _ = write!(out, "  bone {name}"); }
         out.push('\n');
     }
+    if let Some((v, t)) = &f.mesh { let _ = writeln!(out, "mesh  {} triangles, {} points: for something that never moves  (--json or --godot writes it)", t.len(), v.len()); }
     if let Some(s) = &f.score {
         let _ = writeln!(out, "{} shapes, 95% within {} m ({:.1}% of its size), {:.1}% of the surface sticks out", f.shapes.len(), n(s.gap), s.gap / f.longest * 100.0, s.bare * 100.0);
     }
@@ -59,7 +82,8 @@ pub fn json(f: &Fitted) -> String {
         format!("{{\"shape\":\"{}\",{o}}}", s.name())
     }).collect();
     let score = f.score.as_ref().map(|s| format!(",\"gap\":{},\"uncovered\":{}", n(s.gap), n(s.bare))).unwrap_or_default();
-    format!("{{\"shapes\":[{}],\"volume\":{},\"centre_of_mass\":{}{score}}}", shapes.join(","), n(f.volume), a(&f.centre))
+    let mesh = f.mesh.as_ref().map(|(v, t)| format!(",\"mesh\":{{\"points\":[{}],\"faces\":[{}]}}", v.iter().map(a).collect::<Vec<_>>().join(","), t.iter().map(|q| format!("[{},{},{}]", q[0], q[1], q[2])).collect::<Vec<_>>().join(","))).unwrap_or_default();
+    format!("{{\"shapes\":[{}]{mesh},\"volume\":{},\"centre_of_mass\":{}{score}}}", shapes.join(","), n(f.volume), a(&f.centre))
 }
 /// A Godot scene: a body with one collision shape a fitted shape, no scaled nodes.
 pub fn godot(name: &str, f: &Fitted) -> String {
@@ -84,7 +108,12 @@ pub fn godot(name: &str, f: &Fitted) -> String {
         let label: String = if bone.is_empty() { format!("{}{i}", kind.trim_end_matches("Shape3D")) } else { bone.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect() };
         let _ = write!(nodes, "[node name=\"{label}\" type=\"CollisionShape3D\" parent=\".\"]\n{}shape = SubResource(\"{id}\")\n\n", if at.is_empty() { String::new() } else { format!("transform = {at}\n") });
     }
+    if let Some((v, t)) = &f.mesh {
+        let data = t.iter().flatten().flat_map(|i| v[*i]).map(n6).collect::<Vec<_>>().join(", ");
+        let _ = write!(res, "[sub_resource type=\"ConcavePolygonShape3D\" id=\"mesh\"]\ndata = PackedVector3Array({data})\n\n");
+        nodes.push_str("[node name=\"Mesh\" type=\"CollisionShape3D\" parent=\".\"]\nshape = SubResource(\"mesh\")\n\n");
+    }
     let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    format!("[gd_scene load_steps={} format=3]\n\n{res}[node name=\"{name}\" type=\"StaticBody3D\"]\n\n{nodes}", f.shapes.len() + 1)
+    format!("[gd_scene load_steps={} format=3]\n\n{res}[node name=\"{name}\" type=\"StaticBody3D\"]\n\n{nodes}", f.shapes.len() + f.mesh.is_some() as usize + 1)
 }
 fn n6(x: f64) -> String { let s = format!("{x:.6}"); let s = s.trim_end_matches('0').trim_end_matches('.'); if s == "-0" { "0".into() } else { s.into() } }

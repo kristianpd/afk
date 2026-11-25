@@ -44,3 +44,24 @@ pub fn rejected(dir: Option<&Path>) -> HashSet<String> {
     }
     out
 }
+
+/// A look is a named set of picks, such as `hud` or `desert`. Picks are suggestions until somebody approves them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick { pub id: String, pub look: String, pub name: String, pub note: String, pub approved: bool }
+pub fn picks(dir: Option<&Path>, look: Option<&str>) -> Vec<Pick> {
+    let mut v: Vec<Pick> = Vec::new();
+    let t = dir.and_then(|d| std::fs::read_to_string(d.join("log.tsv")).ok()).unwrap_or_default();
+    for l in t.lines() {
+        let c: Vec<&str> = l.split('\t').collect();
+        if c.len() < 6 || !matches!(c[1], "pick" | "unpick" | "approve") { continue; }
+        let old = v.iter().position(|p| p.id == c[2] && p.look == c[4]);
+        match (c[1], old) {
+            ("unpick", Some(i)) => { v.remove(i); }
+            ("unpick", None) => {}
+            (verb, Some(i)) => { if verb == "approve" { v[i].approved = true; } if !c[5].is_empty() { v[i].note = c[5].into(); } }
+            (verb, None) => v.push(Pick { id: c[2].into(), look: c[4].into(), name: c[3].into(), note: c[5].into(), approved: verb == "approve" }),
+        }
+    }
+    v.retain(|p| look.is_none_or(|l| l == p.look));
+    v
+}

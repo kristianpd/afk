@@ -80,3 +80,16 @@ pub fn wav_bytes(ms: u32) -> Vec<u8> {
     b.extend(vec![0; n as usize]);
     b
 }
+/// A white frame with nothing inside it.
+pub fn frame_png(w: u32, h: u32, edge: u32) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for y in 0..h { raw.push(0); for x in 0..w { let on = x < edge || y < edge || x >= w - edge || y >= h - edge; raw.extend([255, 255, 255, if on { 255 } else { 0 }]); } }
+    let mut o = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut put = |t: &[u8], d: &[u8]| { o.extend((d.len() as u32).to_be_bytes()); o.extend(t); o.extend(d); o.extend([0; 4]); };
+    let mut head = [w.to_be_bytes(), h.to_be_bytes()].concat();
+    head.extend([8, 6, 0, 0, 0]);
+    put(b"IHDR", &head);
+    put(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
+    put(b"IEND", &[]);
+    o
+}

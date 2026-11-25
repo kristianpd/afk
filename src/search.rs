@@ -9,7 +9,7 @@ pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); 5] 
 pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u32 }
 
 #[derive(Default)]
-pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<String>, pub plain: bool, pub hide: HashSet<u32> }
+pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<String>, pub plain: bool, pub hide: HashSet<u32>, pub like: HashSet<u32> }
 pub struct Hit { pub rec: u32, pub score: f32 }
 pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<String>, pub designs: usize }
 
@@ -179,7 +179,7 @@ impl Index {
             if !keep(&row, f, kind) || pack.as_ref().is_some_and(|p| !p.contains(&r)) || f.hide.contains(&r) { continue; }
             let k = row.bits & 15;
             let minor = kind.is_none() && matches!(KINDS[k as usize], "texture" | "material" | "scene" | "font");
-            let order = s + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 };
+            let order = s + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if f.like.contains(&r) { 0.08 } else { 0.0 };
             let e = best.entry(row.design).or_insert((f32::MIN, 0.0, 0));
             if order > e.0 + 1e-6 || ((order - e.0).abs() <= 1e-6 && r < e.2) { *e = (order, s, r); }
         }

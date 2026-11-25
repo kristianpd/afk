@@ -1,4 +1,5 @@
 //! afk, the asset finder kit: find game assets across local libraries from the command line.
+mod art;
 mod collider;
 mod dir;
 #[cfg(test)]
@@ -32,14 +33,22 @@ const HELP: &str = "afk, the asset finder kit
   afk show ID...          everything known about an asset, with full paths
   afk packs [WORDS]       the packs, what is in them, their labels
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here)
-  afk get ID DEST         copy it and what it needs   (--as fbx, --force to overwrite)
+  afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites and textures, and what each can be used as
+      -p PACK     everything in a pack (--from 97 for the next page)     --variants  every variant of what is found
+      --on dark|mid|light|check|FILE.png   what to draw them over     --cell 160
+      -n 12       pictures per question
+  afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
       --within 0.1  or how close in metres
       --max 12    at most this many shapes     --limbs  one shape a bone
+      --still     for what never moves: one shape if one is close, else its own triangles
       --json      or  --godot FILE.tscn  to write a Godot scene (--force to overwrite)
   afk reject ID --why R   hide it in this game: thing look size broken need   [--note TEXT]
   afk unreject ID         show it again
+  afk pick ID... --look L [--note TEXT]   put it in one of this game's looks (hud, desert); unpick takes it out
+  afk approve ID... --look L              the owner's yes to a pick
+  afk board [LOOK]        the looks and what is in them   (-o FILE.png for pictures; find --like L prefers its packs)
   afk want \"TEXT\"         note something no pack has
   afk log                 what this game rejected and wanted
 
@@ -54,9 +63,9 @@ const HELP: &str = "afk, the asset finder kit
 struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
-        let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot"];
-        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs"];
+        let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like"];
+        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -114,22 +123,28 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             for w in &a.words { let r = ix.rec(one(&ix, w)?); show(&ix, &r, a.on("json"), out); }
         }
         "collider" => { need(1, "collider ID|FILE")?; fit_collider(a, out)?; }
+        "sheet" => { if !a.on("pack") { need(1, "sheet ID|\"QUESTION\"... -o FILE.png")?; } sheet(a, out)?; }
+        "pick" | "unpick" | "approve" => {
+            need(1, &format!("{cmd} ID... --look NAME [--note TEXT]"))?;
+            let look = a.get("look").filter(|l| !l.is_empty()).ok_or("which look? --look hud")?;
+            let ix = Index::open()?;
+            for w in &a.words {
+                let r = ix.rec(one(&ix, w)?);
+                project::note(cmd, &format!("{:08x}", r.id), &r.name, look, a.get("note").unwrap_or(""))?;
+                let _ = writeln!(out, "{cmd} {} in {look}", r.name);
+            }
+        }
+        "board" => board(a, out)?,
         "packs" => packs(a, out)?,
         "list" | "ls" => { need(1, "list PACK [WORDS]")?; list(a, out)?; }
         "get" => {
-            need(2, "get ID DEST")?;
+            let look = a.get("look").map(|l| project::picks(project::find().as_deref(), Some(l)));
+            if look.as_ref().is_some_and(|l| l.is_empty()) { return Err("nothing is picked in that look; see afk board".into()); }
+            need(if look.is_some() { 1 } else { 2 }, "get ID... DEST")?;
             let ix = Index::open()?;
-            let r = ix.rec(one(&ix, &a.words[0])?);
-            let dest = Path::new(&a.words[1]);
-            let g = get::get(&ix, &r, dest, a.get("as"), a.on("force"))?;
-            for p in &g.copied { let _ = writeln!(out, "copied {}", p.display()); }
-            for p in &g.kept { let _ = writeln!(out, "already there {}", p.display()); }
-            for m in &g.missing { let _ = writeln!(out, "not found in the pack: {m}"); }
-            if !g.missing.is_empty() { let _ = writeln!(out, "  what it has: afk list {} -k texture", r.pack); }
-            if g.rooted && !dest.join("project.godot").exists() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is the project's root"); }
-            for (f, n) in [("x100?", "100"), ("x0.01?", "0.01")] { if r.has(f) { let _ = writeln!(out, "likely saved at the wrong scale: import it scaled by {n}"); } }
-            credit(dest, &g.credit)?;
-            let _ = writeln!(out, "credit {}: {}", dest.join("CREDITS.md").display(), g.credit);
+            let (dest, ids) = a.words.split_last().ok_or("where to?")?;
+            let dest = Path::new(dest);
+            for w in ids.iter().chain(look.iter().flatten().map(|p| &p.id)) { get_one(a, &ix, &ix.rec(one(&ix, w)?), dest, out)?; }
         }
         "reject" | "unreject" => {
             need(1, "reject ID --why thing|look|size|broken|need [--note TEXT]")?;
@@ -167,6 +182,100 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
     Ok(0)
 }
 
+fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Result<(), String> {
+    let g = get::get(ix, r, dest, a.get("as"), a.on("force"))?;
+    for p in &g.copied { let _ = writeln!(out, "copied {}", p.display()); }
+    for p in &g.kept { let _ = writeln!(out, "already there {}", p.display()); }
+    for m in &g.missing { let _ = writeln!(out, "not found in the pack: {m}"); }
+    if !g.missing.is_empty() { let _ = writeln!(out, "  what it has: afk list {} -k texture", r.pack); }
+    if g.rooted && !dest.join("project.godot").exists() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is the project's root"); }
+    for (f, n) in [("x100?", "100"), ("x0.01?", "0.01")] { if r.has(f) { let _ = writeln!(out, "likely saved at the wrong scale: import it scaled by {n}"); } }
+    credit(dest, &g.credit)?;
+    let _ = writeln!(out, "credit {}: {}", dest.join("CREDITS.md").display(), g.credit);
+    Ok(())
+}
+/// The file of it a picture can be drawn from.
+fn picture(r: &Rec) -> Option<PathBuf> { full(r).into_iter().map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))) }
+fn draw(a: &Args, recs: &[Rec], out: &mut String) -> Result<(), String> {
+    let file = Path::new(a.get("out").ok_or("where to? -o FILE.png")?);
+    let cell = a.get("cell").map(|c| c.parse().ok().filter(|c| (48..=512).contains(c)).ok_or("--cell takes 48 to 512")).transpose()?.unwrap_or(160);
+    let back = art::back(a.get("on").unwrap_or("dark"))?;
+    let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
+    // reading large pictures takes memory, so only a few at a time
+    util::par(recs, util::threads().min(8), |r: &Rec| {
+        let go = || match picture(r) { None => Err("no PNG of it to show".to_string()), Some(p) => art::load(&p) };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())) {
+            Ok(p) => { let t = art::sprite(&p).map(|s| s.text(&p)).unwrap_or("nothing drawn in it".into()); (Some(p.shrunk(cell * 2)), t) }
+            Err(e) => (None, e),
+        }
+    }, |i, g| got[i] = g);
+    let mut tiles = Vec::new();
+    for (i, (r, (p, t))) in recs.iter().zip(got).enumerate() {
+        let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r));
+        tiles.push((format!("{:08x}", r.id), p));
+    }
+    let cols = (1600 / (cell + 6)).max(1);
+    std::fs::write(file, art::encode(&art::sheet(&tiles, cell, cols, &back))).map_err(|e| format!("{}: {e}", file.display()))?;
+    let _ = writeln!(out, "wrote {}", file.display());
+    Ok(())
+}
+const PAGE: usize = 96;
+fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
+    let ix = Index::open()?;
+    let mut f = filter(a, &ix)?;
+    if f.kind.is_none() { f.kind = Some("ui".into()); }
+    let n: usize = a.get("n").map(|s| s.parse().map_err(|_| format!("-n {s}: a number"))).transpose()?.unwrap_or(12);
+    let mut rows: Vec<u32> = Vec::new();
+    for w in &a.words {
+        let id = if w.len() == 8 && w.bytes().all(|b| b.is_ascii_hexdigit()) { ix.by_id(w) } else { vec![] };
+        if !id.is_empty() { rows.extend(id); continue; }
+        let r = ix.find(w, &f, n);
+        if r.verdict == "none" { let _ = writeln!(out, "no good match for {w}; showing the closest"); }
+        rows.extend(r.hits.iter().map(|h| h.rec));
+    }
+    if a.words.is_empty() {
+        let k = KINDS.iter().position(|x| Some(*x) == f.kind.as_deref()).unwrap_or(0) as u32;
+        let mut v: Vec<u32> = ix.in_pack(a.get("pack").unwrap_or("")).into_iter().filter(|r| search::keep(&ix.row(*r), &f, Some(k)) && !f.hide.contains(r)).collect();
+        // folder by folder, so a page holds things that belong together
+        v.sort_by_cached_key(|r| ix.rec(*r).paths.first().cloned());
+        let mut seen = std::collections::HashSet::new();
+        if !a.on("variants") { v.retain(|r| seen.insert(ix.row(*r).design)); }
+        rows = v;
+    } else if a.on("variants") {
+        let want: Vec<(u32, String)> = rows.iter().map(|r| (ix.row(*r).design, ix.rec(*r).pack)).collect();
+        let mut all = Vec::new();
+        for (d, pack) in want { let mut v: Vec<u32> = ix.in_pack(&pack).into_iter().filter(|r| ix.row(*r).design == d).collect(); v.sort(); all.extend(v); }
+        rows = all;
+    }
+    let mut seen = std::collections::HashSet::new();
+    rows.retain(|r| seen.insert(*r));
+    let from: usize = a.get("from").map(|s| s.parse().ok().filter(|n| *n > 0).ok_or("--from takes a number from 1")).transpose()?.unwrap_or(1) - 1;
+    let left = rows.len().saturating_sub(from + PAGE);
+    let recs: Vec<Rec> = rows.into_iter().skip(from).take(PAGE).map(|r| ix.rec(r)).collect();
+    if recs.is_empty() { return Err("nothing to show".into()); }
+    draw(a, &recs, out)?;
+    if left > 0 { let _ = writeln!(out, "{left} more: --from {}", from + PAGE + 1); }
+    Ok(())
+}
+fn board(a: &Args, out: &mut String) -> Result<(), String> {
+    let p = project::picks(project::find().as_deref(), a.words.first().map(|s| s.as_str()));
+    if p.is_empty() { out.push_str("nothing picked yet: afk pick ID --look NAME\n"); return Ok(()); }
+    let ix = Index::open()?;
+    let mut by: BTreeMap<&str, Vec<&project::Pick>> = BTreeMap::new();
+    for x in &p { by.entry(&x.look).or_default().push(x); }
+    let mut recs = Vec::new();
+    for (look, v) in by {
+        let _ = writeln!(out, "# {look}: {} picked, {} approved", v.len(), v.iter().filter(|x| x.approved).count());
+        for x in v {
+            let r = ix.by_id(&x.id).first().map(|n| ix.rec(*n));
+            let _ = writeln!(out, "{}{}{}", if x.approved { "yes  " } else { "     " }, r.as_ref().map(line).unwrap_or(format!("{}  {}  (gone from the index)", x.id, x.name)), if x.note.is_empty() { String::new() } else { format!("  -- {}", x.note) });
+            recs.extend(r);
+        }
+    }
+    if a.on("out") { draw(a, &recs, out)?; }
+    Ok(())
+}
+
 fn add(a: &Args, out: &mut String) -> Result<(), String> {
     let p = std::fs::canonicalize(&a.words[0]).map_err(|e| format!("{}: {e}", a.words[0]))?;
     if !p.is_dir() { return Err(format!("{} is not a folder", p.display())); }
@@ -197,6 +306,14 @@ fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
     if let Some(s) = a.get("size") { f.size = Some(range(s)?); }
     if let Some(t) = a.get("tris") { f.tris = Some(t.parse().map_err(|_| format!("tris {t}: a number"))?); }
     if !a.on("all") { for id in project::rejected(project::find().as_deref()) { f.hide.extend(ix.by_id(&id)); } }
+    if let Some(l) = a.get("like") {
+        // the approved picks say which packs fit; until there are any, all of them do
+        let p = project::picks(project::find().as_deref(), Some(l));
+        if p.is_empty() { return Err(format!("nothing is picked in {l}; see afk board")); }
+        let yes = p.iter().any(|x| x.approved);
+        let packs: std::collections::HashSet<String> = p.iter().filter(|x| x.approved || !yes).filter_map(|x| ix.by_id(&x.id).first().map(|n| ix.rec(*n).pack)).collect();
+        for k in packs { f.like.extend(ix.in_pack(&k)); }
+    }
     Ok(f)
 }
 
@@ -283,7 +400,7 @@ fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
         p = full(&r).into_iter().map(PathBuf::from).find(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["fbx", "glb", "gltf", "obj"].contains(&e.to_ascii_lowercase().as_str())))
             .ok_or_else(|| format!("{}: no fbx, glb, gltf or obj of it to fit to", r.name))?;
     }
-    let f = collider::run(&p, want, a.on("limbs"), scale)?;
+    let f = collider::run(&p, want, a.on("limbs"), a.on("still"), scale)?;
     if let Some(g) = a.get("godot") {
         let g = Path::new(g);
         if g.exists() && !a.on("force") { return Err(format!("{} is already there (--force to overwrite)", g.display())); }
@@ -306,6 +423,9 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if !r.also.is_empty() { let _ = writeln!(out, "  the same file is in: {}", r.also.replace(',', ", ")); }
     if !r.facts.textures.is_empty() { let _ = writeln!(out, "  textures: {}", r.facts.textures.replace(';', ", ")); }
     for p in full(r) { let _ = writeln!(out, "  {p}"); }
+    if matches!(r.kind.as_str(), "ui" | "texture") {
+        if let Some(Ok(p)) = picture(r).map(|p| art::load(&p)) { if let Some(s) = art::sprite(&p) { let _ = writeln!(out, "  {}", s.text(&p)); } }
+    }
     let mine = ix.by_id(&format!("{:08x}", r.id)).first().map(|n| ix.row(*n).design);
     let base = |n: &str| util::words(n).into_iter().filter(|w| !util::is_num(w) && !words::BROKEN.contains(&w.as_str())).collect::<Vec<_>>();
     let mut rel: Vec<u32> = ix.in_pack(&r.pack).into_iter().collect();
