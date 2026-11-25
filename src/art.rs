@@ -310,11 +310,12 @@ impl Sprite {
     }
 }
 
-const FONT: [u16; 16] = [0o75557, 0o26227, 0o71747, 0o71717, 0o55711, 0o74717, 0o74757, 0o71111, 0o75757, 0o75717, 0o75755, 0o65656, 0o34443, 0o65556, 0o74647, 0o74644];
+/// Five across, seven down, small letters: at this size a big B is easily read as an 8, and D as a 0.
+const FONT: [u64; 16] = [0o16212325312116, 0o04140404040416, 0o16210106102037, 0o36010116010136, 0o02061222370202, 0o37203601012116, 0o06102036212116, 0o37010204101010, 0o16212116212116, 0o16212117010214, 0o00001601172117, 0o20202631212136, 0o00001620202116, 0o01011523212117, 0o00001621372016, 0o06111034101010];
 fn write(p: &mut Pic, x: usize, y: usize, s: &str, k: usize, c: Px) {
     for (i, ch) in s.chars().enumerate() {
         let Some(d) = ch.to_digit(16) else { continue };
-        for r in 0..5 { for q in 0..3 { if FONT[d as usize] >> ((4 - r) * 3 + 2 - q) & 1 == 1 { p.fill(x + (i * 4 + q) * k, y + r * k, k, k, c); } } }
+        for r in 0..7 { for q in 0..5 { if FONT[d as usize] >> ((6 - r) * 6 + 4 - q) & 1 == 1 { p.fill(x + (i * 6 + q) * k, y + r * k, k, k, c); } } }
     }
 }
 /// A texture made smaller, or a normal map turned to the other handedness; what was done is said.
@@ -380,8 +381,9 @@ pub fn sheet(tiles: &[(String, Option<Pic>, bool)], cell: usize, cols: usize, ba
             Back::Pic(b) => for j in 0..cell { for k in 0..cell { let q = b.px[(j + b.h.saturating_sub(cell) / 2) % b.h * b.w + (k + b.w.saturating_sub(cell) / 2) % b.w]; o.px[(y + strip + j) * o.w + x + k] = [q[0], q[1], q[2], 255]; } },
         }
         let n = (i + 1).to_string();
-        write(&mut o, x + 2, y + 2, &n, 3, [255, 210, 80, 255]);
-        write(&mut o, x + 10 + n.len() * 12, y + 5, id, 2, [150, 156, 160, 255]);
+        write(&mut o, x + 2, y + 2, &n, 2, [255, 210, 80, 255]);
+        // a narrow tile has room for its number alone, which the list goes by
+        if x + 12 + n.len() * 12 + id.len() * 12 <= x + cell + gap { write(&mut o, x + 12 + n.len() * 12, y + 2, id, 2, [205, 210, 214, 255]); }
         if let Some(p) = p {
             let room = cell - 12;
             // small things may be drawn twice as large, never more, so sizes can still be compared a little
