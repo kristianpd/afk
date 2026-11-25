@@ -19,6 +19,12 @@ fn whole(a: &[f64], b: &[f64]) -> bool { form(a, b) && close(a[1], b[1]) && (8..
 /// One is the other's mirror image: what tells left from right is there, and is turned about.
 fn mirrored(a: &[f64], b: &[f64]) -> bool { let (x, y) = (a[11], b[11]); x.abs() > 0.004 && y.abs() > 0.004 && x * y < 0.0 }
 
+/// The same form drawn out again: faces split the other way, corners rounded off. Only for things of one name.
+fn redrawn(a: &[f64], b: &[f64]) -> bool {
+    let near = |k: usize, by: f64| (a[k] - b[k]).abs() <= by * a[k].abs().max(b[k].abs()) + 1e-5;
+    a[0] == b[0] && near(2, 0.03) && (3..6).all(|k| near(k, 2e-3)) && near(6, 5e-3)
+}
+
 /// How sure it is that two things are one.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub enum Is { Not, Unknown, Form, Same }
@@ -84,6 +90,13 @@ pub fn link(recs: &mut [Rec]) {
                 if form(of(*a), of(*b)) { let (x, y) = how(&recs[*a], &recs[*b], of(*a), of(*b)); pairs.push((*a, *b, x, y)); }
             }
         }
+    }
+    let mut named: HashMap<(String, u32), Vec<usize>> = HashMap::new();
+    for (i, c) in cores.iter().enumerate() { if let Some(Core::Form(v)) = c { if recs[i].kind == "model" && v[0] > 24.0 { named.entry((recs[i].name.to_lowercase(), v[0] as u32)).or_default().push(i); } } }
+    for v in named.values().filter(|v| v.len() > 1) {
+        for (k, a) in v.iter().enumerate().take(100) { for b in v[k + 1..].iter().take(100) {
+            if recs[*a].pack != recs[*b].pack && !form(of(*a), of(*b)) && redrawn(of(*a), of(*b)) { let (x, y) = how(&recs[*a], &recs[*b], of(*a), of(*b)); pairs.push((*a, *b, x, y)); }
+        } }
     }
     let mut links: HashMap<usize, BTreeMap<&str, Vec<usize>>> = HashMap::new();
     for (a, b, x, y) in pairs {
@@ -153,6 +166,12 @@ mod tests {
         link(&mut v);
         assert_eq!(v[0].kin, "burnt:00000009;copy:00000002;mirrored:00000006;recolour:00000003;resized:00000005;rigged:0000000b;turned:00000004");
         assert_eq!(v[10].kin, "mirrored:00000006;resized:00000005;unrigged:00000001,00000003,00000004,00000002");
+        // drawn out again for another pack: the faces are split otherwise
+        let again = |id: u32, name: &str, pack: &str, core: &str| Rec { name: name.into(), ..rec(id, pack, core, s, "c.png") };
+        let off = A.replace("2:0.5:0.3:", "2:0.508:0.3002:");
+        let mut w = vec![again(20, "Tub", "p", A), again(21, "tub", "q", &off), again(22, "Pail", "q", &off.replace("0.508", "0.493")), again(23, "Tub", "r", &off.replace("0.3002", "0.302")), again(24, "Tub", "p", &off.replace("0.508", "0.495"))];
+        link(&mut w);
+        assert_eq!((w[0].kin.as_str(), w[2].kin.as_str(), w[3].kin.as_str()), ("copy:00000015", "", ""), "only of its name, in another pack, and of the form");
         assert_eq!((v[6].kin.as_str(), v[7].kin.as_str(), v[9].kin.as_str()), ("", "copy:00000009", ""));
     }
 }

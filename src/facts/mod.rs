@@ -8,6 +8,7 @@ pub mod mat;
 pub mod media;
 pub mod motion;
 pub mod res;
+pub mod worn;
 pub mod solid;
 pub mod sound;
 use std::path::Path;
@@ -117,7 +118,9 @@ pub fn pics(path: &Path, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Pics
         c.pic(&c.texture(pack, t)?)
     }).collect()
 }
-fn shaped(path: &Path, f: Facts, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Facts {
+fn shaped(path: &Path, f: Facts, s: &mut solid::Solid, pack: &str, c: &godot::Cache) -> Facts {
+    worn::dress(s, path, pack, c);
+    let s = &*s;
     let pics = pics(path, s, pack, c);
     let f = Facts { core: solid::core(s).map(|c| c.iter().map(|x| format!("{x:.6}")).collect::<Vec<_>>().join(":")).unwrap_or_default(), ..f };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| solid::shape(s, &pics))) {
@@ -188,7 +191,7 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
     let go = || match ext {
         "fbx" => {
             let b = bytes(path)?;
-            let o = fbx::both(&b).map(|(f, s)| shaped(path, f, &s, pack, cache)).map_err(|e| e.to_string());
+            let o = fbx::both(&b).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)).map_err(|e| e.to_string());
             if what != "anim" { return o; }
             let f = o.unwrap_or_default();
             match fbx::motion(&b) {
@@ -197,14 +200,14 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
                 None => Err("nothing moves in it".into()),
             }
         }
-        "glb" | "gltf" => gltf::read(path).map(|f| match gltf::solid(path) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
-        "obj" => media::obj(path).map(|f| match solid(path, cache) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
+        "glb" | "gltf" => gltf::read(path).map(|f| match gltf::solid(path) { Ok(mut s) => shaped(path, f, &mut s, pack, cache), _ => f }),
+        "obj" => media::obj(path).map(|f| match solid(path, cache) { Ok(mut s) => shaped(path, f, &mut s, pack, cache), _ => f }),
         "tres" | "mat" => surface(path, pack, cache),
         "tscn" if what == "scene" => {
             if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big a scene".into()); }
             Ok(Facts { parts: godot::beside(&String::from_utf8_lossy(&bytes(path)?)).unwrap_or_default(), ..Default::default() })
         }
-        "tscn" => godot::read(path, cache).map(|f| match solid(path, cache) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
+        "tscn" => godot::read(path, cache).map(|f| match solid(path, cache) { Ok(mut s) => shaped(path, f, &mut s, pack, cache), _ => f }),
         _ => media::read(path, ext).map(|f| described(path, ext, f)),
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)) {

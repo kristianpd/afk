@@ -19,6 +19,7 @@ pub struct Cache {
     pics: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<Pic>>>>>>,
     guids: Mutex<HashMap<PathBuf, Arc<HashMap<String, PathBuf>>>>,
     solid: Mutex<HashMap<PathBuf, Arc<Vec<Surface>>>>,
+    worn: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<super::worn::List>>>>>>,
 }
 impl Cache {
     /// The file a model or material means by a texture's name.
@@ -48,6 +49,11 @@ impl Cache {
         let rank = |p: &Path| (!p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")), p.as_os_str().len());
         let m = self.textures.entry(pack.to_string()).or_default();
         if m.get(&stem).is_none_or(|o| rank(o) > rank(&p)) { m.insert(stem, p); }
+    }
+    /// The list of pictures a folder has; each is read once.
+    pub fn worn(&self, dir: &Path, get: impl FnOnce() -> Option<super::worn::List>) -> Option<Arc<super::worn::List>> {
+        let cell = self.worn.lock().unwrap_or_else(|e| e.into_inner()).entry(dir.to_path_buf()).or_default().clone();
+        cell.get_or_init(|| get().map(Arc::new)).clone()
     }
     /// The surfaces of a mesh file. Scenes share them, and one scene often uses one many times.
     fn surfaces(&self, p: &Path) -> Arc<Vec<Surface>> {

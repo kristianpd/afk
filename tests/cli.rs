@@ -112,6 +112,7 @@ fn what_is_missing_is_said() {
     let (_, after) = o.split_once("-- these do not:\n").unwrap();
     assert!(after.contains("SM_Prop_Crate_01") && after.contains("(no drop)"), "{o}");
     assert!(!o.lines().nth(1).unwrap().contains('('), "{o}");
+    assert!(!b.ok(&["find", "cavern enemy", "-n", "9"]).contains("not shown"), "what is shown is not said to be left out");
     let o = b.ok(&["find", "crate"]);
     assert!(o.starts_with("# crate: 2 match (model 1, sound 1)\n") && o.lines().nth(1).unwrap().contains("SM_Prop_Crate_01") && !o.contains("--"), "{o}");
     // a word like it is not the word

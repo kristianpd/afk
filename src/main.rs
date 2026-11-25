@@ -475,7 +475,8 @@ fn meshed(r: &Rec) -> Option<PathBuf> { ["fbx", "glb", "gltf", "tscn", "obj"].it
 fn surfaced(r: &Rec) -> Option<PathBuf> { built(r, "tres").or_else(|| built(r, "mat")) }
 fn solid(r: &Rec, c: &Cache) -> Result<(facts::solid::Solid, Vec<Option<std::sync::Arc<art::Pic>>>), String> {
     let f = meshed(r).ok_or("no file of it that can be drawn")?;
-    let s = facts::solid(&f, c)?;
+    let mut s = facts::solid(&f, c)?;
+    facts::worn::dress(&mut s, &f, &r.pack, c);
     let p = facts::pics(&f, &s, &r.pack, c);
     Ok((s, p))
 }
