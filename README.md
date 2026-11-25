@@ -1,0 +1,52 @@
+# afk, the asset finder kit
+
+Finds game assets in folders you already have, from the command line, fast enough for an agent to ask
+ten questions at once. It reads names, real sizes, triangle counts, colliders and sound lengths straight
+from the files. No server, no account, no engine, no model in the loop. Nothing in an asset file is run,
+and your libraries are never written to.
+
+```
+cargo install --path .
+afk add ~/Assets                     # a library; pack folders inside are found by themselves
+afk add ~/dev/mygame --game          # a game: what it already uses is marked
+afk index                            # searchable by name at once, then measured; safe to stop and rerun
+
+afk find "guard tower" "sandbag wall" "burnt truck"
+afk find "warehouse" -k model -s 15..40 -c        # 15 to 40 m, with a collider
+afk list castle-pack walls           # browse a pack, variants folded together
+afk show 32859b9c
+afk get 32859b9c art/towers          # the file, what it needs, and a credit line
+```
+
+One line a result: id, name, pack, width x height x depth, triangles, colliders, `twin` (an intact and a
+broken version exist), variants, builds, and the games that already use it. A question nothing answers
+well says so, shows the closest three and exits with 1.
+
+## What it knows
+
+| | |
+|---|---|
+| Size, triangles, colliders, LODs | `.fbx` (binary), `.glb` `.gltf`, `.tscn` with its mesh resources, `.obj` (no colliders) |
+| Length | `.wav` `.ogg` `.flac`, animation clips in `.fbx` and glTF |
+| Pixels | `.png` `.tga` `.jpg` |
+| Name only | `.prefab` `.uasset` `.blend` `.mp3` `.psd` fonts, materials and the rest |
+
+Builds of one model in one pack (`.fbx` + `.prefab` + `.tscn`) are one asset. `_01 _02 _03` are variants
+of one design and take one line. The same file shipped in several packs is listed once.
+`scale?` marks a pack whose models are far from life size, so its sizes are not to be trusted.
+
+## Files
+
+`$AFK_HOME`, else `~/.afk`:
+
+- `index.tsv`: one asset a line with every fact. `afk where` prints its path. Made for grep.
+- `index.bin`: the word index a search maps into memory. `packs.tsv`, `facts.tsv`: working files.
+- `sources.tsv`, `labels.tsv` (`afk label`), `synonyms.txt` (yours: one group of words a line).
+
+In a game, `.afk/log.tsv` holds what it rejected and wanted. Commit it. A folder with a `.afkignore` file is skipped.
+
+## Why not a database
+
+Two million assets: a search takes 13 to 20 ms from start to exit (87 ms when a word is on nearly every
+asset). SQLite FTS5 on the same records is faster when every word must match exactly (about 1 ms) and slower for
+the looser matching used here (5 to 425 ms), with a larger file.
