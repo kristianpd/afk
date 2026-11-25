@@ -1,7 +1,7 @@
 //! What a picture is like, worked out from its pixels: its colours by name, how light, how busy, whether it repeats,
 //! whether it is a colour chart for a whole pack, and which map of a material it is.
 use crate::art::{Pic, Px};
-pub const COLOURS: [&str; 13] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "brown", "beige", "white", "grey", "black"];
+pub const COLOURS: [&str; 15] = ["red", "orange", "yellow", "olive", "green", "teal", "blue", "navy", "purple", "pink", "brown", "beige", "white", "grey", "black"];
 
 #[derive(Debug, Default)]
 pub struct Look {
@@ -224,6 +224,16 @@ mod tests {
     use super::*;
     fn pic(w: usize, h: usize, f: impl Fn(usize, usize) -> Px) -> Pic { let mut p = Pic::new(w, h, [0; 4]); for y in 0..h { for x in 0..w { p.px[y * w + x] = f(x, y); } } p }
     fn grain(x: usize, y: usize) -> u8 { ((x * 73 ^ y * 151).wrapping_mul(2654435761) >> 11 & 31) as u8 }
+    #[test]
+    fn every_colour_named_is_in_the_list_and_every_one_listed_is_named() {
+        let mut seen = std::collections::BTreeSet::new();
+        for l in 0..=50 { for c in 0..=30 { for h in 0..180 {
+            let a = (h as f32 * 2.0).to_radians();
+            let (l, c) = (l as f32 / 50.0, c as f32 / 100.0);
+            seen.insert(name([l, c * a.cos(), c * a.sin()]));
+        } } }
+        assert_eq!(seen, COLOURS.into_iter().collect());
+    }
     #[test]
     fn everyday_colours() {
         for (c, n) in [([250, 250, 250], "white"), ([10, 10, 12], "black"), ([128, 128, 130], "grey"), ([200, 30, 30], "red"), ([240, 140, 20], "orange"), ([245, 220, 40], "yellow"),
