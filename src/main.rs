@@ -1,0 +1,348 @@
+//! afk, the asset finder kit: find game assets across local libraries from the command line.
+mod dir;
+#[cfg(test)]
+#[path = "../tests/fixture/mod.rs"]
+mod fixture;
+mod facts;
+mod get;
+mod index;
+mod project;
+mod search;
+mod util;
+mod words;
+use index::{Rec, Source, KINDS};
+use search::{Filter, Index};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use util::{home, json_str, singular};
+
+const HELP: &str = "afk, the asset finder kit
+
+  afk find \"guard tower\" \"sandbag wall\"   search; each quoted part is its own question
+      -k KIND      model anim sound ui texture material font scene vfx
+      -s 8..14     longest side in metres (8.. and ..14 work too)
+      -t 5000      at most this many triangles
+      -p WORDS     only packs whose name or label has these words
+      -c  has a collider     -b  has a broken twin     -g  already in a game
+      -n 5         results per question     --all  also show what this game rejected
+      --plain      no synonyms              --json
+  afk show ID...          everything known about an asset, with full paths
+  afk packs [WORDS]       the packs, what is in them, their labels
+  afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here)
+  afk get ID DEST         copy it and what it needs   (--as fbx, --force to overwrite)
+  afk reject ID --why R   hide it in this game: thing look size broken need   [--note TEXT]
+  afk unreject ID         show it again
+  afk want \"TEXT\"         note something no pack has
+  afk log                 what this game rejected and wanted
+
+  afk add FOLDER [--name N] [--game]   search this folder too (--game: a project that uses assets)
+  afk remove NAME         stop searching a folder; its files are not touched
+  afk sources             the folders
+  afk index [--names]     read what changed (--names: skip measuring)
+  afk label PACK WORDS    theme or style words for a pack
+  afk where               the index file: one asset a line, tab separated, made for grep
+";
+
+struct Args { words: Vec<String>, opts: HashMap<String, String> }
+impl Args {
+    fn parse(v: Vec<String>) -> Result<Args, String> {
+        let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name"];
+        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help"];
+        let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
+        while let Some(a) = it.next() {
+            if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
+            if a == "--" { rest = true; continue; }
+            let t = a.trim_start_matches('-');
+            let (k, inline) = match t.split_once('=') { Some((k, v)) => (long(k), Some(v.to_string())), None => (long(t), None) };
+            if takes.contains(&k.as_str()) {
+                let v = inline.or_else(|| it.next()).ok_or(format!("{a} needs a value"))?;
+                opts.insert(k, v);
+            } else if flags.contains(&k.as_str()) { opts.insert(k, String::new()); }
+            else { return Err(format!("no option {a}; see afk help")); }
+        }
+        Ok(Args { words, opts })
+    }
+    fn on(&self, k: &str) -> bool { self.opts.contains_key(k) }
+    fn get(&self, k: &str) -> Option<&str> { self.opts.get(k).map(|s| s.as_str()) }
+}
+
+fn main() {
+    // a reader that stops early (head) is not an error
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut v: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = if v.is_empty() { "help".into() } else { v.remove(0) };
+    let mut out = String::new();
+    let r = Args::parse(v).and_then(|a| if a.on("help") { out.push_str(HELP); Ok(0) } else { run(&cmd, &a, &mut out) });
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(out.as_bytes());
+    match r {
+        Ok(c) => std::process::exit(c),
+        Err(e) => { eprintln!("afk: {e}"); std::process::exit(2); }
+    }
+}
+
+fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
+    let need = |n: usize, what: &str| if a.words.len() < n { Err(format!("usage: afk {what}")) } else { Ok(()) };
+    match cmd {
+        "help" | "--help" | "-h" => out.push_str(HELP),
+        "version" | "--version" | "-V" => { let _ = writeln!(out, "afk {}", env!("CARGO_PKG_VERSION")); }
+        "add" => { need(1, "add FOLDER [--name N] [--game]")?; add(a, out)?; }
+        "remove" => {
+            need(1, "remove NAME")?;
+            let mut s = index::sources();
+            let n = s.len();
+            s.retain(|s| s.name != a.words[0]);
+            if s.len() == n { return Err(format!("no source called {}; see afk sources", a.words[0])); }
+            index::save_sources(&s).map_err(|e| e.to_string())?;
+            let _ = writeln!(out, "removed {}; run afk index to drop it from the results", a.words[0]);
+        }
+        "sources" => for s in index::sources() { let _ = writeln!(out, "{}\t{}\t{}", s.name, if s.game { "game" } else { "library" }, s.path.display()); },
+        "index" => index::run(!a.on("names"))?,
+        "find" => { need(1, "find \"what you need\"")?; return find(a, out); }
+        "show" => {
+            need(1, "show ID...")?;
+            let ix = Index::open()?;
+            for w in &a.words { let r = ix.rec(one(&ix, w)?); show(&ix, &r, a.on("json"), out); }
+        }
+        "packs" => packs(a, out)?,
+        "list" | "ls" => { need(1, "list PACK [WORDS]")?; list(a, out)?; }
+        "get" => {
+            need(2, "get ID DEST")?;
+            let ix = Index::open()?;
+            let r = ix.rec(one(&ix, &a.words[0])?);
+            let dest = Path::new(&a.words[1]);
+            let g = get::get(&ix, &r, dest, a.get("as"), a.on("force"))?;
+            for p in &g.copied { let _ = writeln!(out, "copied {}", p.display()); }
+            for p in &g.kept { let _ = writeln!(out, "already there {}", p.display()); }
+            for m in &g.missing { let _ = writeln!(out, "not found in the pack: {m}"); }
+            credit(dest, &g.credit)?;
+            let _ = writeln!(out, "credit {}: {}", dest.join("CREDITS.md").display(), g.credit);
+        }
+        "reject" | "unreject" => {
+            need(1, "reject ID --why thing|look|size|broken|need [--note TEXT]")?;
+            let ix = Index::open()?;
+            let r = ix.rec(one(&ix, &a.words[0])?);
+            let why = a.get("why").unwrap_or("");
+            if cmd == "reject" && !project::REASONS.contains(&why) { return Err(format!("say why: --why {}", project::REASONS.join("|"))); }
+            let p = project::note(cmd, &format!("{:08x}", r.id), &r.name, why, a.get("note").unwrap_or(""))?;
+            let _ = writeln!(out, "{cmd}ed {} in {}", r.name, p.display());
+        }
+        "want" => {
+            need(1, "want \"TEXT\"")?;
+            let p = project::note("want", "", "", "", &a.words.join(" "))?;
+            let _ = writeln!(out, "noted in {}", p.display());
+        }
+        "log" => if let Some(p) = project::find() { out.push_str(&std::fs::read_to_string(p.join("log.tsv")).unwrap_or_default()); },
+        "label" => {
+            need(2, "label PACK WORDS")?;
+            let mut l = index::labels();
+            l.insert(a.words[0].clone(), a.words[1..].join(" ").replace(['\t', '\n'], " "));
+            let t: String = l.iter().map(|(a, b)| format!("{a}\t{b}\n")).collect();
+            util::write_atomic(&home().join("labels.tsv"), t.as_bytes()).map_err(|e| e.to_string())?;
+            let _ = writeln!(out, "{}: {}; run afk index --names to use it", a.words[0], a.words[1..].join(" "));
+        }
+        // rebuild index.bin from an index.tsv (used to test very large libraries without very large libraries)
+        "rebuild" => {
+            let t = std::fs::read_to_string(home().join("index.tsv")).map_err(|e| e.to_string())?;
+            let recs: Vec<Rec> = t.lines().filter(|l| !l.starts_with('#')).filter_map(Rec::parse).collect();
+            let folders: Vec<String> = recs.iter().map(|r| r.paths[0].rsplit_once('/').map(|x| x.0).unwrap_or("").replacen(r.pack.as_str(), "", 1)).collect();
+            let _ = writeln!(out, "{} assets", index::store(&recs, &folders, &index::labels())?);
+        }
+        "where" => { let _ = writeln!(out, "{}", home().join("index.tsv").display()); }
+        _ => return Err(format!("no command {cmd}; see afk help")),
+    }
+    Ok(0)
+}
+
+fn add(a: &Args, out: &mut String) -> Result<(), String> {
+    let p = std::fs::canonicalize(&a.words[0]).map_err(|e| format!("{}: {e}", a.words[0]))?;
+    if !p.is_dir() { return Err(format!("{} is not a folder", p.display())); }
+    let name = a.get("name").map(|s| s.to_string()).unwrap_or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "root".into()));
+    if name.contains(['\t', '\n', '/']) { return Err("a name cannot hold a tab or a slash".into()); }
+    let mut s = index::sources();
+    if let Some(o) = s.iter().find(|o| o.name == name && o.path != p) { return Err(format!("{name} is already {}; pass --name", o.path.display())); }
+    s.retain(|o| o.path != p);
+    s.push(Source { name: name.clone(), game: a.on("game"), path: p.clone() });
+    index::save_sources(&s).map_err(|e| e.to_string())?;
+    let _ = writeln!(out, "added {name}: {}; now run afk index", p.display());
+    Ok(())
+}
+
+fn range(s: &str) -> Result<(f32, f32), String> {
+    let bad = || format!("size {s}: write 8..14, 8.. or ..14");
+    let n = |t: &str, d: f32| if t.is_empty() { Ok(d) } else { t.trim_end_matches('m').parse().map_err(|_| bad()) };
+    let (x, y) = s.split_once("..").ok_or_else(bad)?;
+    Ok((n(x, 0.0)?, n(y, f32::MAX)?))
+}
+fn kind(a: &Args) -> Result<Option<String>, String> {
+    let Some(k) = a.get("kind") else { return Ok(None) };
+    let k = match k.trim_end_matches('s') { "audio" => "sound", "animation" => "anim", "sprite" | "icon" | "ui" => "ui", k => k }.to_string();
+    if KINDS.contains(&k.as_str()) { Ok(Some(k)) } else { Err(format!("no kind {k}; kinds are {}", KINDS.join(" "))) }
+}
+fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
+    let mut f = Filter { kind: kind(a)?, collider: a.on("collider"), twin: a.on("twin"), in_game: a.on("in-game"), plain: a.on("plain"), pack: a.get("pack").map(|s| s.into()), ..Default::default() };
+    if let Some(s) = a.get("size") { f.size = Some(range(s)?); }
+    if let Some(t) = a.get("tris") { f.tris = Some(t.parse().map_err(|_| format!("tris {t}: a number"))?); }
+    if !a.on("all") { for id in project::rejected(project::find().as_deref()) { f.hide.extend(ix.by_id(&id)); } }
+    Ok(f)
+}
+
+fn find(a: &Args, out: &mut String) -> Result<i32, String> {
+    let ix = Index::open()?;
+    let f = filter(a, &ix)?;
+    let n: usize = a.get("n").map(|s| s.parse().map_err(|_| format!("-n {s}: a number"))).transpose()?.unwrap_or(5);
+    // quoted parts are separate questions; a bare `find guard tower` is one
+    let split = a.words.iter().any(|w| w.contains(' ')) || a.words.len() == 1;
+    let qs: Vec<String> = if split { a.words.clone() } else { vec![a.words.join(" ")] };
+    let mut any = false;
+    if a.on("json") { out.push('['); }
+    for (i, q) in qs.iter().enumerate() {
+        let r = ix.find(q, &f, n);
+        any |= r.verdict != "none";
+        if a.on("json") {
+            let _ = write!(out, "{}{{\"question\":{},\"match\":{},\"unknown\":[{}],\"results\":[", if i > 0 { "," } else { "" }, json_str(q), json_str(r.verdict), r.unknown.iter().map(|u| json_str(u)).collect::<Vec<_>>().join(","));
+            for (k, h) in r.hits.iter().enumerate() { let _ = write!(out, "{}{}", if k > 0 { "," } else { "" }, json(&ix.rec(h.rec), Some(h.score))); }
+            out.push_str("]}");
+            continue;
+        }
+        let head = match r.verdict { "none" if r.hits.is_empty() => "nothing matches".into(), "none" => "no good match; closest:".into(), v => format!("{v} match, {} designs", r.designs) };
+        let _ = writeln!(out, "{}# {q}: {head}{}", if i > 0 { "\n" } else { "" }, if r.unknown.is_empty() { String::new() } else { format!("  (no asset has: {})", r.unknown.join(", ")) });
+        for h in &r.hits { let _ = writeln!(out, "{}", line(&ix.rec(h.rec))); }
+    }
+    if a.on("json") { out.push_str("]\n"); }
+    Ok(if any { 0 } else { 1 })
+}
+
+fn metres(f: &facts::Facts) -> Option<String> {
+    if f.size == [0.0; 3] { return None; }
+    let n = |x: f32| if x >= 10.0 { format!("{x:.0}") } else if x >= 0.1 { format!("{x:.1}") } else { format!("{x:.2}") };
+    Some(format!("{}x{}x{}m", n(f.size[0]), n(f.size[1]), n(f.size[2])))
+}
+/// What an agent needs to choose, and no more. Width x height x depth.
+fn line(r: &Rec) -> String {
+    let f = &r.facts;
+    let mut s = format!("{:08x}  {}  {}", r.id, r.name, r.pack);
+    let mut put = |t: String| { s.push_str("  "); s.push_str(&t); };
+    if r.kind != "model" { put(r.kind.clone()); }
+    if let Some(m) = metres(f) { put(m); }
+    if f.tris > 0 { put(if f.tris >= 1000 { format!("{:.1}k tri", f.tris as f32 / 1000.0) } else { format!("{} tri", f.tris) }); }
+    if !f.colliders.is_empty() { put(format!("col: {}", f.colliders)); }
+    if f.lods > 1 { put(format!("{} lods", f.lods)); }
+    if f.ms > 0 { put(format!("{:.1}s", f.ms as f32 / 1000.0)); }
+    if f.px[0] > 0 { put(format!("{}x{}px", f.px[0], f.px[1])); }
+    if !r.flags.is_empty() { put(r.flags.clone()); }
+    if r.variants > 1 { put(format!("{} variants", r.variants)); }
+    if r.kind == "model" { put(format!("[{}]", r.builds)); }
+    if !r.games.is_empty() { put(format!("in game: {}", r.games)); }
+    s
+}
+fn full(r: &Rec) -> Vec<String> {
+    let root: HashMap<String, PathBuf> = index::sources().into_iter().map(|s| (s.name, s.path)).collect();
+    r.paths.iter().map(|p| root.get(&r.src).map(|b| b.join(p).display().to_string()).unwrap_or(p.clone())).collect()
+}
+fn json(r: &Rec, score: Option<f32>) -> String {
+    let f = &r.facts;
+    let l = |v: Vec<&str>| v.iter().filter(|s| !s.is_empty()).map(|s| json_str(s)).collect::<Vec<_>>().join(",");
+    let paths = full(r);
+    format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"paths\":[{}]}}",
+        r.id, json_str(&r.kind), json_str(&r.name), json_str(&r.pack), score.map(|s| format!("\"score\":{s:.2},")).unwrap_or_default(), f.size[0], f.size[1], f.size[2], f.tris,
+        json_str(&f.colliders), f.lods, f.ms, f.px[0], f.px[1], r.variants, l(r.flags.split(' ').collect()), l(r.builds.split(' ').collect()), l(r.games.split(',').collect()),
+        l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(paths.iter().map(|s| s.as_str()).collect()))
+}
+fn one(ix: &Index, id: &str) -> Result<u32, String> {
+    match ix.by_id(id)[..] {
+        [] => Err(format!("no asset {id}")),
+        [r] => Ok(r),
+        ref many => Err(format!("{id} could be:\n{}", many.iter().take(20).map(|r| line(&ix.rec(*r))).collect::<Vec<_>>().join("\n"))),
+    }
+}
+fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
+    if as_json { let _ = writeln!(out, "{}", json(r, None)); return; }
+    let _ = writeln!(out, "{}", line(r));
+    if r.has("scale?") { out.push_str("  scale?  most models of this pack are far from life size; the engine may need a scale factor\n"); }
+    if r.has("unmeasured") { out.push_str("  unmeasured  its file could not be read for a size\n"); }
+    if !r.also.is_empty() { let _ = writeln!(out, "  the same file is in: {}", r.also.replace(',', ", ")); }
+    if !r.facts.textures.is_empty() { let _ = writeln!(out, "  textures: {}", r.facts.textures.replace(';', ", ")); }
+    for p in full(r) { let _ = writeln!(out, "  {p}"); }
+    let mine = ix.by_id(&format!("{:08x}", r.id)).first().map(|n| ix.row(*n).design);
+    let base = |n: &str| util::words(n).into_iter().filter(|w| !util::is_num(w) && !words::BROKEN.contains(&w.as_str())).collect::<Vec<_>>();
+    let mut rel: Vec<u32> = ix.in_pack(&r.pack).into_iter().collect();
+    rel.sort();
+    let mut kin = Vec::new();
+    for n in rel {
+        let o = ix.rec(n);
+        if o.id != r.id && o.kind == r.kind && o.pack == r.pack && (Some(ix.row(n).design) == mine || base(&o.name) == base(&r.name)) { kin.push(o); }
+    }
+    for o in kin.iter().take(20) { let _ = writeln!(out, "  related {}", line(o)); }
+    if kin.len() > 20 { let _ = writeln!(out, "  and {} more", kin.len() - 20); }
+}
+
+fn pack_table() -> Vec<[String; 3]> {
+    let t = std::fs::read_to_string(home().join("packs.tsv")).unwrap_or_default();
+    t.lines().map(|l| { let mut c = l.split('\t').map(|s| s.to_string()); [c.next().unwrap_or_default(), c.next().unwrap_or_default(), c.next().unwrap_or_default()] }).collect()
+}
+fn matching(words: &[String]) -> Vec<[String; 3]> {
+    let want: Vec<String> = words.iter().flat_map(|w| util::words(w)).map(|w| singular(&w)).collect();
+    pack_table().into_iter().filter(|p| {
+        let have: Vec<String> = util::words(&p[0]).into_iter().chain(util::words(&p[2])).map(|w| singular(&w)).collect();
+        want.iter().all(|w| have.iter().any(|h| h.starts_with(w.as_str())))
+    }).collect()
+}
+fn packs(a: &Args, out: &mut String) -> Result<(), String> {
+    Index::open()?;
+    for p in matching(&a.words) { let _ = writeln!(out, "{}  {}{}", p[0], p[1], if p[2].is_empty() { String::new() } else { format!("  ({})", p[2]) }); }
+    Ok(())
+}
+/// A pack as a short catalogue: one line a folder, numbered variants folded into one entry.
+fn list(a: &Args, out: &mut String) -> Result<(), String> {
+    let ix = Index::open()?;
+    let m = matching(&a.words[..1]);
+    let pack = match m.iter().find(|p| p[0] == a.words[0]).or(if m.len() == 1 { m.first() } else { None }) {
+        Some(p) => p[0].clone(),
+        None if m.is_empty() => return Err(format!("no pack matches {}", a.words[0])),
+        None => { let _ = writeln!(out, "which one?"); for p in m { let _ = writeln!(out, "{}  {}", p[0], p[1]); } return Ok(()); }
+    };
+    let k = kind(a)?;
+    let want: Vec<String> = a.words[1..].iter().flat_map(|w| util::words(w)).map(|w| singular(&w)).collect();
+    let mut rows: Vec<u32> = ix.in_pack(&pack).into_iter().collect();
+    rows.sort();
+    let mut by: BTreeMap<String, Vec<(u32, Rec, u32)>> = BTreeMap::new(); // folder -> design, first, count
+    for n in rows {
+        let r = ix.rec(n);
+        if r.pack != pack && !r.also.split(',').any(|p| p == pack) { continue; }
+        match &k { Some(k) => if *k != r.kind { continue; }, None => if matches!(r.kind.as_str(), "texture" | "material") { continue; } }
+        let have: Vec<String> = util::words(&format!("{} {}", r.name, r.paths[0])).into_iter().map(|w| singular(&w)).collect();
+        if !want.iter().all(|w| have.contains(w)) { continue; }
+        let dirs: Vec<&str> = r.paths[0].split('/').rev().skip(1).filter(|d| !words::FOLDERS.contains(&d.to_ascii_lowercase().as_str()) && **d != pack).take(1).collect();
+        let place = format!("{}{}", if r.kind == "model" { String::new() } else { format!("{}: ", r.kind) }, dirs.first().unwrap_or(&"top"));
+        let d = ix.row(n).design;
+        let v = by.entry(place).or_default();
+        match v.iter_mut().find(|x| x.0 == d) { Some(x) => x.2 += 1, None => v.push((d, r, 1)) }
+    }
+    let total: usize = by.values().map(|v| v.len()).sum();
+    let _ = writeln!(out, "# {pack}: {total} designs");
+    for (place, v) in by {
+        let items: Vec<String> = v.iter().map(|(_, r, n)| {
+            let nm = r.name.trim_start_matches("SM_").trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+            let mut s = if nm.is_empty() { r.name.clone() } else { nm.to_string() };
+            if *n > 1 { let _ = write!(s, " x{n}"); }
+            if let Some(m) = metres(&r.facts) { let _ = write!(s, " {}", m.trim_end_matches('m')); }
+            if r.facts.ms > 0 { let _ = write!(s, " {:.1}s", r.facts.ms as f32 / 1000.0); }
+            if r.has("twin") { s.push_str(" twin"); }
+            if !r.games.is_empty() { s.push_str(" in-game"); }
+            s
+        }).collect();
+        let _ = writeln!(out, "{place}: {}", items.join(", "));
+    }
+    Ok(())
+}
+fn credit(dest: &Path, l: &str) -> Result<(), String> {
+    let p = dest.join("CREDITS.md");
+    let t = std::fs::read_to_string(&p).unwrap_or_default();
+    if t.lines().any(|x| x == l) { return Ok(()); }
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let sep = if t.is_empty() || t.ends_with('\n') { "" } else { "\n" };
+    std::fs::write(&p, format!("{t}{sep}{l}\n")).map_err(|e| e.to_string())
+}

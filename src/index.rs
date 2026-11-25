@@ -1,0 +1,522 @@
+//! Building the index: walk the sources, group files into assets, read facts, write the files a search uses.
+//!
+//! `index.tsv`  one asset a line, made to be grepped
+//! `index.bin`  a word index over it, memory mapped by a search
+//! `facts.tsv`  measured facts per file, so a re-index only opens what changed
+use crate::facts::{self, fbx, godot, Facts};
+use crate::util::*;
+use crate::words;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
+use std::time::Instant;
+
+pub struct Source { pub name: String, pub game: bool, pub path: PathBuf }
+pub fn sources() -> Vec<Source> {
+    let t = std::fs::read_to_string(home().join("sources.tsv")).unwrap_or_default();
+    t.lines().filter_map(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        (c.len() >= 3).then(|| Source { name: c[0].into(), game: c[1] == "game", path: c[2].into() })
+    }).collect()
+}
+pub fn save_sources(s: &[Source]) -> std::io::Result<()> {
+    std::fs::create_dir_all(home())?;
+    let t: String = s.iter().map(|s| format!("{}\t{}\t{}\n", s.name, if s.game { "game" } else { "library" }, s.path.display())).collect();
+    write_atomic(&home().join("sources.tsv"), t.as_bytes())
+}
+
+pub const KINDS: &[&str] = &["model", "anim", "sound", "ui", "texture", "material", "font", "scene", "vfx"];
+struct File { src: usize, rel: String, size: u64, mtime: u64 }
+
+/// Every asset file below `root`. Folder listings run on many threads, which is what makes a network share bearable.
+fn walk(src: usize, root: &Path) -> Vec<File> {
+    let todo = Mutex::new((vec![(root.to_path_buf(), Vec::<(String, bool)>::new())], 0usize));
+    let (cv, out) = (Condvar::new(), Mutex::new(Vec::new()));
+    std::thread::scope(|s| {
+        for _ in 0..threads().max(8) * 2 {
+            s.spawn(|| loop {
+                let (dir, ignore) = {
+                    let mut g = todo.lock().unwrap();
+                    loop {
+                        if let Some(d) = g.0.pop() { g.1 += 1; break d; }
+                        if g.1 == 0 { return; }
+                        g = cv.wait(g).unwrap();
+                    }
+                };
+                let (mut dirs, mut files) = (Vec::new(), Vec::new());
+                let entries = crate::dir::list(&dir);
+                let mut ignore = ignore;
+                if entries.iter().any(|e| e.name == ".gitignore") {
+                    ignore.extend(gitignore(&std::fs::read_to_string(dir.join(".gitignore")).unwrap_or_default()));
+                }
+                if !entries.iter().any(|e| e.name == ".gdignore" || e.name == ".afkignore") {
+                    let base = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+                    for e in entries {
+                        let name = e.name;
+                        if e.dir {
+                            let skip = name.starts_with(['.', '#', '@']) || (name.starts_with('_') && dir == root)
+                                || matches!(name.as_str(), "node_modules" | "Library" | "Temp" | "target" | "__MACOSX");
+                            if !skip && !ignored(&ignore, &name, true) { dirs.push((dir.join(&name), ignore.clone())); }
+                        } else if !name.starts_with("._") && ext(&name).is_some_and(wanted) && !ignored(&ignore, &name, false) {
+                            let rel = if base.is_empty() { name } else { format!("{base}/{name}") };
+                            if !rel.contains(['\t', '\n', '|']) { files.push(File { src, rel, size: e.size, mtime: e.mtime }); }
+                        }
+                    }
+                }
+                if !files.is_empty() { out.lock().unwrap().extend(files); }
+                let mut g = todo.lock().unwrap();
+                g.0.extend(dirs);
+                g.1 -= 1;
+                cv.notify_all();
+            });
+        }
+    });
+    let mut v = out.into_inner().unwrap();
+    v.sort_by(|a, b| a.rel.cmp(&b.rel));
+    v
+}
+/// The simple part of .gitignore: plain names, `dir/`, `*.ext`. Patterns with a path inside are left alone.
+fn gitignore(t: &str) -> Vec<(String, bool)> {
+    t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', '!'])).filter_map(|l| {
+        let dir = l.ends_with('/');
+        let n = l.trim_matches('/');
+        (!n.contains('/') && (!n.contains('*') || (n.starts_with("*.") && !n[1..].contains('*')))).then(|| (n.to_string(), dir))
+    }).collect()
+}
+fn ignored(p: &[(String, bool)], name: &str, dir: bool) -> bool {
+    p.iter().any(|(n, d)| (!d || dir) && (n == name || n.strip_prefix('*').is_some_and(|e| name.ends_with(e))))
+}
+fn ext(name: &str) -> Option<&str> { name.rsplit_once('.').map(|(_, e)| e) }
+fn wanted(e: &str) -> bool { ext_kind(&e.to_ascii_lowercase()).is_some() }
+fn ext_kind(e: &str) -> Option<&'static str> {
+    Some(match e {
+        "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab" | "blend" | "uasset" => "model",
+        "wav" | "ogg" | "mp3" | "flac" => "sound",
+        "png" | "tga" | "jpg" | "jpeg" | "svg" | "psd" | "webp" | "exr" | "hdr" => "texture",
+        "ttf" | "otf" => "font",
+        "tres" | "mat" | "material" => "material",
+        _ => return None,
+    })
+}
+fn kind_of(rel: &str, e: &str) -> &'static str {
+    let k = ext_kind(e).unwrap_or("model");
+    let low = rel.to_ascii_lowercase();
+    let dirs: Vec<&str> = low.split('/').rev().skip(1).collect();
+    let has = |l: &[&str]| dirs.iter().any(|d| l.contains(d));
+    let base = low.rsplit('/').next().unwrap_or("");
+    match k {
+        "texture" if has(&["ui", "sprites", "icons", "hud", "interface", "gui"]) => "ui",
+        "model" if e == "fbx" && (has(&["animation", "animations", "anims"]) || base.starts_with("a_") || base.contains('@')) => "anim",
+        "model" if matches!(e, "tscn" | "prefab") && (has(&["vfx", "particles", "fx"]) || base.starts_with("fx_")) => "vfx",
+        "model" if matches!(e, "tscn" | "prefab") && has(&["scenes", "demo", "demos", "maps", "levels"]) => "scene",
+        "model" if e == "uasset" => match base.split('_').next() { Some("t") => "texture", Some("s" | "sc") => "sound", Some("a" | "am" | "bs") => "anim", Some("m" | "mi" | "mf") => "material", _ => "model" },
+        k => k,
+    }
+}
+
+/// The name an asset goes by, whichever file it came from, and whether this file is only its collision shape.
+fn stem(base: &str) -> (String, bool) {
+    let (mut s, mut col) = (base.rsplit_once('.').map(|(a, _)| a).unwrap_or(base).to_string(), false);
+    loop {
+        let low = s.to_ascii_lowercase();
+        if let Some(i) = low.rfind("_lod") {
+            if i > 0 && low[i + 4..].bytes().all(|b| b.is_ascii_digit() || b == b'_') { s.truncate(i); continue; }
+        }
+        if let Some(t) = ["_collision", "_collider", "_convex", "_col"].iter().find(|t| low.ends_with(**t) && low.len() > t.len()) {
+            s.truncate(s.len() - t.len());
+            col = true;
+            continue;
+        }
+        if ["ucx_", "ubx_"].iter().any(|t| low.starts_with(t)) { s.drain(..4); col = true; continue; }
+        return (s, col);
+    }
+}
+fn bare(s: &str) -> String {
+    let low = s.to_lowercase();
+    ["sm_", "sk_"].iter().find_map(|p| low.strip_prefix(p)).unwrap_or(&low).to_string()
+}
+/// Numbered variants are one design: `Barrel_01`, `Barrel_02` -> `barrel`.
+fn design(name: &str) -> String {
+    let w: Vec<String> = crate::util::words(&bare(name)).into_iter().collect();
+    let keep: Vec<&str> = w.iter().map(|s| s.as_str()).filter(|s| !is_num(s) && *s != "preset").collect();
+    if keep.is_empty() { bare(name) } else { keep.join(" ") }
+}
+
+#[derive(Default, Clone)]
+pub struct Rec {
+    pub id: u32, pub kind: String, pub name: String, pub pack: String, pub facts: Facts, pub flags: String, pub builds: String,
+    pub variants: u32, pub also: String, pub games: String, pub src: String, pub paths: Vec<String>,
+}
+impl Rec {
+    /// Column order of index.tsv; its first line repeats it.
+    pub const HEAD: &'static str = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths";
+    pub fn line(&self) -> String {
+        let f = &self.facts;
+        let n = |x: f32| if x > 0.0 { format!("{x:.2}") } else { String::new() };
+        let u = |x: u32| if x > 0 { x.to_string() } else { String::new() };
+        let px = if f.px[0] > 0 { format!("{}x{}", f.px[0], f.px[1]) } else { String::new() };
+        [format!("{:08x}", self.id), self.kind.clone(), self.name.clone(), self.pack.clone(), n(f.size[0]), n(f.size[1]), n(f.size[2]), u(f.tris),
+            f.colliders.clone(), u(f.lods), u(f.ms), px, u(self.variants), self.flags.clone(), self.builds.clone(), self.games.clone(),
+            self.also.clone(), self.src.clone(), f.textures.clone(), self.paths.join("|")].join("\t")
+    }
+    pub fn parse(l: &str) -> Option<Rec> {
+        let c: Vec<&str> = l.trim_end_matches('\n').split('\t').collect();
+        if c.len() < 20 { return None; }
+        let f = |i: usize| c[i].parse().unwrap_or(0.0);
+        let u = |i: usize| c[i].parse().unwrap_or(0);
+        let px = c[11].split_once('x').map(|(a, b)| [a.parse().unwrap_or(0), b.parse().unwrap_or(0)]).unwrap_or([0, 0]);
+        Some(Rec { id: u32::from_str_radix(c[0], 16).ok()?, kind: c[1].into(), name: c[2].into(), pack: c[3].into(),
+            facts: Facts { size: [f(4), f(5), f(6)], tris: u(7), colliders: c[8].into(), lods: u(9), ms: u(10), px, textures: c[18].into(), err: String::new() },
+            variants: u(12), flags: c[13].into(), builds: c[14].into(), games: c[15].into(), also: c[16].into(), src: c[17].into(),
+            paths: c[19].split('|').map(|s| s.into()).collect() })
+    }
+    pub fn has(&self, flag: &str) -> bool { self.flags.split(' ').any(|f| f == flag) }
+}
+
+struct Group { src: usize, kind: &'static str, pack: String, name: String, files: Vec<usize>, col: bool, tex: u32 }
+
+fn pack_of(s: &Source, rel: &str) -> String {
+    if s.game { return s.name.clone(); }
+    let mut c = rel.split('/');
+    let (a, b, third) = (c.next().unwrap_or(""), c.next(), c.next());
+    match (b, third) {
+        (Some(b), Some(_)) if words::KIND_DIRS.contains(&a.to_ascii_lowercase().as_str()) => b.into(),
+        (Some(_), _) => a.into(),
+        _ => s.name.clone(),
+    }
+}
+
+fn group(src: &[Source], files: &[File]) -> Vec<Group> {
+    let mut by: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<Group> = Vec::new();
+    let mut cols = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        let (dir, base) = f.rel.rsplit_once('/').unwrap_or(("", &f.rel));
+        let e = ext(base).unwrap_or("").to_ascii_lowercase();
+        let kind = kind_of(&f.rel, &e);
+        let (name, col) = stem(base);
+        let pack = pack_of(&src[f.src], &f.rel);
+        // the builds of one model sit in different folders; same-named sounds and pictures in two folders are two things
+        let place = if matches!(kind, "model" | "vfx") { "" } else { dir };
+        let key = format!("{}\0{}\0{}\0{}\0{}", src[f.src].name, pack, kind, place, bare(&name));
+        if col && kind == "model" { cols.push((key, i)); continue; }
+        let g = *by.entry(key).or_insert_with(|| {
+            out.push(Group { src: f.src, kind, pack, name, files: vec![], col: false, tex: 0 });
+            out.len() - 1
+        });
+        out[g].files.push(i);
+        if e == "tscn" || e == "fbx" { out[g].tex += 1; }
+    }
+    for (k, i) in cols { if let Some(g) = by.get(&k) { out[*g].col = true; out[*g].files.push(i); } }
+    out
+}
+
+pub fn run(read_facts: bool) -> Result<(), String> {
+    let src = sources();
+    if src.is_empty() { return Err("no folders yet: afk add <folder>".into()); }
+    let t0 = Instant::now();
+    let mut files = Vec::new();
+    for (i, s) in src.iter().enumerate() {
+        if !s.path.is_dir() {
+            return Err(format!("{} is not there ({}). Connect it, or take it out with: afk remove {}", s.path.display(), s.name, s.name));
+        }
+        files.extend(walk(i, &s.path));
+    }
+    eprintln!("{} files listed in {:.1}s", files.len(), t0.elapsed().as_secs_f32());
+    let groups = group(&src, &files);
+    let fpath = home().join("facts.tsv");
+    let mut known = load_facts(&fpath);
+    let key = |f: &File| format!("{}/{}", src[f.src].name, f.rel);
+    let t1 = Instant::now();
+    let n = write(&src, &files, &groups, &known)?;
+    eprintln!("{n} assets can be searched by name ({:.1}s)", t1.elapsed().as_secs_f32());
+    if !read_facts { return Ok(()); }
+
+    let mut todo: Vec<usize> = Vec::new();
+    for g in &groups {
+        let measured = g.files.iter().any(|i| matches!(ext(&files[*i].rel), Some("fbx" | "glb" | "gltf" | "tscn")));
+        for i in &g.files {
+            let f = &files[*i];
+            let e = ext(&f.rel).unwrap_or("").to_ascii_lowercase();
+            if !facts::can_read(&e) || (e == "obj" && measured) || g.kind == "scene" { continue; }
+            let base = f.rel.rsplit('/').next().unwrap_or("");
+            if stem(base).1 { continue; }
+            if known.get(&key(f)).is_some_and(|k| k.0 == f.size && k.1 == f.mtime) { continue; }
+            todo.push(*i);
+        }
+    }
+    if !todo.is_empty() {
+        eprintln!("{} files to measure; stopping loses nothing, run `afk index` again to carry on", todo.len());
+        let t2 = Instant::now();
+        let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&fpath).map_err(|e| e.to_string())?;
+        let cache = godot::Cache::default();
+        let (mut buf, mut done, mut last) = (String::new(), 0usize, Instant::now());
+        par(&todo, threads().max(8) * 2, |i| {
+            let f = &files[*i];
+            facts::read(&src[f.src].path.join(&f.rel), &ext(&f.rel).unwrap_or("").to_ascii_lowercase(), &cache)
+        }, |k, r| {
+            let f = &files[todo[k]];
+            buf.push_str(&format!("{}\t{}\t{}\t{}\n", key(f), f.size, f.mtime, r.line()));
+            known.insert(key(f), (f.size, f.mtime, r));
+            done += 1;
+            if last.elapsed().as_secs() >= 3 {
+                let _ = log.write_all(buf.as_bytes());
+                buf.clear();
+                eprint!("\r{done} of {} measured", todo.len());
+                last = Instant::now();
+            }
+        });
+        let _ = log.write_all(buf.as_bytes());
+        eprintln!("\r{done} files measured in {:.1}s", t2.elapsed().as_secs_f32());
+        write(&src, &files, &groups, &known)?;
+    }
+    // drop lines for files that are gone, and older lines for files that changed
+    let live: HashSet<String> = files.iter().map(key).collect();
+    let mut t: Vec<String> = known.iter().filter(|(k, _)| live.contains(*k)).map(|(k, v)| format!("{k}\t{}\t{}\t{}\n", v.0, v.1, v.2.line())).collect();
+    t.sort();
+    write_atomic(&fpath, t.concat().as_bytes()).map_err(|e| e.to_string())?;
+    eprintln!("done in {:.1}s", t0.elapsed().as_secs_f32());
+    Ok(())
+}
+
+type Known = HashMap<String, (u64, u64, Facts)>;
+fn load_facts(p: &Path) -> Known {
+    let t = std::fs::read_to_string(p).unwrap_or_default();
+    t.lines().filter_map(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        Some((c[0].to_string(), (c.get(1)?.parse().ok()?, c.get(2)?.parse().ok()?, Facts::parse(&c[3..])?)))
+    }).collect()
+}
+
+fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known) -> Result<usize, String> {
+    let mut variants: HashMap<String, u32> = HashMap::new();
+    let mut states: HashMap<String, [bool; 2]> = HashMap::new();
+    let mut in_game: HashMap<String, Vec<&str>> = HashMap::new();
+    let dkey: Vec<String> = groups.iter().map(|g| format!("{}\0{}\0{}", g.pack, g.kind, design(&g.name))).collect();
+    let split: Vec<(String, bool)> = groups.iter().map(|g| {
+        let w = crate::util::words(&bare(&g.name));
+        let (b, k): (Vec<_>, Vec<_>) = w.into_iter().filter(|x| !is_num(x)).partition(|x| words::BROKEN.contains(&x.as_str()));
+        (format!("{}\0{}\0{}", g.pack, g.kind, k.join(" ")), !b.is_empty())
+    }).collect();
+    for (i, g) in groups.iter().enumerate() {
+        *variants.entry(dkey[i].clone()).or_default() += 1;
+        states.entry(split[i].0.clone()).or_default()[split[i].1 as usize] = true;
+        if src[g.src].game {
+            let v = in_game.entry(format!("{}\0{}", g.kind, bare(&g.name))).or_default();
+            if !v.contains(&g.pack.as_str()) { v.push(&g.pack); }
+        }
+    }
+    let library: HashSet<String> = groups.iter().filter(|g| !src[g.src].game).map(|g| format!("{}\0{}", g.kind, bare(&g.name))).collect();
+    let mut same: HashMap<String, usize> = HashMap::new();
+    let mut recs: Vec<Rec> = Vec::with_capacity(groups.len());
+    let mut folders: Vec<String> = Vec::with_capacity(groups.len());
+    for (i, g) in groups.iter().enumerate() {
+        let lib_key = format!("{}\0{}", g.kind, bare(&g.name));
+        // a game's copy of a library asset is a mark on that asset, not a second result
+        if src[g.src].game && library.contains(&lib_key) { continue; }
+        let mut paths: Vec<&File> = g.files.iter().map(|f| &files[*f]).collect();
+        paths.sort_by_key(|f| (rank(&f.rel), f.rel.len()));
+        // the same file shipped in several packs is listed once
+        let big = paths.iter().map(|f| f.size).max().unwrap_or(0);
+        let tail = paths[0].rel.strip_prefix(&format!("models/{}/", g.pack)).unwrap_or(&paths[0].rel);
+        let tail = tail.rsplit('/').take(3).collect::<Vec<_>>().join("/");
+        let dup = format!("{}\0{}\0{}\0{}", g.kind, bare(&g.name), big, if big < 4096 { tail.as_str() } else { "" });
+        if let Some(k) = same.get(&dup) {
+            let r: &mut Rec = &mut recs[*k];
+            if r.pack != g.pack && !src[g.src].game {
+                if !r.also.split(',').any(|p| p == g.pack) { r.also = if r.also.is_empty() { g.pack.clone() } else { format!("{},{}", r.also, g.pack) }; }
+                continue;
+            }
+        } else { same.insert(dup, recs.len()); }
+        let mut facts = Facts::default();
+        let mut errs = 0;
+        for f in &paths {
+            let Some((_, _, k)) = known.get(&format!("{}/{}", src[f.src].name, f.rel)) else { continue };
+            if !k.err.is_empty() { errs += 1; }
+            if facts.size == [0.0; 3] { facts.size = k.size; }
+            if facts.tris == 0 { facts.tris = k.tris; }
+            if facts.colliders.is_empty() { facts.colliders = k.colliders.clone(); }
+            if facts.textures.is_empty() { facts.textures = k.textures.clone(); }
+            if facts.px[0] == 0 { facts.px = k.px; }
+            facts.lods = facts.lods.max(k.lods);
+            facts.ms = facts.ms.max(k.ms);
+        }
+        if g.col && facts.colliders.is_empty() { facts.colliders = "separate".into(); }
+        let by_name: HashSet<u32> = paths.iter().filter_map(|f| fbx::lod(f.rel.rsplit('/').next()?.rsplit_once('.')?.0)).collect();
+        facts.lods = facts.lods.max(by_name.len() as u32);
+        let mut builds: Vec<&str> = paths.iter().filter_map(|f| ext(&f.rel)).collect();
+        builds.dedup();
+        builds.sort();
+        builds.dedup();
+        let mut flags = Vec::new();
+        let st = states[&split[i].0];
+        if split[i].1 { flags.push("broken"); }
+        if st[0] && st[1] { flags.push("twin"); }
+        if matches!(g.kind, "model") && facts.size == [0.0; 3] { flags.push(if errs > 0 { "unmeasured" } else { "nosize" }); }
+        let games = if src[g.src].game { g.pack.clone() } else { in_game.get(&lib_key).map(|v| v.join(",")).unwrap_or_default() };
+        let first = &paths[0].rel;
+        let place = if matches!(g.kind, "model" | "vfx") { "" } else { first.rsplit_once('/').map(|x| x.0).unwrap_or("") };
+        let id = id_of(&format!("{}/{}/{}/{}/{}", src[g.src].name, g.pack, g.kind, place, bare(&g.name)));
+        folders.push(first.rsplit_once('/').map(|x| x.0).unwrap_or("").replacen(g.pack.as_str(), "", 1));
+        recs.push(Rec { id, kind: g.kind.into(), name: g.name.clone(), pack: g.pack.clone(), facts, flags: flags.join(" "), builds: builds.join(" "),
+            variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().map(|f| f.rel.clone()).collect() });
+    }
+    tiny_packs(&mut recs);
+    store(&recs, &folders, &labels())
+}
+/// Which build speaks for an asset: the one an engine would load as it is comes first.
+fn rank(rel: &str) -> u32 {
+    match ext(rel).unwrap_or("").to_ascii_lowercase().as_str() { "tscn" => 0, "fbx" => 1, "glb" | "gltf" => 2, "prefab" => 4, "uasset" => 5, "obj" => 3, "png" => 0, _ => 6 }
+}
+/// A pack whose models are nearly all centimetres tall was made in other units; say so rather than guess the scale.
+fn tiny_packs(recs: &mut [Rec]) {
+    let mut h: HashMap<String, Vec<f32>> = HashMap::new();
+    for r in recs.iter().filter(|r| r.kind == "model") {
+        let m = r.facts.size.iter().copied().fold(0.0, f32::max);
+        if m > 0.0 { h.entry(r.pack.clone()).or_default().push(m); }
+    }
+    let odd: HashSet<String> = h.into_iter().filter_map(|(p, mut v)| {
+        v.sort_by(f32::total_cmp);
+        let mid = v[v.len() / 2];
+        (v.len() >= 8 && !(0.08..=200.0).contains(&mid)).then_some(p)
+    }).collect();
+    for r in recs.iter_mut().filter(|r| r.kind == "model" && odd.contains(&r.pack)) { r.flags = format!("{} scale?", r.flags).trim().into(); }
+}
+
+/// Words the user gave packs: `labels.tsv`, pack then words.
+pub fn labels() -> BTreeMap<String, String> {
+    let t = std::fs::read_to_string(home().join("labels.tsv")).unwrap_or_default();
+    t.lines().filter_map(|l| l.split_once('\t')).map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+pub const NAME: u32 = 1;
+pub const HEAD: u32 = 2;
+pub const FOLDER: u32 = 4;
+pub const PACK: u32 = 8;
+pub const MAGIC: &[u8; 8] = b"AFKIDX02";
+pub const ROW: usize = 40;
+
+/// Write index.tsv and index.bin.
+pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>) -> Result<usize, String> {
+    std::fs::create_dir_all(home()).map_err(|e| e.to_string())?;
+    let mut tsv = format!("#{}\n", Rec::HEAD).into_bytes();
+    let mut rows: Vec<u8> = Vec::with_capacity(recs.len() * ROW);
+    let mut post: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut designs: HashMap<String, u32> = HashMap::new();
+    let mut packs: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut ids: Vec<(u32, u32)> = Vec::with_capacity(recs.len());
+    let mut counts: BTreeMap<&str, BTreeMap<&str, u32>> = BTreeMap::new();
+    let add = |post: &mut HashMap<String, Vec<u32>>, w: &str, r: u32, f: u32| {
+        let v = match post.get_mut(w) { Some(v) => v, None => post.entry(w.to_string()).or_default() };
+        match v.last_mut() { Some(l) if *l >> 4 == r => *l |= f, _ => v.push(r << 4 | f) }
+    };
+    for (i, r) in recs.iter().enumerate() {
+        let n = i as u32;
+        ids.push((r.id, n));
+        *counts.entry(&r.pack).or_default().entry(&r.kind).or_default() += 1;
+        let all = crate::util::words(&r.name);
+        let head = all.iter().rev().find(|w| !is_num(w) && w.len() > 1 && !words::BROKEN.contains(&w.as_str())).cloned();
+        for (k, w) in all.iter().enumerate() {
+            let bits = NAME | if head.as_ref() == Some(w) { HEAD } else { 0 };
+            if !is_num(w) || w.len() > 2 || !w.starts_with('0') { add(&mut post, &singular(w), n, bits); }
+            for (s, long) in words::SHORT.iter().filter(|(s, _)| s == w) { let _ = s; for l in long.split(' ') { add(&mut post, l, n, NAME); } }
+            if let Some(next) = all.get(k + 1) {
+                if !(is_num(next) && next.starts_with('0')) { add(&mut post, &singular(&format!("{w}{next}")), n, bits & NAME | if head.as_ref() == Some(next) { HEAD } else { 0 }); }
+            }
+        }
+        if let Some(f) = folders.get(i) {
+            for part in f.split('/').filter(|p| !words::FOLDERS.contains(&p.to_ascii_lowercase().as_str())) {
+                for w in crate::util::words(part) { if !is_num(&w) { add(&mut post, &singular(&w), n, FOLDER); } }
+            }
+        }
+        for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|s| !s.is_empty())) {
+            let ws = packs.entry(p).or_insert_with(|| {
+                let mut v: Vec<String> = crate::util::words(p).into_iter().chain(crate::util::words(labels.get(p).map(|s| s.as_str()).unwrap_or(""))).map(|w| singular(&w)).collect();
+                v.sort();
+                v.dedup();
+                v
+            });
+            for w in ws.iter() { add(&mut post, w, n, PACK); }
+        }
+        let key = format!("{}\0{}\0{}", r.pack, r.kind, design(&r.name));
+        let dn = designs.len() as u32;
+        let d = *designs.entry(key).or_insert(dn);
+        let k = KINDS.iter().position(|k| *k == r.kind).unwrap_or(0) as u32;
+        let flag = |b: bool, s: u32| (b as u32) << s;
+        let bits = k | flag(!r.facts.colliders.is_empty(), 4) | flag(r.has("twin"), 5) | flag(!r.games.is_empty(), 6) | flag(r.has("broken"), 7) | (all.len().min(255) as u32) << 8;
+        rows.extend((tsv.len() as u64).to_le_bytes());
+        let line = r.line();
+        tsv.extend(line.as_bytes());
+        tsv.push(b'\n');
+        for f in r.facts.size { rows.extend(f.to_le_bytes()); }
+        for u in [r.facts.tris, bits, d, line.len() as u32, r.variants] { rows.extend(u.to_le_bytes()); }
+    }
+    ids.sort();
+    let mut terms: Vec<(String, Vec<u32>)> = post.into_iter().collect();
+    terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let (mut dict, mut names, mut lists) = (Vec::new(), Vec::new(), Vec::new());
+    for (t, l) in &terms {
+        dict.extend(((lists.len() / 4) as u64).to_le_bytes());
+        dict.extend((l.len() as u32).to_le_bytes());
+        dict.extend((names.len() as u32).to_le_bytes());
+        names.extend(t.as_bytes());
+        names.push(b'\n');
+        for x in l { lists.extend(x.to_le_bytes()); }
+    }
+    let idb: Vec<u8> = ids.iter().flat_map(|(a, b)| [a.to_le_bytes(), b.to_le_bytes()]).flatten().collect();
+    // header: magic, counts, then offset and length of each part; every part starts on eight bytes
+    let parts: [&[u8]; 5] = [&rows, &dict, &names, &lists, &idb];
+    let mut head = MAGIC.to_vec();
+    head.extend((recs.len() as u64).to_le_bytes());
+    head.extend((tsv.len() as u64).to_le_bytes());
+    let mut at = 8 * (3 + 2 * parts.len());
+    for p in &parts {
+        head.extend((at as u64).to_le_bytes());
+        head.extend((p.len() as u64).to_le_bytes());
+        at = (at + p.len()).next_multiple_of(8);
+    }
+    for p in &parts { head.extend_from_slice(p); head.resize(head.len().next_multiple_of(8), 0); }
+    let e = |e: std::io::Error| e.to_string();
+    write_atomic(&home().join("index.tsv"), &tsv).map_err(e)?;
+    write_atomic(&home().join("index.bin"), &head).map_err(e)?;
+    let pt: String = counts.iter().map(|(p, k)| format!("{p}\t{}\t{}\n", k.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "), labels.get(*p).map(|s| s.as_str()).unwrap_or(""))).collect();
+    write_atomic(&home().join("packs.tsv"), pt.as_bytes()).map_err(e)?;
+    Ok(recs.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names_of_builds_meet() {
+        assert_eq!(stem("SM_Tower_01_LOD2.fbx"), ("SM_Tower_01".into(), false));
+        assert_eq!(stem("SM_Tower_01_Collision.fbx"), ("SM_Tower_01".into(), true));
+        assert_eq!(stem("UCX_Tower.fbx"), ("Tower".into(), true));
+        assert_eq!(bare("SM_Tower"), bare("tower"));
+        assert_eq!(design("SM_Barrel_02"), "barrel");
+        assert_ne!(design("SM_Barrel_Destroyed_02"), "barrel");
+    }
+    #[test]
+    fn kinds() {
+        for (p, k) in [("models/p/FBX/a.fbx", "model"), ("animation/p/a.fbx", "anim"), ("ui/p/b.png", "ui"), ("models/p/Textures/b.png", "texture"),
+            ("x/Prefabs/FX/FX_Fire.tscn", "vfx"), ("x/T_Wood.uasset", "texture"), ("x/y.ogg", "sound")] {
+            assert_eq!(kind_of(p, p.rsplit('.').next().unwrap()), k, "{p}");
+        }
+    }
+    #[test]
+    fn records_survive_the_file() {
+        let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into() },
+            flags: "twin".into(), builds: "fbx tscn".into(), variants: 3, also: "q".into(), games: "g".into(), src: "s".into(), paths: vec!["x/a.fbx".into(), "y/a.tscn".into()] };
+        let l = r.line();
+        assert_eq!(l.split('\t').count(), Rec::HEAD.split('\t').count());
+        let want = ["00000007", "model", "a", "p", "1.00", "2.00", "3.50", "9", "1 box", "2", "3", "4x5", "3", "twin", "fbx tscn", "g", "q", "s", "t.png", "x/a.fbx|y/a.tscn"];
+        assert_eq!(l.split('\t').collect::<Vec<_>>(), want);
+        assert_eq!(Rec::parse(&l).unwrap().line(), l);
+    }
+    #[test]
+    fn ignore_rules() {
+        let g = gitignore("build/\n*.tmp\n# x\n/out\na/b\n");
+        assert!(ignored(&g, "build", true) && !ignored(&g, "build", false) && ignored(&g, "x.tmp", false) && ignored(&g, "out", true) && !ignored(&g, "b", true));
+    }
+}

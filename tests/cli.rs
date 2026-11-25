@@ -1,0 +1,203 @@
+//! The whole program, on a small library written by the test.
+mod fixture;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Box_ { dir: PathBuf }
+impl Drop for Box_ { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+impl Box_ {
+    fn new(name: &str) -> Box_ {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("afk-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("game/.git")).unwrap();
+        Box_ { dir }
+    }
+    fn put(&self, rel: &str, b: &[u8]) {
+        let p = self.dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b).unwrap();
+    }
+    fn afk(&self, args: &[&str]) -> (i32, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(args).env("AFK_HOME", self.dir.join("home")).current_dir(self.dir.join("game")).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        let (c, o) = self.afk(args);
+        assert_eq!(c, 0, "{args:?}: {o}");
+        o
+    }
+    fn library(&self) {
+        let cube = |h| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+        for (p, h) in [("SM_Bld_GuardTower_01", 900.0), ("SM_Bld_GuardTower_02", 800.0), ("SM_Bld_GuardTower_Destroyed_01", 300.0), ("SM_Prop_Crate_01", 100.0)] {
+            self.put(&format!("lib/models/fort-pack/FBX/{p}.fbx"), &cube(h));
+        }
+        self.put("lib/models/fort-pack/Prefabs/SM_Prop_Crate_01.prefab", b"x");
+        self.put("lib/models/fort-pack/Textures/atlas.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\x01\0");
+        self.put("lib/models/fort-pack/License.txt", b"CC0");
+        self.put("lib/audio/noise-pack/rifle_shot_far.wav", &fixture::wav_bytes(1500));
+        self.put("lib/ui/hud-pack/Icons/ICON_Skull.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x40\0\0\0\x40");
+        // a second copy of the same file in another pack
+        self.put("lib/models/other-pack/FBX/SM_Prop_Crate_01.fbx", &cube(100.0));
+        self.ok(&["add", self.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+        self.ok(&["index"]);
+    }
+    fn id(&self, q: &str) -> String { self.ok(&["find", q]).lines().nth(1).unwrap()[..8].to_string() }
+}
+
+#[test]
+fn find_measures_and_folds() {
+    let b = Box_::new("find");
+    b.library();
+    let o = b.ok(&["find", "guard tower", "crate"]);
+    // node scale doubles the 0.5 m width
+    assert!(o.contains("SM_Bld_GuardTower_01  fort-pack  1.0x9.0x1.0m  12 tri  col: 1 mesh  twin  2 variants  [fbx]"), "{o}");
+    assert!(!o.contains("GuardTower_02"), "variants are one result: {o}");
+    assert!(o.contains("GuardTower_Destroyed_01  fort-pack") && o.contains("broken twin"), "{o}");
+    assert_eq!(o.matches("SM_Prop_Crate_01").count(), 1, "the same file in two packs is one result: {o}");
+    assert!(o.contains("[fbx prefab]"), "{o}");
+    // synonym, joined word, sound, size filter
+    assert!(b.ok(&["find", "watchtower"]).contains("GuardTower"));
+    assert!(b.ok(&["find", "guardtower"]).contains("GuardTower"));
+    assert!(b.ok(&["find", "distant gun", "-k", "sound"]).contains("rifle_shot_far  noise-pack  sound  1.5s"));
+    assert!(b.ok(&["find", "skull icon", "-k", "ui"]).contains("64x64px"));
+    let o = b.ok(&["find", "guard tower", "-s", "2..4"]);
+    assert!(o.contains("Destroyed") && !o.contains("Tower_01  fort-pack  1.0x9.0"), "{o}");
+}
+
+#[test]
+fn nothing_good_says_so() {
+    let b = Box_::new("none");
+    b.library();
+    let (c, o) = b.afk(&["find", "purple submarine periscope"]);
+    assert_eq!(c, 1);
+    assert!(o.contains("nothing matches") && o.contains("no asset has: purple, submarine, periscope"), "{o}");
+    let (c, o) = b.afk(&["find", "crate of exploding pineapples"]);
+    assert_eq!(c, 1, "{o}");
+    assert!(o.contains("no good match; closest:") && o.contains("SM_Prop_Crate_01"), "{o}");
+}
+
+#[test]
+fn json_is_json() {
+    let b = Box_::new("json");
+    b.library();
+    let o = b.ok(&["find", "guard tower", "crate", "--json"]);
+    assert!(o.starts_with("[{\"question\":\"guard tower\",\"match\":\"strong\"") && o.trim_end().ends_with("]}]"), "{o}");
+    assert_eq!(o.matches('{').count(), o.matches('}').count());
+    assert!(o.contains("\"size\":[1.000,9.000,1.000]") && o.contains("\"also_in\":[\"other-pack\"]"), "{o}");
+}
+
+#[test]
+fn get_copies_model_texture_and_credit() {
+    let b = Box_::new("get");
+    b.library();
+    let id = b.id("guard tower");
+    let o = b.ok(&["get", &id[..6], "art"]);
+    let d = b.dir.join("game/art");
+    assert!(d.join("SM_Bld_GuardTower_01.fbx").is_file() && d.join("atlas.png").is_file(), "{o}");
+    let credit = std::fs::read_to_string(d.join("CREDITS.md")).unwrap();
+    assert!(credit.contains("- SM_Bld_GuardTower_01 from fort-pack (see License.txt in the pack)"), "{credit}");
+    // a second time changes nothing, and never overwrites what the game edited
+    std::fs::write(d.join("atlas.png"), b"mine").unwrap();
+    assert!(b.ok(&["get", &id, "art"]).contains("already there"));
+    assert_eq!(std::fs::read(d.join("atlas.png")).unwrap(), b"mine");
+    assert_eq!(std::fs::read_to_string(d.join("CREDITS.md")).unwrap(), credit);
+}
+
+#[test]
+fn get_follows_godot_paths() {
+    let b = Box_::new("tscn");
+    b.put("lib/models/p/project.godot", b"");
+    b.put("lib/models/p/Meshes/hut.res", b"RSRC");
+    b.put("lib/models/p/Mat/wood.tres", b"[ext_resource path=\"res://Tex/wood.png\"]");
+    b.put("lib/models/p/Tex/wood.png", b"x");
+    b.put("lib/models/p/Prefabs/Hut.tscn", b"[gd_scene]\n[ext_resource type=\"Mesh\" path=\"res://Meshes/hut.res\" id=\"1\"]\n[ext_resource type=\"Material\" path=\"res://Mat/wood.tres\" id=\"2\"]\n[ext_resource type=\"Script\" path=\"res://../../secret.gd\" id=\"3\"]\n");
+    b.put("lib/secret.gd", b"no");
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let o = b.ok(&["get", &b.id("hut"), "art"]);
+    for f in ["Prefabs/Hut.tscn", "Meshes/hut.res", "Mat/wood.tres", "Tex/wood.png"] { assert!(b.dir.join("game/art").join(f).is_file(), "{f}: {o}"); }
+    assert!(!b.dir.join("secret.gd").exists() && !b.dir.join("game/secret.gd").exists() && !o.contains("copied art/../"), "{o}");
+}
+
+#[test]
+fn rejecting_hides_in_this_game_only() {
+    let b = Box_::new("reject");
+    b.library();
+    let id = b.id("crate");
+    assert_eq!(b.afk(&["reject", &id]).0, 2, "a reason is asked for");
+    b.ok(&["reject", &id, "--why", "look", "--note", "too\tclean"]);
+    assert!(Path::new(&b.dir.join("game/.afk/log.tsv")).is_file(), "kept at the root of the game");
+    assert!(!b.afk(&["find", "crate"]).1.contains("SM_Prop_Crate_01"));
+    assert!(b.ok(&["find", "crate", "--all"]).contains("SM_Prop_Crate_01"));
+    b.ok(&["unreject", &id]);
+    assert!(b.ok(&["find", "crate"]).contains("SM_Prop_Crate_01"));
+    b.ok(&["reject", &id, "--why", "need"]);
+    assert!(b.ok(&["find", "crate"]).contains("SM_Prop_Crate_01"), "wrong for one need only");
+    b.ok(&["want", "a", "periscope"]);
+    assert!(b.ok(&["log"]).contains("a periscope"));
+}
+
+#[test]
+fn games_mark_what_they_use() {
+    let b = Box_::new("game");
+    b.library();
+    b.put("game/art/SM_Prop_Crate_01.glb", b"x");
+    b.put("game/art/Own_Thing.glb", b"x");
+    b.put("game/.gitignore", b"build/\n");
+    b.put("game/build/Built_Thing.glb", b"x");
+    b.ok(&["add", b.dir.join("game").to_str().unwrap(), "--name", "mygame", "--game"]);
+    b.ok(&["index"]);
+    assert!(b.ok(&["find", "crate"]).contains("in game: mygame"));
+    assert!(b.ok(&["find", "own thing"]).contains("Own_Thing"));
+    assert!(!b.afk(&["find", "built thing"]).1.contains("Built_Thing"));
+    let o = b.afk(&["find", "guard tower", "-g"]).1;
+    assert!(!o.contains("GuardTower"), "{o}");
+}
+
+#[test]
+fn reindex_sees_changes_and_keeps_ids() {
+    let b = Box_::new("again");
+    b.library();
+    let id = b.id("guard tower");
+    let o = b.ok(&["index"]);
+    assert!(!o.contains("to measure"), "nothing changed, nothing opened: {o}");
+    b.put("lib/models/fort-pack/FBX/SM_Bld_GuardTower_01.fbx", &fixture::cube(50.0, 1234.0, 100.0, 1.0, false, false));
+    std::fs::remove_file(b.dir.join("lib/audio/noise-pack/rifle_shot_far.wav")).unwrap();
+    let o = b.ok(&["index"]);
+    assert!(o.contains("1 files to measure"), "{o}");
+    assert!(b.ok(&["show", &id]).contains("1.0x12x1.0m"));
+    assert!(!b.afk(&["find", "rifle shot"]).1.contains("rifle_shot_far"));
+    assert!(!std::fs::read_to_string(b.dir.join("home/facts.tsv")).unwrap().contains("rifle"));
+    // a library that is not connected must not empty the index
+    std::fs::rename(b.dir.join("lib"), b.dir.join("away")).unwrap();
+    assert_eq!(b.afk(&["index"]).0, 2);
+    assert!(b.ok(&["find", "guard tower"]).contains(&id));
+}
+
+#[test]
+fn catalogue_and_labels() {
+    let b = Box_::new("list");
+    b.library();
+    let o = b.ok(&["list", "fort"]);
+    assert!(o.contains("Bld_GuardTower x2 1.0x9.0x1.0 twin") && o.contains("Prop_Crate 1.0x1.0x1.0"), "{o}");
+    b.ok(&["label", "fort-pack", "medieval", "low", "poly"]);
+    b.ok(&["index", "--names"]);
+    assert!(b.ok(&["packs", "medieval"]).contains("fort-pack"));
+    assert!(b.ok(&["find", "crate", "-p", "medieval"]).contains("Crate"));
+    assert!(!b.ok(&["packs"]).is_empty());
+}
+
+#[test]
+fn mistakes_are_explained() {
+    let b = Box_::new("oops");
+    assert!(b.afk(&["find", "x"]).1.contains("no index yet"));
+    assert!(b.afk(&["index"]).1.contains("no folders yet"));
+    b.library();
+    for (a, want) in [(vec!["find", "x", "--nope"], "no option --nope"), (vec!["find", "x", "-k", "hat"], "kinds are"), (vec!["find", "x", "-s", "big"], "write 8..14"),
+        (vec!["show", "zzzz"], "no asset"), (vec!["fly"], "no command fly"), (vec!["get", "1"], "usage")] {
+        let (c, o) = b.afk(&a);
+        assert!(c == 2 && o.contains(want), "{a:?}: {o}");
+    }
+    std::fs::write(b.dir.join("home/index.bin"), b"AFKIDX02 cut short").unwrap();
+    assert!(b.afk(&["find", "crate"]).1.contains("run afk index"));
+}

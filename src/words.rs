@@ -1,0 +1,54 @@
+//! General game vocabulary. Users add their own groups in `synonyms.txt` in the afk folder.
+
+/// Shortenings used in asset names, and the words they stand for.
+pub const SHORT: &[(&str, &str)] = &[
+    ("veh", "vehicle"), ("bld", "building"), ("bldg", "building"), ("wep", "weapon"), ("wpn", "weapon"), ("chr", "character"),
+    ("char", "character"), ("env", "environment"), ("fx", "effect"), ("vfx", "effect"), ("btn", "button"), ("ico", "icon"),
+    ("spr", "sprite"), ("amb", "ambient"), ("sfx", "sound"), ("fwd", "forward"), ("bwd", "backward"), ("idl", "idle"),
+    ("mg", "machine gun"), ("lmg", "machine gun"), ("hmg", "heavy machine gun"), ("smg", "submachine gun"), ("aa", "anti air"),
+    ("at", "anti tank"), ("heli", "helicopter"), ("ps", "playstation"), ("xb", "xbox"), ("kb", "keyboard"), ("msg", "message"),
+    ("emot", "emote"), ("loco", "locomotion"), ("att", "attachment"), ("acc", "accessory"), ("mil", "military"), ("int", "interior"),
+    ("ext", "exterior"), ("lg", "large"), ("sml", "small"), ("med", "medium"), ("rnd", "round"), ("veg", "vegetation"),
+    ("grnd", "ground"), ("dmg", "damaged"), ("masc", "masculine"), ("femn", "feminine"), ("femme", "feminine"), ("sig", "signal"),
+];
+
+/// Words that stand for each other, in singular.
+pub const GROUPS: &[&str] = &[
+    "destroyed damaged wreck wrecked broken ruin ruined burnt burned burntout crashed rubble derelict",
+    "army military soldier", "soldier infantry trooper rifleman", "character person human", "enemy bandit raider",
+    "watchtower guardtower lookout", "wall barrier", "barrier barricade roadblock jersey", "checkpoint roadblock gate", "crate box chest case",
+    "crate pallet", "gun rifle weapon", "pistol handgun sidearm", "nest emplacement", "barrel drum", "fuel oil gasoline petrol gas diesel",
+    "antenna aerial dish mast", "dish satellite", "comms communications radio antenna", "razor barbed barb", "reticle crosshair", "minimap map radar",
+    "health hp heart life", "distant far distance", "helicopter chopper heli", "plane aircraft airplane jet", "jet fighter", "car vehicle sedan",
+    "truck lorry pickup", "tank armor armored apc", "explosion explode blast boom", "static noise interference", "walkie radio",
+    "heavy big large huge giant", "small little tiny mini", "whistle incoming whoosh", "muffled dull", "thump thud", "flyby pass whoosh",
+    "click tap", "run sprint jog", "forward forwards", "backward back", "footstep step", "bullet ricochet projectile", "frame border panel",
+    "generator powerbox power", "tent canopy marquee", "warehouse depot storage hangar shed", "hangar garage", "house home residential",
+    "shop store market", "hut shack cabin shanty", "bunker pillbox shelter", "trench foxhole", "sandbag sandbags", "fence railing",
+    "road street", "path footpath trail", "bridge overpass", "rock boulder stone", "tree pine palm", "bush shrub hedge", "grass foliage",
+    "crop field wheat corn", "trash garbage rubbish litter debris", "dumpster skip bin", "debris rubble", "lamp light lantern", "floodlight spotlight",
+    "pole post", "sign signage", "door gate", "stairs staircase ladder", "container shipping", "pipe pipeline", "silo tank", "chimney smokestack",
+    "boat ship vessel", "train locomotive", "cart wagon", "bike motorcycle motorbike", "table desk", "chair seat stool", "bed bunk cot", "sofa couch",
+    "medkit firstaid medical", "knife blade dagger", "sword blade", "grenade frag", "mine landmine", "bomb explosive", "missile rocket",
+    "launcher rpg bazooka", "turret sentry gun", "cannon artillery howitzer", "mortar artillery", "ammo ammunition bullet magazine", "shield armor",
+    "coin gold money", "gem jewel crystal", "gear cog settings", "close exit cancel", "confirm accept ok", "skull death", "badge rank medal emblem",
+    "hit impact", "shot fire gunshot", "walk stroll", "crouch sneak", "idle stand", "jump leap", "fall drop", "die death dead", "attack strike swing",
+    "engine motor", "wind breeze", "rain storm", "fire flame", "smoke fog", "water sea ocean", "river stream", "snow ice", "sand desert dune",
+    "monster creature", "zombie undead", "robot mech droid", "spaceship starship", "castle fortress keep", "church chapel", "grave tombstone gravestone",
+    "farm barn", "cow cattle", "dog hound", "bird crow", "computer pc terminal console", "screen monitor display tv", "cover sandbag barrier",
+    "controller gamepad", "beep bleep", "tarp cloth canvas", "bag sack backpack", "vent duct", "tyre tire wheel", "billboard hoarding", "poster banner",
+    "flag banner", "tower mast", "airfield airport runway", "dock pier port jetty harbor harbour", "factory industrial plant", "office skyscraper highrise",
+    "apartment flat tenement", "hospital clinic", "police cop swat", "school classroom", "village town", "medieval fantasy knight", "scifi space futuristic",
+    "postapocalyptic apocalypse wasteland", "ui menu interface", "sound audio", "armored armoured", "color colour", "gray grey", "ak rifle", "cliff mountain hill",
+];
+
+/// Words that say a thing is the broken version of something.
+pub const BROKEN: &[&str] = &["destroyed", "damaged", "broken", "wreck", "wrecked", "burnt", "burned", "ruined", "crashed", "dmg"];
+pub const STOP: &[&str] = &["a", "an", "the", "of", "for", "on", "in", "and", "or", "with", "to", "at", "by", "from", "some", "any", "my", "that", "is", "it", "as"];
+/// Folder words that say how files are stored, not what they are.
+pub const FOLDERS: &[&str] = &["assets", "models", "model", "fbx", "obj", "prefabs", "prefab", "meshes", "mesh", "source", "sourcefiles", "files",
+    "sprites", "textures", "texture", "png", "animations", "animation", "audio", "sounds", "extracted", "resources", "materials", "unity", "godot",
+    "unreal", "content", "staticmeshes", "static", "static_meshes", "glb", "gltf", "ui", "wav", "ogg"];
+pub const KIND_DIRS: &[&str] = &["models", "audio", "sounds", "sfx", "music", "ui", "textures", "animation", "animations", "vfx", "fonts", "materials"];
+/// Query words that name a kind of asset rather than a thing.
+pub fn kind_word(w: &str) -> bool { matches!(w, "icon" | "sprite" | "sound" | "audio" | "model" | "mesh" | "prop" | "texture" | "animation" | "anim" | "font" | "sfx" | "building") }

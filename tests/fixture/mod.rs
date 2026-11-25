@@ -1,0 +1,80 @@
+//! Writes the small files the tests read, so no real assets are kept here.
+#![allow(dead_code)]
+pub enum V { L(i64), D(f64), S(&'static str), Ds(Vec<f64>), Is(Vec<i32>) }
+pub struct Nd(pub &'static str, pub Vec<V>, pub Vec<Nd>);
+fn put(o: &mut Vec<u8>, n: &Nd, big: bool, zip: bool) {
+    let at = o.len();
+    let w = if big { 8 } else { 4 };
+    o.extend(vec![0; w * 3]);
+    o.push(n.0.len() as u8);
+    o.extend(n.0.as_bytes());
+    let ps = o.len();
+    for v in &n.1 {
+        match v {
+            V::L(x) => { o.push(b'L'); o.extend(x.to_le_bytes()); }
+            V::D(x) => { o.push(b'D'); o.extend(x.to_le_bytes()); }
+            V::S(x) => { o.push(b'S'); o.extend((x.len() as u32).to_le_bytes()); o.extend(x.as_bytes()); }
+            V::Ds(x) => arr(o, b'd', x.len(), x.iter().flat_map(|f| f.to_le_bytes()).collect(), zip),
+            V::Is(x) => arr(o, b'i', x.len(), x.iter().flat_map(|f| f.to_le_bytes()).collect(), zip),
+        }
+    }
+    let pl = o.len() - ps;
+    for k in &n.2 { put(o, k, big, zip); }
+    if !n.2.is_empty() { o.extend(vec![0; w * 3 + 1]); }
+    let end = o.len();
+    for (i, x) in [end, n.1.len(), pl].into_iter().enumerate() {
+        let s = at + i * w;
+        o[s..s + w].copy_from_slice(&(x as u64).to_le_bytes()[..w]);
+    }
+}
+fn arr(o: &mut Vec<u8>, t: u8, n: usize, raw: Vec<u8>, zip: bool) {
+    let d = if zip { miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6) } else { raw };
+    o.push(t);
+    for x in [n as u32, zip as u32, d.len() as u32] { o.extend(x.to_le_bytes()); }
+    o.extend(d);
+}
+pub fn p(name: &'static str, v: Vec<V>) -> Nd {
+    let mut a = vec![V::S(name), V::S(""), V::S(""), V::S("")];
+    a.extend(v);
+    Nd("P", a, vec![])
+}
+/// A box of w x h x d file units (a centimetre each unless `unit` says otherwise) on one model node.
+pub fn cube(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool) -> Vec<u8> {
+    let mut v = Vec::new();
+    for i in 0..8 { v.extend([if i & 1 > 0 { w } else { 0.0 }, if i & 2 > 0 { h } else { 0.0 }, if i & 4 > 0 { d } else { 0.0 }]); }
+    let mut ix = Vec::new();
+    for q in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] { ix.extend([q[0], q[1], q[2], -q[3] - 1]); }
+    let hull = vec![Nd("Vertices", vec![V::Ds(vec![0.0, 0.0, 0.0, 9999.0, 9999.0, 9999.0])], vec![])];
+    let top = vec![
+        Nd("GlobalSettings", vec![], vec![Nd("Properties70", vec![], vec![p("UnitScaleFactor", vec![V::D(unit)])])]),
+        Nd("Objects", vec![], vec![
+            Nd("Geometry", vec![V::L(1), V::S("g"), V::S("Mesh")], vec![Nd("Vertices", vec![V::Ds(v)], vec![]), Nd("PolygonVertexIndex", vec![V::Is(ix)], vec![])]),
+            Nd("Geometry", vec![V::L(5), V::S("g"), V::S("Mesh")], hull),
+            Nd("Model", vec![V::L(2), V::S("Cube"), V::S("Mesh")], vec![Nd("Properties70", vec![], vec![p("Lcl Scaling", vec![V::D(2.0), V::D(1.0), V::D(1.0)])])]),
+            Nd("Model", vec![V::L(3), V::S("UCX_Cube"), V::S("Mesh")], vec![]),
+            Nd("Texture", vec![V::L(4)], vec![Nd("RelativeFilename", vec![V::S("..\\tex\\atlas.png")], vec![])]),
+        ]),
+        Nd("Connections", vec![], vec![
+            Nd("C", vec![V::S("OO"), V::L(1), V::L(2)], vec![]),
+            Nd("C", vec![V::S("OO"), V::L(5), V::L(3)], vec![]),
+        ]),
+    ];
+    let mut o = b"Kaydara FBX Binary  \0\x1a\0".to_vec();
+    o.extend((if big { 7500u32 } else { 7400 }).to_le_bytes());
+    for n in &top { put(&mut o, n, big, zip); }
+    o.extend(vec![0; 64]);
+    o
+}
+
+/// A silent 8 kHz 16-bit mono WAV.
+pub fn wav_bytes(ms: u32) -> Vec<u8> {
+    let n = 8000 * 2 * ms / 1000;
+    let mut b = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    b.extend(8000u32.to_le_bytes());
+    b.extend(16000u32.to_le_bytes());
+    b.extend([2, 0, 16, 0]);
+    b.extend(b"data");
+    b.extend(n.to_le_bytes());
+    b.extend(vec![0; n as usize]);
+    b
+}
