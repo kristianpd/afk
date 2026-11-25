@@ -528,3 +528,85 @@ fn what_is_only_an_engine_scene_says_so() {
         } }
     }
 }
+
+const MODEL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PAINT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const HUT: &str = "cccccccccccccccccccccccccccccccc";
+/// A small Unity project: guid, place, content, what its note adds.
+fn unity_project() -> Vec<(&'static str, &'static str, Vec<u8>, &'static str)> {
+    let hut = format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {{fileID: 2}}\n  m_Name: Hut\n  m_IsActive: 1\n--- !u!4 &2\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_LocalRotation: {{x: 0, y: 0, z: 0, w: 1}}\n  m_LocalPosition: {{x: 0, y: 0, z: 0}}\n  m_LocalScale: {{x: 1, y: 1, z: 1}}\n  m_Father: {{fileID: 0}}\n--- !u!33 &3\nMeshFilter:\n  m_GameObject: {{fileID: 1}}\n  m_Mesh: {{fileID: 4300000, guid: {MODEL},\n    type: 3}}\n--- !u!23 &4\nMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Enabled: 1\n  m_Materials:\n  - {{fileID: 2100000, guid: {PAINT}, type: 2}}\n--- !u!65 &5\nBoxCollider:\n  m_GameObject: {{fileID: 1}}\n  m_IsTrigger: 0\n  m_Size: {{x: 1, y: 2, z: 3}}\n  m_Center: {{x: 4, y: 5, z: 6}}\n--- !u!114 &6\nMonoBehaviour:\n  m_GameObject: {{fileID: 1}}\n");
+    let yard = format!("%YAML 1.1\n--- !u!1001 &50\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications:\n    - target: {{fileID: 2, guid: {HUT}, type: 3}}\n      propertyPath: m_LocalPosition.x\n      value: 7\n      objectReference: {{fileID: 0}}\n    - target: {{fileID: 1, guid: {HUT}, type: 3}}\n      propertyPath: m_Name\n      value: Hut by the gate\n      objectReference: {{fileID: 0}}\n  m_SourcePrefab: {{fileID: 100100000, guid: {HUT}, type: 3}}\n--- !u!1001 &60\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications: []\n  m_SourcePrefab: {{fileID: 100100000, guid: {HUT}, type: 3}}\n");
+    vec![
+        (MODEL, "Assets/Models/Hut.fbx", fixture::cube(50.0, 100.0, 100.0, 1.0, true, true), "ModelImporter:\n  globalScale: 1\n  useFileScale: 1\n"),
+        (PAINT, "Assets/Paint/Red.mat", b"%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Red\n  m_SavedProperties:\n    m_Floats:\n    - _Metallic: 0\n    m_Colors:\n    - _Color: {r: 1, g: 0, b: 0, a: 1}\n".to_vec(), ""),
+        (HUT, "Assets/Prefabs/Hut.prefab", hut.into_bytes(), ""),
+        ("dddddddddddddddddddddddddddddddd", "Assets/Scenes/Yard.unity", yard.into_bytes(), ""),
+        ("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "Assets/Code/Door.cs", b"class Door {}".to_vec(), ""),
+        ("ffffffffffffffffffffffffffffffff", "Assets/Art/wall.png", fixture::frame_png(8, 8, 2), ""),
+    ]
+}
+fn carried(b: &Box_, at: &str) {
+    let read = |p: &str| std::fs::read_to_string(b.dir.join(at).join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let hut = read("Prefabs/Hut.tscn");
+    for want in ["path=\"res://Models/Hut", ".mesh.res\"", "path=\"res://Paint/Red.tres\"", "surface_material_override/0 = ExtResource(", "[node name=\"Body\" type=\"StaticBody3D\"", "size = Vector3(1, 2, 3)", "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 5, 6)"] { assert!(hut.contains(want), "{want}\n{hut}"); }
+    let yard = read("Scenes/Yard.tscn");
+    // moved along Unity's x, which is the other way here; the second keeps its place and gets a name of its own
+    for want in ["[node name=\"Yard\" type=\"Node3D\"]", "[node name=\"Hut by the gate\" instance=ExtResource(\"1\") parent=\".\"]", "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 0, 0)", "[node name=\"Hut\" instance="] { assert!(yard.contains(want), "{want}\n{yard}"); }
+    assert_eq!(yard.matches("transform = ").count(), 1, "{yard}");
+    let note = read("Models/Hut.fbx.import");
+    assert!(note.contains("\"save_to_file/enabled\": true") && note.contains("res://Models/Hut"), "{note}");
+    assert!(b.dir.join(at).join("Art/wall.png").is_file() && !b.dir.join(at).join("Code").exists());
+    assert!(read("migration.txt").contains("1 .cs scripts") && read("migration.txt").contains("1 script components"));
+}
+#[test]
+fn a_unity_project_is_carried_to_godot() {
+    let b = Box_::new("migrate");
+    for (g, p, c, n) in unity_project() { b.put(&format!("u/{p}"), &c); b.put(&format!("u/{p}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n{n}").as_bytes()); }
+    let before = std::fs::read_dir(b.dir.join("u/Assets")).unwrap().count();
+    let o = b.ok(&["migrate", "../u", "../out", "--to", "godot"]);
+    assert!(o.contains("from Unity:") && o.contains("1 models") && o.contains("1 prefabs") && o.contains("1 scenes"), "{o}");
+    carried(&b, "out");
+    assert_eq!(std::fs::read_dir(b.dir.join("u/Assets")).unwrap().count(), before);
+    // what is there is kept
+    std::fs::write(b.dir.join("out/Scenes/Yard.tscn"), "mine").unwrap();
+    b.ok(&["migrate", "../u", "../out", "--to", "godot"]);
+    assert_eq!(std::fs::read(b.dir.join("out/Scenes/Yard.tscn")).unwrap(), b"mine");
+    for (to, said) in [("../u/new/deep", "inside the project"), ("../out2", "already")] {
+        let (c, o) = b.afk(&["migrate", "../u", to, "--to", if said == "already" { "unity" } else { "godot" }]);
+        assert!(c != 0 && o.contains(said), "{o}");
+    }
+    assert!(!b.dir.join("u/new").exists());
+}
+#[test]
+fn a_package_is_carried_and_cannot_write_outside() {
+    let b = Box_::new("package");
+    let mut tar = Vec::new();
+    let mut put = |n: String, c: &[u8]| {
+        let mut h = [0u8; 512];
+        h[..n.len()].copy_from_slice(n.as_bytes());
+        h[124..135].copy_from_slice(format!("{:011o}", c.len()).as_bytes());
+        h[156] = b'0';
+        tar.extend(h);
+        tar.extend(c);
+        tar.resize(tar.len().next_multiple_of(512), 0);
+    };
+    let mut all = unity_project();
+    all.push(("11111111111111111111111111111111", "../../../evil.png", fixture::frame_png(8, 8, 2), ""));
+    for (g, p, c, n) in all { put(format!("{g}/asset"), &c); put(format!("{g}/asset.meta"), format!("guid: {g}\n{n}").as_bytes()); put(format!("{g}/pathname"), format!("{p}\n00").as_bytes()); }
+    put("../../../worse".into(), b"x");
+    let mut z = b"\x1f\x8b\x08\0\0\0\0\0\0\0".to_vec();
+    z.extend(miniz_oxide::deflate::compress_to_vec(&tar, 6));
+    z.extend([0; 8]);
+    b.put("p.unitypackage", &z);
+    b.ok(&["migrate", "../p.unitypackage", "../out", "--to", "godot"]);
+    carried(&b, "out");
+    let left: Vec<String> = std::fs::read_dir(&b.dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(left.iter().all(|n| matches!(n.as_str(), "game" | "out" | "p.unitypackage" | "home")), "{left:?}");
+    assert!(std::fs::read_dir(b.dir.join("out")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with('.')));
+    assert!(!b.dir.parent().unwrap().join("evil.png").exists());
+    for cut in [0, 5, 10, 200, z.len() / 2, z.len() - 400] {
+        b.put("cut.unitypackage", &z[..cut]);
+        let (c, o) = b.afk(&["migrate", "../cut.unitypackage", "../cut", "--to", "godot"]);
+        assert!(c != 101 && !o.contains("panicked"), "{cut}: {o}");
+    }
+}

@@ -2,6 +2,7 @@
 mod art;
 mod collider;
 mod convert;
+mod migrate;
 mod dir;
 #[cfg(test)]
 #[path = "../tests/fixture/mod.rs"]
@@ -37,13 +38,14 @@ const HELP: &str = "afk, the asset finder kit
   afk packs [WORDS]       the packs, what is in them, their labels
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on)
   afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites, textures, materials, models and sounds, and what each is like
-      -p PACK     everything in a pack (--from 97 for the next page)     --variants  every variant of what is found
+      -p PACK     everything in a pack (--from N, as its last line says, for the next page)     --variants  every variant of what is found
       --on auto|dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks, --credits FILE)
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
       --for godot|unity|unreal|gltf   made ready for that engine: its own files as they are, else converted, and what was lost said
+  afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
@@ -75,7 +77,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to"];
         let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -144,6 +146,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let ix = Index::open()?;
             for w in &a.words { let r = ix.rec(named(a, &ix, w)?); show(&ix, &r, a.on("json"), out); }
         }
+        "migrate" => { need(2, "migrate PROJECT|FILE.unitypackage DEST --to ENGINE")?; carry(a, out)?; }
         "collider" => { need(1, "collider ID|FILE")?; fit_collider(a, out)?; }
         "sheet" => { if !a.on("pack") { need(1, "sheet ID|\"QUESTION\"... -o FILE.png")?; } sheet(a, out)?; }
         "pick" | "unpick" | "approve" => {
@@ -407,6 +410,18 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
     out.push_str(&job.report());
     for c in &credits_of { credit(a, dest, c)?; }
     let _ = writeln!(out, "credit {}", credits(a, dest).display());
+    Ok(())
+}
+/// A whole project for another engine. The report is long, so it is kept as a file and only its shape is said.
+fn carry(a: &Args, out: &mut String) -> Result<(), String> {
+    let to = migrate::to(a.get("to").ok_or("migrate needs --to godot, unity, unreal or gltf")?)?;
+    let (src, dest) = (Path::new(&a.words[0]), Path::new(&a.words[1]));
+    let (job, said) = migrate::migrate(src, dest, to, a.on("force"))?;
+    std::fs::write(dest.join("migration.txt"), format!("{said}{}", job.told(usize::MAX, "\n  "))).map_err(|e| format!("{}: {e}", dest.display()))?;
+    out.push_str(&said);
+    let _ = writeln!(out, "wrote {} files{}", job.wrote.len(), if job.kept.is_empty() { String::new() } else { format!(", {} already there (--force writes over them)", job.kept.len()) });
+    out.push_str(&job.told(30, "\n  "));
+    let _ = writeln!(out, "all of it in {}", dest.join("migration.txt").display());
     Ok(())
 }
 fn built(r: &Rec, ext: &str) -> Option<PathBuf> { full(r).into_iter().map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))) }

@@ -48,6 +48,8 @@ pub struct Job {
     pub exact: BTreeSet<String>, pub near: BTreeSet<String>, pub left: BTreeSet<String>,
     put: HashMap<String, String>, taken: HashMap<String, String>,
     script: Vec<String>,
+    /// Meshes of the next FBX that Godot is to keep as files of their own: name and place.
+    pub meshes: Vec<(String, String)>,
 }
 fn ends(p: &str, e: &str) -> bool { p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e)) }
 fn stem(n: &str) -> &str { n.rsplit_once('.').map_or(n, |x| x.0) }
@@ -56,7 +58,7 @@ impl Job {
     pub fn new(to: To, dest: &Path, force: bool) -> Job {
         let full = absolute(dest);
         let root = full.ancestors().find(|a| match to { To::Godot => a.join("project.godot").is_file(), To::Unity => a.join("Assets").is_dir() && a.join("ProjectSettings").is_dir(), _ => false }).unwrap_or(&full).to_path_buf();
-        Job { to, dest: full, root, force, textures: "Textures".into(), materials: "Materials".into(), wrote: vec![], kept: vec![], exact: Default::default(), near: Default::default(), left: Default::default(), put: Default::default(), taken: Default::default(), script: vec![] }
+        Job { to, dest: full, root, force, textures: "Textures".into(), materials: "Materials".into(), wrote: vec![], kept: vec![], exact: Default::default(), near: Default::default(), left: Default::default(), put: Default::default(), taken: Default::default(), script: vec![], meshes: vec![] }
     }
     /// Its place in the project.
     fn rel(&self, at: &str) -> String { self.dest.join(at).strip_prefix(&self.root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or(at.into()) }
@@ -252,11 +254,12 @@ impl Job {
     pub fn tied(&mut self, b: &[u8], at: &str, ties: &[(String, String)]) -> Result<(), String> {
         self.write(at, b)?;
         self.exact.insert("mesh, skeleton and animation (the FBX as it is)".into());
+        let meshes = std::mem::take(&mut self.meshes);
         match self.to {
             To::Godot => {
                 let list: Vec<String> = ties.iter().map(|(n, p)| format!("\"{}\": {{\n\"use_external/enabled\": true,\n\"use_external/fallback_path\": \"{q}\",\n\"use_external/path\": \"{q}\"\n}}", n.replace(['"', '\\'], ""), q = self.res(p))).collect();
-                let t = format!("[remap]\n\nimporter=\"scene\"\nimporter_version=1\ntype=\"PackedScene\"\n\n[deps]\n\nsource_file=\"{}\"\n\n[params]\n\n_subresources={{\n\"materials\": {{\n{}\n}}\n}}\nfbx/importer=0\n", self.res(at), list.join(",\n"));
-                if !ties.is_empty() { self.write(&format!("{at}.import"), t.as_bytes())?; }
+                let t = format!("[remap]\n\nimporter=\"scene\"\nimporter_version=1\ntype=\"PackedScene\"\n\n[deps]\n\nsource_file=\"{}\"\n\n[params]\n\n_subresources={{\n\"materials\": {{\n{}\n}}{}\n}}\nfbx/importer=0\n", self.res(at), list.join(",\n"), if meshes.is_empty() { String::new() } else { format!(",\n\"meshes\": {{\n{}\n}}", meshes.iter().map(|(n, p)| format!("\"{}\": {{\n\"save_to_file/enabled\": true,\n\"save_to_file/path\": \"{}\"\n}}", n.replace(['"', '\\'], ""), self.res(p))).collect::<Vec<_>>().join(",\n")) });
+                if !ties.is_empty() || !meshes.is_empty() { self.write(&format!("{at}.import"), t.as_bytes())?; }
             }
             To::Unity => {
                 let list: String = ties.iter().map(|(n, p)| format!("  - first:\n      type: UnityEngine:Material\n      assembly: UnityEngine.CoreModule\n      name: {}\n    second: {{fileID: 2100000, guid: {}, type: 2}}\n", yaml(n), self.guid(p))).collect();
@@ -436,12 +439,14 @@ impl Job {
         self.near.insert("Unreal: run afk_import.py in the editor (Tools, Execute Python Script); it imports the files and makes the materials".into());
         r
     }
-    pub fn report(&self) -> String {
+    pub fn report(&self) -> String { self.told(12, "; ") }
+    pub fn told(&self, most: usize, between: &str) -> String {
         let mut o = String::new();
+        let nl = between.starts_with('\n');
         for (k, v) in [("carried over", &self.exact), ("approximated", &self.near), ("left behind", &self.left)] {
             if v.is_empty() { continue; }
-            o += &format!("{k}: {}\n", v.iter().take(12).cloned().collect::<Vec<_>>().join("; "));
-            if v.len() > 12 { o += &format!("  and {} more\n", v.len() - 12); }
+            o += &format!("{k}:{}{}\n", if nl { between } else { " " }, v.iter().take(most).cloned().collect::<Vec<_>>().join(between));
+            if v.len() > most { o += &format!("  and {} more\n", v.len() - most); }
         }
         o
     }

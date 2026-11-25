@@ -138,7 +138,7 @@ pub fn lod(name: &str) -> Option<u32> {
 }
 
 /// What is drawn, in file units, and how the file's units and axes relate to metres and y up.
-struct Geo { v: Vec<f64>, ix: Vec<i32>, tris: u32, uv: Vec<f64>, uvix: Vec<i32>, corner: bool, mat: Vec<i32> }
+struct Geo { name: String, v: Vec<f64>, ix: Vec<i32>, tris: u32, uv: Vec<f64>, uvix: Vec<i32>, corner: bool, mat: Vec<i32> }
 struct Scene { geo: HashMap<i64, Geo>, models: HashMap<i64, (String, Props)>, parent: HashMap<i64, i64>, inst: Vec<(i64, i64)>, skin: HashMap<i64, Vec<Bone>>, unit: f64, z_up: bool, ms: u32, textures: String, mats: Vec<Mat>, uses: HashMap<i64, Vec<usize>>, sort: HashMap<i64, Vec<u8>>, morphs: Vec<String>, takes: Vec<String>, curves: HashMap<(i64, u8, u8), Curve> }
 /// Moments in seconds and the value at each.
 type Curve = Vec<(f64, f64)>;
@@ -185,7 +185,7 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
                     let uv = first_of(uvl, b"UV").and_then(floats).unwrap_or_default();
                     let uvix = first_of(uvl, b"UVIndex").and_then(ints).unwrap_or_default();
                     let mat = first_of(layer(b"LayerElementMaterial"), b"Materials").and_then(ints).unwrap_or_default();
-                    geo.insert(id, Geo { v, ix, tris: t, uv, uvix, corner, mat });
+                    geo.insert(id, Geo { name: n.p.get(1).and_then(|x| x.s()).map(name_of).unwrap_or_default(), v, ix, tris: t, uv, uvix, corner, mat });
                 }
             }
             b"Model" => { sort.insert(id, n.p.get(2).and_then(|x| x.s()).unwrap_or(b"").to_vec()); models.insert(id, (n.p.get(1).and_then(|x| x.s()).map(name_of).unwrap_or_default(), p70(&n.k))); }
@@ -472,17 +472,27 @@ fn whole(s: &Scene) -> Solid {
 }
 
 /// One mesh of a file: the names from the top down to it, the materials it uses in order, whether bones move it.
-pub struct Piece { pub path: Vec<String>, pub mats: Vec<String>, pub skinned: bool }
-/// Every mesh of a file, and whether its z points up.
-pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool), &'static str> {
+pub struct Piece { pub path: Vec<String>, pub mesh: String, pub mats: Vec<String>, pub skinned: bool, pub scale: [f64; 3], pub tris: Vec<[[f32; 3]; 3]> }
+/// Every mesh of a file with its triangles as they lie in it (not placed, in metres), whether its z points up, and its unit in metres.
+pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool, f64), &'static str> {
     let s = scene(b)?;
     let out = s.inst.iter().map(|(g, m)| {
         let (mut path, mut at) = (vec![s.nm(m).to_string()], *m);
         while let Some(q) = s.parent.get(&at).filter(|_| path.len() < 60) { path.push(s.nm(q).to_string()); at = *q; }
         path.reverse();
-        Piece { path, mats: s.uses.get(m).into_iter().flatten().filter_map(|k| s.mats.get(*k)).map(|m| m.name.clone()).collect(), skinned: s.skin.contains_key(g) }
+        let geo = &s.geo[g];
+        let at = |i: usize| [0, 1, 2].map(|k| (geo.v.get(i.saturating_mul(3).saturating_add(k)).copied().unwrap_or(0.0) * s.unit) as f32);
+        let (mut tris, mut poly) = (Vec::new(), Vec::new());
+        for i in &geo.ix {
+            poly.push(if *i < 0 { !*i } else { *i } as usize);
+            if *i >= 0 { continue; }
+            for j in 1..poly.len().saturating_sub(1) { tris.push([at(poly[0]), at(poly[j]), at(poly[j + 1])]); }
+            poly.clear();
+        }
+        let scale = s.models.get(m).and_then(|x| x.1.get(b"Lcl Scaling".as_slice())).and_then(|v| v.get(..3)?.try_into().ok()).unwrap_or([1.0; 3]);
+        Piece { path, scale, mesh: geo.name.clone(), tris, mats: s.uses.get(m).into_iter().flatten().filter_map(|k| s.mats.get(*k)).map(|m| m.name.clone()).collect(), skinned: s.skin.contains_key(g) }
     }).collect();
-    Ok((out, s.z_up))
+    Ok((out, s.z_up, s.unit))
 }
 /// Facts, and the triangles they were read from.
 pub fn read(b: &[u8]) -> Result<Facts, &'static str> { both(b).map(|x| x.0) }
