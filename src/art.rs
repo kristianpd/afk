@@ -45,7 +45,42 @@ impl Pic {
 
 pub fn load(p: &Path) -> Result<Pic, String> {
     let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    decode(&b).ok_or_else(|| format!("{}: not a picture that can be read (PNG, not interlaced)", p.display()))
+    let is_tga = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga"));
+    if is_tga { tga(&b) } else { decode(&b) }.ok_or_else(|| format!("{}: not a picture that can be read (TGA, or PNG that is not interlaced)", p.display()))
+}
+/// TGA: grey, palette or colour, packed or not.
+pub fn tga(b: &[u8]) -> Option<Pic> {
+    let u = |o: usize| Some(u16::from_le_bytes([*b.get(o)?, *b.get(o + 1)?]) as usize);
+    let (id, kind, w, h, bits, how) = (*b.first()? as usize, *b.get(2)?, u(12)?, u(14)?, *b.get(16)? as usize, *b.get(17)?);
+    if w == 0 || h == 0 || w > SIDE || h > SIDE || w * h > AREA { return None; }
+    let colour = |c: &[u8]| -> Px { match c.len() { 1 => [c[0], c[0], c[0], 255], 2 => { let v = u16::from_le_bytes([c[0], c[1]]); let k = |s: u16| ((v >> s & 31) * 255 / 31) as u8; [k(10), k(5), k(0), 255] } 3 => [c[2], c[1], c[0], 255], _ => [c[2], c[1], c[0], c[3]] } };
+    let (first, count, each) = (u(3)?, u(5)?, *b.get(7)? as usize);
+    let mut at = 18 + id;
+    let mut pal = Vec::new();
+    if *b.get(1)? == 1 {
+        let n = each.div_ceil(8);
+        if !matches!(n, 2..=4) { return None; }
+        pal = b.get(at..at + count * n)?.chunks_exact(n).map(colour).collect();
+        at += count * n;
+    }
+    let n = bits.div_ceil(8);
+    let ok = match kind & 7 { 1 => n == 1 && !pal.is_empty(), 2 => matches!(n, 2..=4), 3 => n == 1, _ => false };
+    if !ok || !matches!(kind, 1..=3 | 9..=11) { return None; }
+    // the alpha of a file that says it keeps none is not alpha
+    let bare = how & 15 == 0 && n == 4;
+    let px = |c: &[u8]| -> Option<Px> { let mut q = if kind & 7 == 1 { *pal.get((c[0] as usize).checked_sub(first)?)? } else { colour(c) }; if bare { q[3] = 255; } Some(q) };
+    let mut v: Vec<Px> = Vec::new();
+    while v.len() < w * h {
+        if kind < 8 { v.push(px(b.get(at..at + n)?)?); at += n; continue; }
+        let head = *b.get(at)?;
+        at += 1;
+        let many = (head & 127) as usize + 1;
+        if head & 128 != 0 { let c = px(b.get(at..at + n)?)?; at += n; v.resize((v.len() + many).min(w * h), c); }
+        else { for _ in 0..many { if v.len() < w * h { v.push(px(b.get(at..at + n)?)?); } at += n; } }
+    }
+    let mut o = Pic::new(w, h, [0; 4]);
+    for y in 0..h { for x in 0..w { o.px[y * w + x] = v[(if how & 32 == 0 { h - 1 - y } else { y }) * w + if how & 16 != 0 { w - 1 - x } else { x }]; } }
+    Some(o)
 }
 pub fn decode(b: &[u8]) -> Option<Pic> {
     if !b.starts_with(b"\x89PNG\r\n\x1a\n") { return None; }
@@ -349,6 +384,24 @@ mod tests {
         assert_eq!(decode(&b).unwrap().px, p.px);
         for i in 0..b.len() { let mut c = b.clone(); c[i] ^= 0x55; let _ = decode(&c); let _ = decode(&b[..i]); }
         assert!(decode(&b[..b.len() / 2]).is_none());
+    }
+    #[test]
+    fn tga_plain_packed_and_palette() {
+        let head = |kind: u8, pal: u16, bits: u8, how: u8| { let mut o = vec![0, (pal > 0) as u8, kind, 0, 0]; o.extend(pal.to_le_bytes()); o.extend([24, 0, 0, 0, 0, 3, 0, 2, 0, bits, how]); o };
+        let want = vec![[1, 2, 3, 255], [1, 2, 3, 255], [1, 2, 3, 255], [9, 8, 7, 255], [4, 5, 6, 255], [4, 5, 6, 255]];
+        let mut a = head(2, 0, 24, 32);
+        for p in &want { a.extend([p[2], p[1], p[0]]); }
+        let mut b = head(10, 0, 24, 32);
+        b.extend([130, 3, 2, 1, 0, 7, 8, 9, 129, 6, 5, 4]);
+        let mut c = head(1, 3, 8, 32);
+        c.extend([3, 2, 1, 7, 8, 9, 6, 5, 4, 0, 0, 0, 1, 2, 2]);
+        for (k, f) in [&a, &b, &c].into_iter().enumerate() {
+            assert_eq!(tga(f).unwrap().px, want, "{k}");
+            for i in 0..f.len() { let mut x = f.clone(); x[i] ^= 0x55; let _ = tga(&x); assert!(tga(&f[..i]).is_none()); }
+        }
+        // the first row stored is the bottom one unless it says otherwise
+        a[17] = 0;
+        assert_eq!(tga(&a).unwrap().px[..3], want[3..]);
     }
     #[test]
     fn every_filter_and_depth() {
