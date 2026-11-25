@@ -3,6 +3,7 @@ pub mod fbx;
 pub mod godot;
 pub mod gltf;
 pub mod look;
+pub mod mat;
 pub mod media;
 pub mod sound;
 use std::path::Path;

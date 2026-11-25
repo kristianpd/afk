@@ -131,7 +131,7 @@ pub fn json_str(s: &str) -> String {
 }
 
 #[derive(Debug)]
-pub enum Json { Null, Bool, Num(f64), Str(String), Arr(Vec<Json>), Obj(Vec<(String, Json)>) }
+pub enum Json { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<Json>), Obj(Vec<(String, Json)>) }
 impl Json {
     pub fn parse(b: &[u8]) -> Option<Json> { let mut p = 0; val(b, &mut p, 0) }
     pub fn get(&self, k: &str) -> Option<&Json> {
@@ -205,8 +205,8 @@ fn val(b: &[u8], p: &mut usize, depth: usize) -> Option<Json> {
                 }
             }
         }
-        b't' => { *p += 4; Some(Json::Bool) }
-        b'f' => { *p += 5; Some(Json::Bool) }
+        b't' => { *p += 4; Some(Json::Bool(true)) }
+        b'f' => { *p += 5; Some(Json::Bool(false)) }
         b'n' => { *p += 4; Some(Json::Null) }
         _ => {
             let s = *p;
