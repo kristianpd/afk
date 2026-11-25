@@ -327,6 +327,11 @@ fn sheets_show_sprites_and_boards_keep_picks() {
     let j = std::fs::read_to_string(b.dir.join("game/ready/sprites.json")).unwrap();
     assert!(j.matches("\"id\"").count() == 3, "what was there is kept: {j}");
     assert_eq!(b.afk(&["pick", &rust, "--look", "hud", "--key", "../up"]).0, 2);
+    // what is no longer picked is said; a key takes a pick out; credits go where they are wanted
+    b.ok(&["unpick", "panel", "--look", "hud"]);
+    let o = b.ok(&["get", "--look", "hud", "ready", "--side", "24", "--force", "--credits", "CREDITS.txt"]);
+    assert!(o.contains("no longer picked: ") && o.contains("panel"), "{o}");
+    assert!(std::fs::read_to_string(b.dir.join("game/CREDITS.txt")).unwrap().contains("SPR_Frame_Rust"));
     // the log is only text: a key in it never leaves the folder
     let log = b.dir.join("game/.afk/log.tsv");
     let t = std::fs::read_to_string(&log).unwrap() + &format!("1\tpick\t{zebra}\tSPR_Frame_Zebra\tbad\t\t../../out\t16\n");

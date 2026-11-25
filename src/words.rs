@@ -20,7 +20,7 @@ pub const GROUPS: &[&str] = &[
     "crate pallet", "gun rifle weapon", "pistol handgun sidearm", "nest emplacement", "barrel drum", "fuel oil gasoline petrol gas diesel",
     "antenna aerial dish mast", "dish satellite", "comms communications radio antenna", "razor barbed barb", "reticle crosshair", "minimap map radar",
     "health hp heart life", "distant far distance", "helicopter chopper heli", "plane aircraft airplane jet", "jet fighter", "car vehicle sedan",
-    "truck lorry pickup", "tank armor armored apc", "explosion explode blast boom", "static noise interference", "walkie radio",
+    "truck lorry pickup", "tank armor armored apc", "explosion explode blast boom", "static noise interference snow", "walkie radio",
     "heavy big large huge giant", "small little tiny mini", "whistle incoming whoosh", "muffled dull", "thump thud", "flyby pass whoosh",
     "click tap", "run sprint jog", "forward forwards", "backward back", "footstep step", "bullet ricochet projectile", "frame border panel",
     "generator powerbox power", "tent canopy marquee", "warehouse depot storage hangar shed", "hangar garage", "house home residential",
@@ -39,7 +39,7 @@ pub const GROUPS: &[&str] = &[
     "controller gamepad", "bumper shoulder lb rb l1 r1", "lt rt l2 r2", "thumbstick joystick stick analog", "beep bleep", "tarp cloth canvas", "bag sack backpack", "vent duct", "tyre tire wheel", "billboard hoarding", "poster banner",
     "flag banner", "tower mast", "airfield airport runway", "dock pier port jetty harbor harbour", "factory industrial plant", "office skyscraper highrise",
     "apartment flat tenement", "hospital clinic", "police cop swat", "school classroom", "village town", "medieval fantasy knight", "scifi space futuristic",
-    "postapocalyptic apocalypse wasteland", "ui menu interface", "sound audio", "armored armoured", "color colour", "gray grey", "ak rifle", "cliff mountain hill",
+    "postapocalyptic apocalypse wasteland", "ui menu interface", "padlock lock", "sound audio", "armored armoured", "color colour", "gray grey", "ak rifle", "cliff mountain hill",
 ];
 
 /// Words that say a thing is the broken version of something.

@@ -37,7 +37,7 @@ const HELP: &str = "afk, the asset finder kit
       -p PACK     everything in a pack (--from 97 for the next page)     --variants  every variant of what is found
       --on dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question
-  afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks)
+  afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks, --credits FILE)
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
@@ -66,7 +66,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "credits"];
         let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -136,7 +136,9 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let more: Vec<&str> = if key.is_empty() && side.is_empty() { vec![] } else { vec![key, &side] };
             let ix = Index::open()?;
             for w in &a.words {
-                let r = ix.rec(named(a, &ix, w)?);
+                // a pick can be taken out by the key it was given
+                let keyed = project::picks(project::find().as_deref(), Some(look)).into_iter().find(|p| cmd != "pick" && p.key == *w);
+                let r = ix.rec(match keyed { Some(p) => one(&ix, &p.id)?, None => named(a, &ix, w)? });
                 project::note(cmd, &format!("{:08x}", r.id), &r.name, look, a.get("note").unwrap_or(""), &more)?;
                 let _ = writeln!(out, "{cmd} {} in {look}", r.name);
             }
@@ -163,6 +165,12 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && matches!(r.kind.as_str(), "ui" | "texture"));
             for (r, ..) in plain { get_one(a, &ix, &r, dest, out)?; }
             if !ready.is_empty() { get_ready(a, &ready, dest, out)?; }
+            if look.is_some() && ids.is_empty() {
+                let now: Vec<&String> = ready.iter().map(|x| &x.1).collect();
+                let t = std::fs::read_to_string(dest.join("sprites.json")).unwrap_or_default();
+                let old: Vec<&str> = t.lines().filter_map(|l| l.strip_prefix('"')?.split_once("\": ")).map(|x| x.0).filter(|k| !now.iter().any(|n| n == k)).collect();
+                if !old.is_empty() { let _ = writeln!(out, "there but no longer picked: {}", old.join(", ")); }
+            }
         }
         "reject" | "unreject" => {
             need(1, "reject ID --why thing|look|size|broken|need [--note TEXT]")?;
@@ -228,7 +236,7 @@ fn get_ready(a: &Args, todo: &[(Rec, String, Option<usize>)], dest: &Path, out: 
     let mut n = 0;
     for ((r, k, _), g) in todo.iter().zip(got) {
         match g {
-            Ok(j) => { have.insert(k.clone(), j); n += 1; credit(dest, &format!("- {} from {}", r.name, r.pack))?; }
+            Ok(j) => { have.insert(k.clone(), j); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; }
             Err(e) => { let _ = writeln!(out, "{e}"); }
         }
     }
@@ -237,6 +245,7 @@ fn get_ready(a: &Args, todo: &[(Rec, String, Option<usize>)], dest: &Path, out: 
     let _ = writeln!(out, "made {n} ready in {}; borders and what to tint: {}", dest.display(), list.display());
     Ok(())
 }
+fn credits(a: &Args, dest: &Path) -> PathBuf { a.get("credits").map(PathBuf::from).unwrap_or(dest.join("CREDITS.md")) }
 fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Result<(), String> {
     let g = get::get(ix, r, dest, a.get("as"), a.on("force"))?;
     for p in &g.copied { let _ = writeln!(out, "copied {}", p.display()); }
@@ -245,13 +254,14 @@ fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Resu
     if !g.missing.is_empty() { let _ = writeln!(out, "  what it has: afk list {} -k texture", r.pack); }
     if g.rooted && !dest.join("project.godot").exists() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is the project's root"); }
     for (f, n) in [("x100?", "100"), ("x0.01?", "0.01")] { if r.has(f) { let _ = writeln!(out, "likely saved at the wrong scale: import it scaled by {n}"); } }
-    credit(dest, &g.credit)?;
-    let _ = writeln!(out, "credit {}: {}", dest.join("CREDITS.md").display(), g.credit);
+    credit(a, dest, &g.credit)?;
+    let _ = writeln!(out, "credit {}: {}", credits(a, dest).display(), g.credit);
     Ok(())
 }
 /// The file of it a picture can be drawn from.
 fn picture(r: &Rec) -> Option<PathBuf> { full(r).into_iter().map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))) }
-fn draw(a: &Args, recs: &[Rec], out: &mut String) -> Result<(), String> {
+/// `sides`: the size each is used at, so a board shows it no bigger than the game would.
+fn draw(a: &Args, recs: &[Rec], sides: &[usize], out: &mut String) -> Result<(), String> {
     let file = Path::new(a.get("out").ok_or("where to? -o FILE.png")?);
     let cell = a.get("cell").map(|c| c.parse().ok().filter(|c| (48..=512).contains(c)).ok_or("--cell takes 48 to 512")).transpose()?.unwrap_or(160);
     let back = art::back(a.get("on").unwrap_or("dark"))?;
@@ -260,7 +270,7 @@ fn draw(a: &Args, recs: &[Rec], out: &mut String) -> Result<(), String> {
     util::par(recs, util::threads().min(8), |r: &Rec| {
         let go = || match picture(r) { None => Err("no PNG of it to show".to_string()), Some(p) => art::load(&p) };
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())) {
-            Ok(p) => { let t = art::sprite(&p).map(|s| s.text(&p)).unwrap_or("nothing drawn in it".into()); (Some(p.shrunk(cell * 2)), t) }
+            Ok(p) => { let t = art::sprite(&p).map(|s| s.text(&p)).unwrap_or("nothing drawn in it".into()); (Some(match art::ready(&p, cell * 2) { Some((q, _)) if !sides.is_empty() => q, _ => p.shrunk(cell * 2) }), t) }
             Err(e) => (None, e),
         }
     }, |i, g| got[i] = g);
@@ -268,7 +278,8 @@ fn draw(a: &Args, recs: &[Rec], out: &mut String) -> Result<(), String> {
     for (i, (r, (p, t))) in recs.iter().zip(got).enumerate() {
         if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).collect::<Vec<_>>().join(", ")); }
         else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
-        tiles.push((format!("{:08x}", r.id), p));
+        let used = sides.get(i).copied().unwrap_or(0);
+        tiles.push((format!("{:08x}", r.id), if used > 0 { p.map(|p| p.shrunk(used)) } else { p }, used > 0));
     }
     let cols = (1600 / (cell + 6)).max(1);
     std::fs::write(file, art::encode(&art::sheet(&tiles, cell, cols, &back))).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -310,7 +321,7 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     let recs: Vec<Rec> = rows.into_iter().skip(from).take(PAGE).map(|r| asked(a, ix.rec(r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
     if left > 0 { let _ = writeln!(out, "{left} more than fit on one sheet: --from {} for the next", from + PAGE + 1); }
-    draw(a, &recs, out)?;
+    draw(a, &recs, &[], out)?;
     Ok(())
 }
 fn board(a: &Args, out: &mut String) -> Result<(), String> {
@@ -319,16 +330,16 @@ fn board(a: &Args, out: &mut String) -> Result<(), String> {
     let ix = Index::open()?;
     let mut by: BTreeMap<&str, Vec<&project::Pick>> = BTreeMap::new();
     for x in &p { by.entry(&x.look).or_default().push(x); }
-    let mut recs = Vec::new();
+    let (mut recs, mut sides) = (Vec::new(), Vec::new());
     for (look, v) in by {
         let _ = writeln!(out, "# {look}: {} picked, {} approved", v.len(), v.iter().filter(|x| x.approved).count());
         for x in v {
             let r = ix.by_id(&x.id).first().map(|n| ix.rec(*n));
             let _ = writeln!(out, "{}{}{}", if x.approved { "yes  " } else { "     " }, r.as_ref().map(line).unwrap_or(format!("{}  {}  (gone from the index)", x.id, x.name)), if x.note.is_empty() { String::new() } else { format!("  -- {}", x.note) });
-            recs.extend(r);
+            if let Some(r) = r { recs.push(r); sides.push(x.side); }
         }
     }
-    if a.on("out") { draw(a, &recs, out)?; }
+    if a.on("out") { draw(a, &recs, &sides, out)?; }
     Ok(())
 }
 
@@ -554,7 +565,7 @@ fn list(a: &Args, out: &mut String) -> Result<(), String> {
         let r = ix.rec(n);
         if r.pack != pack && !r.also.split(',').any(|p| p == pack) { continue; }
         match &k { Some(k) => if *k != r.kind { continue; }, None => if matches!(r.kind.as_str(), "texture" | "material") { continue; } }
-        let have: Vec<String> = util::words(&format!("{} {}", r.name, r.paths[0])).into_iter().map(|w| singular(&w)).collect();
+        let have: Vec<String> = util::words(&format!("{} {}", r.name, r.paths[0].split_once(&format!("{}/", r.pack)).map_or(r.paths[0].as_str(), |x| x.1))).into_iter().map(|w| singular(&w)).collect();
         if !want.iter().all(|w| have.contains(w)) { continue; }
         let dirs: Vec<&str> = r.paths[0].split('/').rev().skip(1).filter(|d| !words::FOLDERS.contains(&d.to_ascii_lowercase().as_str()) && **d != pack).take(1).collect();
         let place = format!("{}{}", if r.kind == "model" { String::new() } else { format!("{}: ", r.kind) }, dirs.first().unwrap_or(&"top"));
@@ -588,8 +599,9 @@ fn list(a: &Args, out: &mut String) -> Result<(), String> {
     }
     Ok(())
 }
-fn credit(dest: &Path, l: &str) -> Result<(), String> {
-    let p = dest.join("CREDITS.md");
+fn credit(a: &Args, dest: &Path, l: &str) -> Result<(), String> {
+    let p = credits(a, dest);
+    let dest = p.parent().unwrap_or(dest);
     let t = std::fs::read_to_string(&p).unwrap_or_default();
     if t.lines().any(|x| x == l) { return Ok(()); }
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;

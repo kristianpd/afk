@@ -140,6 +140,10 @@ pub struct Sprite {
     pub down: Option<[usize; 2]>,
     /// No pixel is see-through.
     pub opaque: bool,
+    /// A frame's empty middle: how far in it starts from each side (left, right, top, bottom).
+    pub hole: Option<[usize; 4]>,
+    /// The borders are of a frame whose edges vary a little, so stretching shows slightly.
+    pub about: bool,
 }
 pub fn sprite(p: &Pic) -> Option<Sprite> {
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
@@ -169,12 +173,52 @@ pub fn sprite(p: &Pic) -> Option<Sprite> {
         let len = best.1 - best.0;
         (len >= 4 && len * 8 >= n).then_some([best.0, n - best.1])
     };
+    // a frame: empty from its middle outwards, as far as a box can grow and stay empty
+    let hole = {
+        let empty = |a: usize, b: usize, c: usize, d: usize| (c..=d).all(|y| (a..=b).all(|x| at(x, y)[3] < 8));
+        let (mut a, mut c) = (x0 + w / 2, y0 + h / 2);
+        let (mut b, mut d) = (a, c);
+        let mut go = empty(a, b, c, d);
+        let found = go;
+        while go {
+            go = false;
+            if a > x0 && empty(a - 1, a - 1, c, d) { a -= 1; go = true; }
+            if b < x1 && empty(b + 1, b + 1, c, d) { b += 1; go = true; }
+            if c > y0 && empty(a, b, c - 1, c - 1) { c -= 1; go = true; }
+            if d < y1 && empty(a, b, d + 1, d + 1) { d += 1; go = true; }
+        }
+        // open at a side, or too small to hold anything: not a frame
+        (found && a > x0 && b < x1 && c > y0 && d < y1 && (b - a) * 3 > w && (d - c) * 3 > h).then_some([a, p.w - 1 - b, c, p.h - 1 - d])
+    };
     let across = run(w, &|i| (y0..=y1).all(|y| same(at(x0 + i, y), at(x0 + i + 1, y))));
     let down = run(h, &|i| (x0..=x1).all(|x| same(at(x, y0 + i), at(x, y0 + i + 1))));
+    // painted metal never repeats exactly: in a frame, what looks like its middle may be stretched
+    let near = |n: usize, off: &dyn Fn(usize, usize) -> u64, over: usize| -> Option<[usize; 2]> {
+        let like = |i: usize| off(i, n / 2) <= 12 * over as u64;
+        let (mut l, mut r) = (n / 2, n / 2);
+        while l > 0 && like(l - 1) { l -= 1; }
+        while r + 1 < n && like(r + 1) { r += 1; }
+        ((r - l) * 5 >= n).then_some([l, n - 1 - r])
+    };
+    let diff = |a: Px, b: Px| (0..4).map(|k| a[k] as i64 * if k < 3 { a[3] as i64 } else { 255 } - b[k] as i64 * if k < 3 { b[3] as i64 } else { 255 }).map(|d| d.unsigned_abs() / 255).sum::<u64>() / 4;
+    let (mut across, mut down, mut about) = (across, down, false);
+    if hole.is_some() {
+        // only the drawn parts are compared, or the empty middle would hide every difference
+        let solid = |a: Px, b: Px| if a[3].max(b[3]) < 8 { None } else { Some(diff(a, b)) };
+        // an even stretch of nothing but corner is not what a frame stretches by
+        if across.is_none_or(|b| b[0] > w / 2 || b[1] > w / 2) {
+            let f = |i: usize, j: usize| { let v: Vec<u64> = (y0..=y1).filter_map(|y| solid(at(x0 + i, y), at(x0 + j, y))).collect(); v.iter().sum::<u64>() * h as u64 / v.len().max(1) as u64 };
+            if let Some(b) = near(w, &f, h) { across = Some(b); about = true; }
+        }
+        if down.is_none_or(|b| b[0] > h / 2 || b[1] > h / 2) {
+            let f = |i: usize, j: usize| { let v: Vec<u64> = (x0..=x1).filter_map(|x| solid(at(x, y0 + i), at(x, y0 + j))).collect(); v.iter().sum::<u64>() * w as u64 / v.len().max(1) as u64 };
+            if let Some(b) = near(h, &f, w) { down = Some(b); about = true; }
+        }
+    }
     // borders are counted from the edge of the file, as engines do
     let across = across.map(|[l, r]| [l + x0, r + p.w - 1 - x1]);
     let down = down.map(|[t, b]| [t + y0, b + p.h - 1 - y1]);
-    Some(Sprite { drawn: [x0, y0, w, h], tint: grey * 100 >= a * 98 && colour.iter().all(|k| *k >= 190), colour, filled: a as f32 / 255.0 / (w * h) as f32, across, down, opaque })
+    Some(Sprite { drawn: [x0, y0, w, h], tint: grey * 100 >= a * 98 && colour.iter().all(|k| *k >= 190), colour, filled: a as f32 / 255.0 / (w * h) as f32, across, down, opaque, hole, about })
 }
 /// A sprite made ready for a game: cut to what is drawn, no side longer than `side`, and the borders it then has.
 pub fn ready(p: &Pic, side: usize) -> Option<(Pic, Sprite)> {
@@ -193,6 +237,7 @@ pub fn ready(p: &Pic, side: usize) -> Option<(Pic, Sprite)> {
     };
     s.across = part(s.across, [x, right], w, c.w);
     s.down = part(s.down, [y, bottom], h, c.h);
+    s.hole = s.hole.map(|b| [(b[0] - x) * c.w / w, (b[1] - right) * c.w / w, (b[2] - y) * c.h / h, (b[3] - bottom) * c.h / h]);
     s.drawn = [0, 0, c.w, c.h];
     Some((c, s))
 }
@@ -200,7 +245,7 @@ impl Sprite {
     pub fn json(&self) -> String {
         let l = |v: Option<[usize; 2]>| v.map(|v| format!("[{},{}]", v[0], v[1])).unwrap_or("null".into());
         let [x, y, w, h] = self.drawn;
-        format!("\"drawn\":[{x},{y},{w},{h}],\"tint\":{},\"colour\":\"#{:02x}{:02x}{:02x}\",\"filled\":{:.2},\"across\":{},\"down\":{},\"opaque\":{}", self.tint, self.colour[0], self.colour[1], self.colour[2], self.filled, l(self.across), l(self.down), self.opaque)
+        format!("\"drawn\":[{x},{y},{w},{h}],\"tint\":{},\"colour\":\"#{:02x}{:02x}{:02x}\",\"filled\":{:.2},\"across\":{},\"down\":{},\"opaque\":{},\"hole\":{},\"about\":{}", self.tint, self.colour[0], self.colour[1], self.colour[2], self.filled, l(self.across), l(self.down), self.opaque, self.hole.map(|h| format!("[{},{},{},{}]", h[0], h[1], h[2], h[3])).unwrap_or("null".into()), self.about)
     }
     pub fn text(&self, p: &Pic) -> String {
         let mut s = Vec::new();
@@ -212,6 +257,8 @@ impl Sprite {
             (None, Some(d)) => format!("stretches down, borders top {} bottom {}", d[0], d[1]),
             _ => "fixed shape".into(),
         });
+        if self.about { s.push("not quite even, so check it".into()); }
+        if let Some(h) = self.hole { s.push(format!("hole in from left {} right {} top {} bottom {}", h[0], h[1], h[2], h[3])); }
         s.push(if self.opaque { "no see-through".into() } else { format!("{:.0}% filled", self.filled * 100.0) });
         s.join(", ")
     }
@@ -225,12 +272,12 @@ fn write(p: &mut Pic, x: usize, y: usize, s: &str, k: usize, c: Px) {
     }
 }
 /// Numbered tiles on one picture. `back` is a plain colour, or a picture each tile is drawn over.
-pub fn sheet(tiles: &[(String, Option<Pic>)], cell: usize, cols: usize, back: &Back) -> Pic {
+pub fn sheet(tiles: &[(String, Option<Pic>, bool)], cell: usize, cols: usize, back: &Back) -> Pic {
     let (gap, strip) = (6, 18);
     let cols = cols.min(tiles.len()).max(1);
     let rows = tiles.len().div_ceil(cols);
     let mut o = Pic::new(cols * (cell + gap) + gap, rows * (cell + strip + gap) + gap, [20, 22, 24, 255]);
-    for (i, (id, p)) in tiles.iter().enumerate() {
+    for (i, (id, p, as_is)) in tiles.iter().enumerate() {
         let (x, y) = (gap + i % cols * (cell + gap), gap + i / cols * (cell + strip + gap));
         match back {
             Back::Plain(c) => o.fill(x, y + strip, cell, cell, *c),
@@ -243,7 +290,7 @@ pub fn sheet(tiles: &[(String, Option<Pic>)], cell: usize, cols: usize, back: &B
         if let Some(p) = p {
             let room = cell - 12;
             // small things may be drawn twice as large, never more, so sizes can still be compared a little
-            let q = if p.w * 2 <= room && p.h * 2 <= room { p.fit(p.w * 2, p.h * 2) } else { p.fit(room.min(p.w), room.min(p.h)) };
+            let q = if !as_is && p.w * 2 <= room && p.h * 2 <= room { p.fit(p.w * 2, p.h * 2) } else { p.fit(room.min(p.w), room.min(p.h)) };
             o.over(&q, x + (cell - q.w) / 2, y + strip + (cell - q.h) / 2);
         }
     }
@@ -318,10 +365,28 @@ mod tests {
     #[test]
     fn sheets_hold_every_tile() {
         let t: Vec<(String, Option<Pic>)> = (0..5).map(|i| (format!("{i:08x}"), if i == 3 { None } else { Some(panel()) })).collect();
-        let s = sheet(&t, 100, 3, &Back::Plain([0, 0, 0, 255]));
+        let s = sheet(&t.into_iter().map(|(a, b)| (a, b, false)).collect::<Vec<_>>(), 100, 3, &Back::Plain([0, 0, 0, 255]));
         assert_eq!((s.w, s.h), (3 * 106 + 6, 2 * 124 + 6));
         // the middle of the first tile is the white panel, of the fourth (no picture) the back
         assert_eq!(s.px[(6 + 18 + 50) * s.w + 56], [255, 255, 255, 255]);
         assert_eq!(s.px[(6 + 124 + 18 + 50) * s.w + 56], [0, 0, 0, 255]);
+    }
+    #[test]
+    fn an_uneven_frame_has_a_hole_and_borders_to_check() {
+        let mut p = Pic::new(80, 60, [0; 4]);
+        for y in 0..60 { for x in 0..80 {
+            let edge = x < 12 || y < 12 || x >= 68 || y >= 52;
+            let corner = (x < 20 || x >= 60) && (y < 18 || y >= 42);
+            let wear = ((x * 7 + y * 13) % 9) as u8;
+            if edge || corner { p.px[y * 80 + x] = if corner { [200, 90, 20, 255] } else { [100 + wear, 100 + wear, 96 + wear, 255] }; }
+        } }
+        let s = sprite(&p).unwrap();
+        assert!(s.about && s.hole.is_some(), "{s:?}");
+        assert_eq!((s.across, s.down), (Some([20, 20]), Some([18, 18])));
+        // open on one side, it is no frame
+        for y in 0..60 { for x in 60..80 { p.px[y * 80 + x] = [0; 4]; } }
+        assert_eq!(sprite(&p).unwrap().hole, None, "open at a side");
+        let (q, r) = ready(&p, 30).unwrap();
+        assert_eq!((q.w, q.h, r.drawn), (30, 30, [0, 0, 30, 30]));
     }
 }

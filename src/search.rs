@@ -144,6 +144,7 @@ impl Index {
             let keep: Vec<String> = q.iter().filter(|w| !matches!(w.as_str(), "icon" | "sound" | "model" | "animation" | "texture" | "sprite")).cloned().collect();
             if !keep.is_empty() { q = keep; }
         }
+        let icon = f.kind.as_deref() == Some("ui") && raw.iter().any(|w| w == "icon" || w == "icons");
         let mut total = vec![0f32; self.n];
         let mut now = vec![0f32; self.n];
         let mut seen: Vec<u32> = Vec::new();
@@ -203,7 +204,12 @@ impl Index {
         }
         let mut v: Vec<(u32, (f32, f32, u32))> = best.into_iter().collect();
         v.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then(a.1 .2.cmp(&b.1 .2)));
-        let top = v.first().map(|x| x.1 .1).unwrap_or(0.0);
+        // a picture as big as a screen is not an icon
+        if icon {
+            for x in v.iter_mut().take(200) { if self.rec(x.1 .2).facts.px.iter().any(|p| *p >= 1024) { x.1 .0 -= 0.4; x.1 .1 -= 0.4; } }
+            v.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then(a.1 .2.cmp(&b.1 .2)));
+        }
+        let top = v.iter().map(|x| x.1 .1).fold(0.0, f32::max);
         let designs = v.iter().filter(|x| x.1 .1 >= if top >= 0.75 { 0.75 } else { 0.5 }).count();
         let verdict = if top >= 0.75 { "strong" } else if top >= 0.5 { "fair" } else { "none" };
         if verdict == "none" { v.truncate(3); }
