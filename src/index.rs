@@ -293,6 +293,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
 }
 
 type Sums = Vec<String>;
+fn coloured(tags: &str) -> bool { tags.split(' ').any(|t| facts::look::COLOURS.contains(&t)) }
 fn known_sums(src: &[Source], files: &[File]) -> Sums {
     let old = std::fs::read_to_string(home().join("sums.tsv")).unwrap_or_default();
     let mut known: HashMap<&str, (u64, u64, &str)> = HashMap::new();
@@ -415,6 +416,8 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
             if facts.textures.is_empty() { facts.textures = k.textures.clone(); }
             if facts.px[0] == 0 { facts.px = k.px; }
             if facts.tags.is_empty() { facts.tags = k.tags.clone(); }
+            // one file of a model may lack the picture another has
+            else if g.kind == "model" && !coloured(&facts.tags) { for w in k.tags.split(' ').filter(|w| coloured(w)) { facts.tags += " "; facts.tags += w; } }
             if facts.core.is_empty() { facts.core = k.core.clone(); }
             if facts.parts.is_empty() { facts.parts = k.parts.clone(); }
             if facts.print.is_empty() { facts.print = k.print.clone(); }

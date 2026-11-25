@@ -180,7 +180,12 @@ fn keys<'a>(b: &'a [u8], k: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
 }
 fn load_mesh(p: &Path, c: &Cache) -> Option<(Bounds, u32)> {
     if let Some(m) = c.mesh.lock().unwrap().get(p) { return *m; }
-    let m = std::fs::read(p).ok().and_then(plain).and_then(|b| mesh(&b));
+    let m = std::fs::read(p).ok().and_then(plain).and_then(|b| {
+        let (bb, n) = mesh(&b)?;
+        // read in full it is known which of its meshes are drawn
+        let t = res::surfaces(&b).map_or(0, |s| s.iter().map(|s| s.ix.len() / 3).sum::<usize>() as u32);
+        Some((bb, if t > 0 { t } else { n }))
+    });
     c.mesh.lock().unwrap().insert(p.to_path_buf(), m);
     m
 }
@@ -431,6 +436,11 @@ shape = SubResource("Box_1")
 "#).unwrap();
         let f = read(&d.join("m/a.tscn"), &Cache::default()).unwrap();
         assert_eq!((f.size, f.tris, f.colliders.as_str()), ([4.0, 15.0, 4.0], 12, "1 box"));
+        // a mesh read in full: what only casts the shadow does not count
+        std::fs::write(d.join("m/a.res"), super::super::res::tests::shadowed(0)).unwrap();
+        assert_eq!(read(&d.join("m/a.tscn"), &Cache::default()).unwrap().tris, 2);
+        std::fs::write(d.join("m/a.res"), super::super::res::tests::shadowed(9)).unwrap();
+        assert_eq!(read(&d.join("m/a.tscn"), &Cache::default()).unwrap().tris, 4);
         std::fs::remove_dir_all(&d).unwrap();
     }
     #[test]

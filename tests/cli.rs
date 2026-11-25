@@ -684,21 +684,21 @@ fn what_models_wear_is_learnt_from_a_package() {
     assert!(!coloured(&is("Cart_01", "yard-pack")));
     let g = |c: char| c.to_string().repeat(32);
     let mat = |n: &str, key: &str, pic: &str, c: &str| format!("%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: {n}\n  m_Shader: {{fileID: 46, guid: 0000000000000000f000000000000000, type: 0}}\n  m_SavedProperties:\n    m_TexEnvs:\n    - {key}:\n        m_Texture: {{fileID: 2800000, guid: {pic}, type: 3}}\n        m_Scale: {{x: 1, y: 1}}\n        m_Offset: {{x: 0, y: 0}}\n    m_Colors:\n    - _Color: {c}\n");
-    let prefab = |mesh: &str, m: &str| format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: x\n--- !u!33 &2\nMeshFilter:\n  m_GameObject: {{fileID: 1}}\n  m_Mesh: {{fileID: 4300000, guid: {mesh},\n    type: 3}}\n--- !u!23 &3\nMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Materials:\n  - {{fileID: 2100000, guid: {m},\n    type: 2}}\n  m_StaticBatchInfo:\n    firstSubMesh: 0\n");
+    let prefab = |mesh: &str, m: &str| format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: x\n--- !u!33 &2\nMeshFilter:\n  m_GameObject: {{fileID: 1}}\n  m_Mesh: {{fileID: 4300000, guid: {mesh},\n    type: 3}}\n--- !u!23 &3\nMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Materials:\n  - {{fileID: 2100000,\n    guid: {m}, type: 2}}\n  m_StaticBatchInfo:\n    firstSubMesh: 0\n");
     let over = |mesh: &str, m: &str| format!("%YAML 1.1\n--- !u!1001 &1\nPrefabInstance:\n  m_Modification:\n    m_Modifications:\n    - target: {{fileID: 7, guid: {mesh}, type: 3}}\n      propertyPath: m_Name\n      value: x\n      objectReference: {{fileID: 0}}\n    - target: {{fileID: 9, guid: {mesh},\n        type: 3}}\n      propertyPath: m_Materials.Array.data[0]\n      value: \n      objectReference: {{fileID: 2100000, guid: {m}, type: 2}}\n  m_SourcePrefab: {{fileID: 100100000, guid: {mesh}, type: 3}}\n");
     let skin = |mesh: &str, m: &str| format!("%YAML 1.1\n--- !u!137 &3\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Materials:\n  - {{fileID: 2100000, guid: {m}, type: 2}}\n  m_Mesh: {{fileID: 4300000, guid: {mesh}, type: 3}}\n");
     let (white, none) = ("{r: 1, g: 1, b: 1, a: 1}", "00000000000000000000000000000000");
     let mut all = vec![];
     for (c, p, t) in [
         ('a', "A/Models/Cart_01.fbx", String::new()), ('b', "A/Models/Shed_01.fbx", String::new()), ('c', "A/Models/Pump_01.fbx", String::new()), ('d', "A/Models/Gate_01.fbx", String::new()),
-        ('1', "A/T/Rust.png", String::new()), ('2', "A/T/Moss.png", String::new()), ('3', "A/T/Sky.png", String::new()),
+        ('B', "A/Models/Gate_01.asset", String::new()), ('1', "A/T/Rust.png", String::new()), ('2', "A/T/Moss.png", String::new()), ('3', "A/T/Sky.png", String::new()),
         ('4', "A/M/Rust.mat", mat("Rust", "_MainTex", &g('1'), white)), ('5', "A/M/Moss.mat", mat("Moss", "_MainTex", &g('2'), white)), ('6', "A/M/Sky.mat", mat("Sky", "_ColorMap", &g('3'), white).replace("fileID: 46, guid: 0000000000000000f", "fileID: 48, guid: 1234567890123456f")),
         ('7', "A/M/Pink.mat", mat("Plain", "_MainTex", none, "{r: 0.9, g: 0.8, b: 0.05, a: 1}").replace("fileID: 2800000", "fileID: 0")),
         // one of another name comes first and paints it otherwise
         ('8', "A/P/Alt.prefab", prefab(&g('a'), &g('5'))), ('9', "A/P/Cart_01.prefab", prefab(&g('a'), &g('4'))),
-        ('e', "A/P/Shed_01.prefab", over(&g('b'), &g('7'))), ('f', "A/P/Pump_01.prefab", skin(&g('c'), &g('6'))), ('A', "A/S/Yard.unity", prefab(&g('d'), &g('4'))),
+        ('C', "A/P/Gate_01.prefab", prefab(&"cd".repeat(16), &g('4'))), ('e', "A/P/Shed_01.prefab", over(&g('b'), &g('7'))), ('f', "A/P/Pump_01.prefab", skin(&g('c'), &g('6'))), ('A', "A/S/Yard.unity", prefab(&g('d'), &g('4'))),
     ] {
-        let c = if c == 'A' { "ab".repeat(16) } else { g(c) };
+        let c = if c == 'A' { "ab".repeat(16) } else if c == 'C' { "ac".repeat(16) } else if c == 'B' { "cd".repeat(16) } else { g(c) };
         all.push((format!("{c}/asset"), if t.is_empty() { vec![0u8; 700] } else { t.into_bytes() }));
         all.push((format!("{c}/pathname"), format!("{p}\n00").into_bytes()));
     }
@@ -714,7 +714,7 @@ fn what_models_wear_is_learnt_from_a_package() {
     // the same again changes nothing
     b.ok(&["learn", "../from/yard-pack/yard.unitypackage"]);
     assert!(!b.ok(&["index"]).contains("to measure"));
-    for (f, p) in [("../from/yard-pack/yard.unitypackage", "../x"), ("../from/yard-pack/yard.unitypackage", "..")] { assert_ne!(b.afk(&["learn", f, "-p", p]).0, 0); }
+    for (f, p) in [("../from/yard-pack/yard.unitypackage", "../x"), ("../from/yard-pack/yard.unitypackage", ".."), ("../from/yard-pack/yard.unitypackage", "a/b")] { assert_ne!(b.afk(&["learn", f, "-p", p]).0, 0); }
     for cut in [0, 5, 10, 200, z.len() / 2, z.len() - 400] {
         b.put("cut.unitypackage", &z[..cut]);
         let (c, o) = b.afk(&["learn", "../cut.unitypackage", "-p", "cut"]);
@@ -744,6 +744,28 @@ fn a_package_is_carried_and_cannot_write_outside() {
     }
 }
 
+#[test]
+fn a_model_has_the_colours_of_the_file_that_shows_them() {
+    let b = Box_::new("colours");
+    b.put("lib/yard-pack/FBX/Barrow_01.fbx", &fixture::cube(50.0, 100.0, 100.0, 1.0, true, true));
+    b.put("lib/yard-pack/Prefabs/Barrow_01.tscn", b"[gd_scene format=3]\n[node name=\"Barrow_01\" type=\"Node3D\"]\n");
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    let f = b.dir.join("home/facts.tsv");
+    let was: Vec<String> = std::fs::read_to_string(&f).unwrap().lines().filter(|l| l.contains("Barrow_01.")).map(String::from).collect();
+    let fbx = was.iter().find(|l| l.contains(".fbx")).unwrap();
+    let tags = |s: &str| fbx.replace("\tchunky", &format!("\t{s}chunky"));
+    // the scene is the first of its files
+    let shown = |scene: &str, fbx: &str| {
+        std::fs::write(&f, format!("{}\n{}\n", tags(fbx), tags(scene).replace("FBX/Barrow_01.fbx", "Prefabs/Barrow_01.tscn"))).unwrap();
+        b.ok(&["index", "--names"]);
+        b.ok(&["show", "Barrow_01", "--json"])
+    };
+    let o = shown("", "brown green ");
+    assert!(o.contains("\"brown\"") && o.contains("\"green\"") && o.matches("chunky").count() == 1, "{o}");
+    let o = shown("red ", "brown green ");
+    assert!(o.contains("\"red\"") && !o.contains("\"green\""), "{o}");
+}
 /// A library whose files say something of what they hold.
 fn described(b: &Box_) {
     b.put("lib/audio/din/blip_a.wav", &fixture::tone(0.8, 0.5));

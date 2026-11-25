@@ -3,7 +3,7 @@
 /// One surface of a mesh: corners, places on the picture from its top left, triangles, and the path of its material.
 #[derive(Debug, Default)]
 pub struct Surface { pub p: Vec<[f32; 3]>, pub uv: Vec<[f32; 2]>, pub ix: Vec<u32>, pub mat: Option<String> }
-enum V<'a> { No, I(i64), F(Vec<f32>), S(&'a str), B(&'a [u8]), D(Vec<(V<'a>, V<'a>)>), A(Vec<V<'a>>), Ext(usize) }
+enum V<'a> { No, I(i64), F(Vec<f32>), S(&'a str), B(&'a [u8]), D(Vec<(V<'a>, V<'a>)>), A(Vec<V<'a>>), Ext(usize), In(usize) }
 impl V<'_> {
     fn get(&self, k: &str) -> Option<&V<'_>> { let V::D(d) = self else { return None }; d.iter().find(|x| matches!(x.0, V::S(s) if s == k)).map(|x| &x.1) }
     fn int(&self, k: &str) -> Option<i64> { match self.get(k)? { V::I(i) => Some(*i), _ => None } }
@@ -47,7 +47,7 @@ impl<'a> R<'a> {
             24 => match self.u32()? {
                 0 => Some(V::No),
                 1 => { self.text()?; self.text()?; Some(V::No) }
-                2 => self.skip(4),
+                2 => Some(V::In(self.u32()? as usize)),
                 3 => Some(V::Ext(self.u32()? as usize)),
                 _ => None,
             },
@@ -85,18 +85,21 @@ pub fn surfaces(b: &[u8]) -> Option<Vec<Surface>> {
     let mut ext = vec![];
     for _ in 0..r.u32()? { r.text()?; ext.push(r.text()?.to_string()); if flags & 2 != 0 { r.take(8)?; } }
     let mut at = vec![];
-    for _ in 0..r.u32()? { r.text()?; at.push(r.u64()? as usize); }
-    let mut out = vec![];
-    for a in at {
+    // parts name each other by place, older files by number
+    for _ in 0..r.u32()? { let n = r.text()?; at.push((n.strip_prefix("local://").filter(|_| flags & 1 == 0).and_then(|n| n.parse().ok()).unwrap_or(at.len()), r.u64()? as usize)); }
+    let (mut out, mut shadows) = (vec![], vec![]);
+    for (me, a) in at {
         r.at = a;
         if r.text()? != "ArrayMesh" { continue; }
         for _ in 0..r.u32()? {
             let k = r.name()?;
             let v = r.value(0)?;
-            if k == "_surfaces" { if let V::A(l) = v { out.extend(l.iter().filter_map(|s| surface(s, &ext))); } }
+            if k == "_surfaces" { if let V::A(l) = v { out.extend(l.iter().filter_map(|s| Some((me, surface(s, &ext)?)))); } }
+            // a plainer copy that only casts the shadow
+            else if k == "shadow_mesh" { if let V::In(i) = v { shadows.push(i); } }
         }
     }
-    Some(out)
+    Some(out.into_iter().filter(|x| !shadows.contains(&x.0)).map(|x| x.1).collect())
 }
 fn surface(s: &V, ext: &[String]) -> Option<Surface> {
     let n = usize::try_from(s.int("vertex_count")?).ok()?;
@@ -190,6 +193,34 @@ pub mod tests {
             assert_eq!((s.p.clone(), s.uv.clone(), s.ix.clone()), (vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]], vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], vec![0, 1, 2, 0, 2, 3]), "{small}");
             assert_eq!(s.mat.as_deref(), Some("res://M/wall.tres"));
         }
+    }
+    /// Two meshes in a file; the second's shadow is mesh `i`.
+    pub fn shadowed(i: u32) -> Vec<u8> {
+        let one = square(false);
+        let u = |o: usize| u64::from_le_bytes(one[o..o + 8].try_into().unwrap());
+        let at = (0..one.len() - 8).find(|i| u(*i) == *i as u64 + 8).unwrap();
+        // a second mesh, whose shadow the first is
+        let mut head = one[..at].to_vec();
+        let body = &one[at + 8..];
+        let n = head.len() - "local://0\0".len() - 8;
+        head[n..n + 4].copy_from_slice(&2u32.to_le_bytes());
+        let (a, mut o) = (at as u64 + 8 + 4 + 10 + 8, head);
+        o.extend(a.to_le_bytes());
+        text(&mut o, "local://1");
+        o.extend((a + body.len() as u64).to_le_bytes());
+        o.extend(body);
+        let k = "ArrayMesh\0".len() + 4;
+        o.extend(&body[..k]);
+        put(&mut o, 2);
+        put(&mut o, 0x8000_0000 | 12); o.extend(b"shadow_mesh\0");
+        put(&mut o, 24); put(&mut o, 2); put(&mut o, i);
+        o.extend(&body[k + 4..]);
+        o
+    }
+    #[test]
+    fn what_only_casts_the_shadow_is_not_drawn() {
+        assert_eq!((surfaces(&shadowed(0)).unwrap().len(), surfaces(&shadowed(9)).unwrap().len()), (1, 2));
+        for n in 0..shadowed(0).len() { let _ = surfaces(&shadowed(0)[..n]); }
     }
     #[test]
     fn damage_never_panics() {

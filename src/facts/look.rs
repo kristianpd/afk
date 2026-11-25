@@ -1,6 +1,7 @@
 //! What a picture is like, worked out from its pixels: its colours by name, how light, how busy, whether it repeats,
 //! whether it is a colour chart for a whole pack, and which map of a material it is.
 use crate::art::{Pic, Px};
+pub const COLOURS: [&str; 13] = ["red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "brown", "beige", "white", "grey", "black"];
 
 #[derive(Debug, Default)]
 pub struct Look {
