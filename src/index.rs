@@ -147,11 +147,11 @@ fn design(name: &str, kind: &str) -> String {
 #[derive(Default, Clone)]
 pub struct Rec {
     pub id: u32, pub kind: String, pub name: String, pub pack: String, pub facts: Facts, pub flags: String, pub builds: String,
-    pub variants: u32, pub also: String, pub games: String, pub src: String, pub paths: Vec<String>, pub beside: String,
+    pub variants: u32, pub also: String, pub games: String, pub src: String, pub paths: Vec<String>, pub beside: String, pub kin: String,
 }
 impl Rec {
     /// Column order of index.tsv; its first line repeats it.
-    pub const HEAD: &'static str = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint\tparts\tbeside";
+    pub const HEAD: &'static str = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint\tparts\tbeside\tkin";
     pub fn line(&self) -> String {
         let f = &self.facts;
         let n = |x: f32| if x > 0.0 { format!("{x:.2}") } else { String::new() };
@@ -159,7 +159,7 @@ impl Rec {
         let px = if f.px[0] > 0 { format!("{}x{}", f.px[0], f.px[1]) } else { String::new() };
         [format!("{:08x}", self.id), self.kind.clone(), self.name.clone(), self.pack.clone(), n(f.size[0]), n(f.size[1]), n(f.size[2]), u(f.tris),
             f.colliders.clone(), u(f.lods), u(f.ms), px, u(self.variants), self.flags.clone(), self.builds.clone(), self.games.clone(),
-            self.also.clone(), self.src.clone(), f.textures.clone(), self.paths.join("|"), f.tags.clone(), f.print.clone(), f.parts.clone(), self.beside.clone()].join("\t")
+            self.also.clone(), self.src.clone(), f.textures.clone(), self.paths.join("|"), f.tags.clone(), f.print.clone(), f.parts.clone(), self.beside.clone(), self.kin.clone()].join("\t")
     }
     pub fn parse(l: &str) -> Option<Rec> {
         let c: Vec<&str> = l.trim_end_matches('\n').split('\t').collect();
@@ -170,7 +170,7 @@ impl Rec {
         Some(Rec { id: u32::from_str_radix(c[0], 16).ok()?, kind: c[1].into(), name: c[2].into(), pack: c[3].into(),
             facts: Facts { size: [f(4), f(5), f(6)], tris: u(7), colliders: c[8].into(), lods: u(9), ms: u(10), px, textures: c[18].into(), err: String::new(), tags: c.get(20).unwrap_or(&"").to_string(), print: c.get(21).unwrap_or(&"").to_string(), parts: c.get(22).unwrap_or(&"").to_string(), ver: 0 },
             variants: u(12), flags: c[13].into(), builds: c[14].into(), games: c[15].into(), also: c[16].into(), src: c[17].into(),
-            paths: c[19].split('|').map(|s| s.into()).collect(), beside: c.get(23).unwrap_or(&"").to_string() })
+            paths: c[19].split('|').map(|s| s.into()).collect(), beside: c.get(23).unwrap_or(&"").to_string(), kin: c.get(24).unwrap_or(&"").to_string() })
     }
     pub fn has(&self, flag: &str) -> bool { self.flags.split(' ').any(|f| f == flag) }
 }
@@ -374,12 +374,13 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known) -> Res
         let id = id_of(&format!("{}/{}/{}/{}/{}", src[g.src].name, g.pack, g.kind, place, bare(&g.name)));
         folders.push(first.rsplit_once('/').map(|x| x.0).unwrap_or("").replacen(g.pack.as_str(), "", 1));
         recs.push(Rec { id, kind: g.kind.into(), name: g.name.clone(), pack: g.pack.clone(), facts, flags: flags.join(" "), builds: builds.join(" "),
-            variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().map(|f| f.rel.clone()).collect(), beside: String::new() });
+            variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().map(|f| f.rel.clone()).collect(), beside: String::new(), kin: String::new() });
     }
     scales(&mut recs);
     for r in recs.iter_mut() { let w = sized(r); if !w.is_empty() { if !r.facts.tags.is_empty() { r.facts.tags.push(' '); } r.facts.tags += &w.join(" "); } }
     felt(&mut recs);
     near(&mut recs);
+    crate::kin::kin(&mut recs);
     store(&recs, &folders, &labels())
 }
 /// How big a model is to a person. Not said where the file's scale is in doubt.
@@ -569,6 +570,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
             }
         }
         for w in crate::util::words(&r.facts.tags).iter().chain(&crate::util::words(&r.facts.parts)) { if !is_num(w) && w.len() > 1 { add(&mut post, &singular(w), n, TAG); } }
+        for (k, _) in crate::kin::each(&r.kin) { if let Some(t) = crate::kin::term(k) { add(&mut post, &t, n, TAG); } }
         prints.extend(facts::unhex(&r.facts.print).unwrap_or([0; 32]));
         for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|s| !s.is_empty())) {
             let ws = packs.entry(p).or_insert_with(|| {
@@ -650,11 +652,11 @@ mod tests {
     }
     #[test]
     fn records_survive_the_file() {
-        let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into(), tags: "red tiling".into(), print: "ab".into(), parts: "turret;wheel".into(), ver: 0 }, beside: "b,c".into(),
+        let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into(), tags: "red tiling".into(), print: "ab".into(), parts: "turret;wheel".into(), ver: 0 }, beside: "b,c".into(), kin: "part:00000009".into(),
             flags: "twin".into(), builds: "fbx tscn".into(), variants: 3, also: "q".into(), games: "g".into(), src: "s".into(), paths: vec!["x/a.fbx".into(), "y/a.tscn".into()] };
         let l = r.line();
         assert_eq!(l.split('\t').count(), Rec::HEAD.split('\t').count());
-        let want = ["00000007", "model", "a", "p", "1.00", "2.00", "3.50", "9", "1 box", "2", "3", "4x5", "3", "twin", "fbx tscn", "g", "q", "s", "t.png", "x/a.fbx|y/a.tscn", "red tiling", "ab", "turret;wheel", "b,c"];
+        let want = ["00000007", "model", "a", "p", "1.00", "2.00", "3.50", "9", "1 box", "2", "3", "4x5", "3", "twin", "fbx tscn", "g", "q", "s", "t.png", "x/a.fbx|y/a.tscn", "red tiling", "ab", "turret;wheel", "b,c", "part:00000009"];
         assert_eq!(l.split('\t').collect::<Vec<_>>(), want);
         assert_eq!(Rec::parse(&l).unwrap().line(), l);
     }

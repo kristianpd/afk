@@ -80,10 +80,11 @@ impl Cache {
         g
     }
 }
-/// The outermost folder above that Unity keeps a `.meta` file for.
+/// The outermost folder above that Unity keeps a `.meta` file for; where folders lost theirs, the project's `Assets`.
 pub fn unity_root(file: &Path) -> Option<PathBuf> {
     let meta = |p: &Path| { let mut s = p.as_os_str().to_owned(); s.push(".meta"); PathBuf::from(s).is_file() };
     file.ancestors().skip(1).take(16).filter(|a| meta(a)).last().and_then(|a| a.parent()).map(|p| p.to_path_buf())
+        .or_else(|| file.ancestors().skip(1).take(16).find(|a| meta(file) && a.file_name().is_some_and(|n| n == "Assets")).map(|p| p.to_path_buf()))
         .or_else(|| meta(file).then(|| file.parent().map(|p| p.to_path_buf())).flatten())
 }
 pub fn guids(root: &Path) -> HashMap<String, PathBuf> {

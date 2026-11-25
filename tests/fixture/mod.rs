@@ -69,21 +69,37 @@ pub fn cube(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool) -> Vec<u8> 
 }
 
 /// A silent 8 kHz 16-bit mono WAV.
-pub fn wav_bytes(ms: u32) -> Vec<u8> {
-    let n = 8000 * 2 * ms / 1000;
-    let mut b = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
-    b.extend(8000u32.to_le_bytes());
-    b.extend(16000u32.to_le_bytes());
-    b.extend([2, 0, 16, 0]);
+pub fn wav_bytes(ms: u32) -> Vec<u8> { wav(8000, 1, &vec![0; (8 * ms) as usize]) }
+/// A 16-bit WAV of these samples.
+pub fn wav(rate: u32, ch: u16, s: &[i16]) -> Vec<u8> {
+    let n = s.len() as u32 * 2;
+    let mut b = b"RIFF".to_vec();
+    b.extend((36 + n).to_le_bytes());
+    b.extend(b"WAVEfmt \x10\0\0\0\x01\0");
+    b.extend(ch.to_le_bytes());
+    b.extend(rate.to_le_bytes());
+    b.extend((rate * ch as u32 * 2).to_le_bytes());
+    b.extend((ch * 2).to_le_bytes());
+    b.extend([16, 0]);
     b.extend(b"data");
     b.extend(n.to_le_bytes());
-    b.extend(vec![0; n as usize]);
+    for x in s { b.extend(x.to_le_bytes()); }
     b
 }
-/// A white frame with nothing inside it.
-pub fn frame_png(w: u32, h: u32, edge: u32) -> Vec<u8> {
+/// A low tone, both sides the same.
+pub fn tone(secs: f32, level: f32) -> Vec<u8> { tone_at(secs, level, 440.0) }
+pub fn tone_at(secs: f32, level: f32, hz: f32) -> Vec<u8> {
+    wav(44100, 2, &(0..(secs * 44100.0) as usize).flat_map(|i| { let v = ((i as f32 * hz * std::f32::consts::TAU / 44100.0).sin() * level * 32000.0) as i16; [v, v] }).collect::<Vec<_>>())
+}
+/// Hiss from a fixed seed.
+pub fn hiss(secs: f32, level: f32) -> Vec<u8> {
+    let mut x = 12345u32;
+    wav(44100, 1, &(0..(secs * 44100.0) as usize).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; (((x >> 16) as f32 / 32768.0 - 1.0) * level * 32000.0) as i16 }).collect::<Vec<_>>())
+}
+/// A picture of these pixels.
+pub fn png(w: u32, h: u32, at: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     let mut raw = Vec::new();
-    for y in 0..h { raw.push(0); for x in 0..w { let on = x < edge || y < edge || x >= w - edge || y >= h - edge; raw.extend([255, 255, 255, if on { 255 } else { 0 }]); } }
+    for y in 0..h { raw.push(0); for x in 0..w { raw.extend(at(x, y)); } }
     let mut o = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut put = |t: &[u8], d: &[u8]| { o.extend((d.len() as u32).to_be_bytes()); o.extend(t); o.extend(d); o.extend([0; 4]); };
     let mut head = [w.to_be_bytes(), h.to_be_bytes()].concat();
@@ -92,4 +108,14 @@ pub fn frame_png(w: u32, h: u32, edge: u32) -> Vec<u8> {
     put(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
     put(b"IEND", &[]);
     o
+}
+/// The same picture as an uncompressed TGA, stored bottom up.
+pub fn tga(w: u32, h: u32, at: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let mut o = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, w as u8, (w >> 8) as u8, h as u8, (h >> 8) as u8, 32, 8];
+    for y in (0..h).rev() { for x in 0..w { let c = at(x, y); o.extend([c[2], c[1], c[0], c[3]]); } }
+    o
+}
+/// A white frame with nothing inside it.
+pub fn frame_png(w: u32, h: u32, edge: u32) -> Vec<u8> {
+    png(w, h, |x, y| [255, 255, 255, if x < edge || y < edge || x >= w - edge || y >= h - edge { 255 } else { 0 }])
 }

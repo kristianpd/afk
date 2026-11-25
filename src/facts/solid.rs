@@ -20,7 +20,7 @@ pub struct Shape {
     /// Share of the surface that faces along an axis; how many ways the surface faces, 0 to 1.
     pub boxy: f32, pub ways: f32,
     /// How alike its halves are, left to right and front to back.
-    pub sides: f32, pub ends: f32,
+    pub sides: f32,
     pub parts: usize,
     /// Where its own zero is, and the step its width, height and depth are whole multiples of.
     pub origin: &'static str, pub grid: f32,
@@ -129,7 +129,7 @@ pub fn shape(s: &Solid, pics: &[Option<Arc<Pic>>]) -> Option<Shape> {
     for p in &pts { let k = (((p[1] - lo[1]) / size[1].max(1e-9) * 8.0) as usize).min(7); w[k].0 += (p[0] - mid[0]).hypot(p[2] - mid[1]); w[k].1 += 1.0; }
     for k in 0..8 { o[24 + k] = q(w[k].0 / w[k].1.max(1.0) / most * 1.6); }
     let (origin, grid, inside) = (origin(lo, hi), grid(size), self::inside(s, lo, hi));
-    Some(Shape { origin, grid, inside, human: super::motion::human(s.joints.iter().map(|j| j.as_str())), joints: s.joints.len(), morphs: s.morphs.len(), takes: s.takes.len(), size, boxy, ways: spread as f32, sides, ends, parts, colours, glass: glass > N / 50, glow: glow > N / 50, rigged: s.rigged, mats: s.mats.len(), print: o })
+    Some(Shape { origin, grid, inside, human: super::motion::human(s.joints.iter().map(|j| j.as_str())), joints: s.joints.len(), morphs: s.morphs.len(), takes: s.takes.len(), size, boxy, ways: spread as f32, sides, parts, colours, glass: glass > N / 50, glow: glow > N / 50, rigged: s.rigged, mats: s.mats.len(), print: o })
 }
 fn origin(lo: [f32; 3], hi: [f32; 3]) -> &'static str {
     let most = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f32::max);

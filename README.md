@@ -13,10 +13,17 @@ afk index                            # searchable by name at once, then measured
 
 afk find "guard tower" "sandbag wall" "burnt truck"
 afk find "warehouse" -k model -s 15..40 -c        # 15 to 40 m, with a collider
+afk find "tiling bumpy brick" -k texture          # what files look and sound like is measured, so it can be asked for
+afk find "truck" --with broken       # only those that also come burnt, wrecked, destroyed...
 afk find -k vfx                      # what there is of a kind
+afk like 32859b9c                    # what looks, sounds or is shaped most like it
 afk list castle-pack walls           # browse a pack, variants folded together; --from 151 goes on
 afk show 32859b9c
 afk get 32859b9c art/towers          # the file, what it needs, and a credit line
+afk get 32859b9c art --related       # with its wreck, its open lid, its wheels
+afk get 32859b9c art --for godot     # made ready for an engine, saying what was lost (unity, unreal, gltf)
+afk get 4f0b81aa sfx --mono --rate 22050 --trim --level -18
+afk migrate ~/OldUnityGame ~/new --to godot       # a whole project or .unitypackage
 
 afk sheet "panel frame" "warning icon" -o s.png      # numbered pictures, and what each sprite can be used as
 afk pick 2725cac9 a6e71ee6 --look hud --note panels   # this game's board for a look; afk board hud -o hud.png
@@ -34,12 +41,27 @@ comes with no mesh file. A question nothing answers well says so, shows the clos
 
 | | |
 |---|---|
-| Size, triangles, colliders, LODs | `.fbx` (binary), `.glb` `.gltf`, `.tscn` with its mesh resources, `.obj` (no colliders) |
-| Length | `.wav` `.ogg` `.flac`, animation clips in `.fbx` and glTF |
-| Pixels | `.png` `.tga` `.jpg` |
-| Stretch borders, tintable or not, the drawn box | `.png`, by `sheet` and `show` |
-| Collision shapes, volume, centre of mass | `.fbx` `.glb` `.gltf` `.obj`, by `collider` |
-| Name only | `.prefab` `.uasset` `.blend` `.mp3` `.psd` fonts, materials and the rest |
+| Models: size, triangles, colliders, LODs, named parts, what they stand beside in demo scenes | `.fbx` (binary), `.glb` `.gltf`, `.tscn` with its mesh resources, `.obj` |
+| Models: boxy, thin, rounded, symmetric, modular, person-sized, colours, glass, glowing, rigged, humanoid | the same files, from their triangles and painted colours |
+| Materials: rough, satin, shiny, bumpy, deep, metallic, see-through, glowing, tiling, colours | `.mat` `.tres`, from their numbers and their maps' pixels |
+| Textures: role (colour, normal, roughness, mask), tiling, palette, busy or plain, colours, how bumpy or shiny a map is | `.png` `.tga` |
+| Sprites: stretch borders, tintable or not, the drawn box | `.png`, by `sheet` and `show` |
+| Sounds: loudness, length, pitch, deep to bright, noisy or tonal, punchy, swelling, steady, hits, loops, mono or stereo, keywords in the file | `.wav` (length alone: `.ogg` `.flac`) |
+| Animations: length, looping, how far and which way they go, standing, crouched, lying, airborne, calm or energetic | clips in `.fbx` and glTF |
+| Collision shapes, volume, centre of mass | by `collider` |
+| Name only | `.prefab` `.uasset` `.blend` `.mp3` `.psd` fonts and the rest |
+
+Nothing is asked of a model: these are measurements with thresholds, kept as words (`tags`) and as a 32-byte
+print that `like` compares. `show` gives the numbers behind them.
+
+**Related assets.** One thing in its states (whole, damaged, burnt, open, empty, snowy; a button hovered and pressed; a
+sound's start, loop and end) and a thing with its parts are linked within a pack. `show` lists each link, and how it was
+found when that was not by name alone: by name and size, by shape (a wreck on the same ground with the same skin), or by
+what a file holds. What is found other than by name is a good guess, not a fact.
+
+**One copy.** Libraries stay as they are. `get` copies a file, `get --for` and `migrate` build another engine's version when
+it is asked for, and say what came over exactly, what is close, and what was left behind. A file that is already that
+engine's own is copied byte for byte with what it refers to. Scenes are carried from Unity to Godot only.
 
 Builds of one model in one pack (`.fbx` + `.prefab` + `.tscn`) are one asset. `_01 _02 _03` are variants
 of one design and take one line. The same file shipped in several packs is listed once.

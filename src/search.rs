@@ -10,7 +10,7 @@ pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); PAR
 pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u32 }
 
 #[derive(Default)]
-pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<String>, pub plain: bool, pub hide: HashSet<u32>, pub like: HashSet<u32> }
+pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<String>, pub plain: bool, pub hide: HashSet<u32>, pub like: HashSet<u32>, pub with: Option<HashSet<u32>> }
 pub struct Hit { pub rec: u32, pub score: f32 }
 pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<String>, pub designs: usize }
 
@@ -91,6 +91,10 @@ impl Index {
         v.sort();
         v
     }
+    /// Every record linked to something in one of these states.
+    pub fn with(&self, states: &[&str]) -> HashSet<u32> {
+        states.iter().filter_map(|s| self.exact(&crate::kin::term(s)?)).flat_map(|i| { let (_, at, n) = self.term(i); self.list(at, n).map(|x| x.0).collect::<Vec<_>>() }).collect()
+    }
     /// Every record in the packs whose names or labels hold all the words.
     pub fn in_pack(&self, words: &str) -> HashSet<u32> {
         let mut out: Option<HashSet<u32>> = None;
@@ -145,6 +149,9 @@ impl Index {
             let keep: Vec<String> = q.iter().filter(|w| !matches!(w.as_str(), "icon" | "sound" | "model" | "animation" | "texture" | "sprite")).cloned().collect();
             if !keep.is_empty() { q = keep; }
         }
+        // a kind named in the question ("glossy metal material") puts that kind first
+        let named = if f.kind.is_some() || q.len() < 2 { None } else { q.last().and_then(|w| words::kind_named(w)).and_then(|k| KINDS.iter().position(|x| *x == k)) };
+        if named.is_some() { let keep: Vec<String> = q[..q.len() - 1].to_vec(); q = keep; }
         let icon = f.kind.as_deref() == Some("ui") && raw.iter().any(|w| w == "icon" || w == "icons");
         let mut total = vec![0f32; self.n];
         let mut now = vec![0f32; self.n];
@@ -171,7 +178,7 @@ impl Index {
             for (t, close) in list {
                 let (_, at, n) = self.term(t);
                 for (r, bits) in self.list(at, n) {
-                    let place = if bits & NAME != 0 { 1.0 } else if bits & FOLDER != 0 { 0.55 } else if bits & TAG != 0 { 0.5 } else { 0.4 };
+                    let place = if bits & NAME != 0 { 1.0 } else if bits & FOLDER != 0 { 0.55 } else if bits & TAG != 0 { 0.65 } else { 0.4 };
                     let v = close * place;
                     let c = &mut now[r as usize];
                     if *c == 0.0 { touched.push(r); }
@@ -193,13 +200,13 @@ impl Index {
             let s = total[r as usize] / sum_w;
             if s < 0.15 { continue; }
             let row = self.row(r);
-            if !keep(&row, f, kind) || pack.as_ref().is_some_and(|p| !p.contains(&r)) || f.hide.contains(&r) { continue; }
+            if !keep(&row, f, kind) || pack.as_ref().is_some_and(|p| !p.contains(&r)) || f.hide.contains(&r) || f.with.as_ref().is_some_and(|w| !w.contains(&r)) { continue; }
             let k = row.bits & 15;
-            let minor = kind.is_none() && matches!(KINDS[k as usize], "texture" | "material" | "scene" | "font");
+            let minor = kind.is_none() && named != Some(k as usize) && matches!(KINDS[k as usize], "texture" | "material" | "scene" | "font");
             // a flat card is seldom what is meant by the name of a thing
             let long = row.size.iter().copied().fold(0.0, f32::max);
             let card = row.tris > 0 && row.tris <= 16 && long > 0.0 && row.size.iter().any(|x| *x < long * 0.002);
-            let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if f.like.contains(&r) { 0.08 } else { 0.0 };
+            let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if f.like.contains(&r) { 0.08 } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
             let e = best.entry(row.design).or_insert((f32::MIN, 0.0, 0));
             if order > e.0 + 1e-6 || ((order - e.0).abs() <= 1e-6 && r < e.2) { *e = (order, s, r); }
         }
@@ -230,7 +237,7 @@ impl Index {
             let Some(d) = facts::apart(me, of(o)) else { continue };
             if d > 0.25 { continue; }
             let row = self.row(o);
-            if row.design == mine.design || !keep(&row, f, Some(kind)) || f.hide.contains(&o) || pack.as_ref().is_some_and(|p| !p.contains(&o)) { continue; }
+            if row.design == mine.design || !keep(&row, f, Some(kind)) || f.hide.contains(&o) || f.with.as_ref().is_some_and(|w| !w.contains(&o)) || pack.as_ref().is_some_and(|p| !p.contains(&o)) { continue; }
             let e = best.entry(row.design).or_insert((d, o));
             if d < e.0 { *e = (d, o); }
         }
@@ -244,7 +251,7 @@ impl Index {
         let pack = f.pack.as_ref().map(|p| self.in_pack(p));
         let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32);
         let mut seen = HashSet::new();
-        let mut v: Vec<u32> = (0..self.n as u32).filter(|r| { let row = self.row(*r); keep(&row, f, kind) && pack.as_ref().is_none_or(|p| p.contains(r)) && !f.hide.contains(r) && seen.insert(row.design) }).collect();
+        let mut v: Vec<u32> = (0..self.n as u32).filter(|r| { let row = self.row(*r); keep(&row, f, kind) && pack.as_ref().is_none_or(|p| p.contains(r)) && !f.hide.contains(r) && f.with.as_ref().is_none_or(|w| w.contains(r)) && seen.insert(row.design) }).collect();
         v.sort_by_key(|r| !f.like.contains(r));
         let designs = v.len();
         v.truncate(want);

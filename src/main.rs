@@ -11,6 +11,7 @@ mod facts;
 mod fit;
 mod get;
 mod index;
+mod kin;
 mod project;
 mod search;
 mod util;
@@ -31,6 +32,7 @@ const HELP: &str = "afk, the asset finder kit
       -t 5000      at most this many triangles
       -p WORDS     only packs whose name or label has these words
       -c  has a collider     -b  has a broken twin     -g  already in a game
+      --with W     only what also comes burnt, destroyed, open, pressed, looped...: one state, broken (any of them), states (any at all) or parts
       -n 5         results per question     --all  also show what this game rejected
       --plain      no synonyms              --json
   afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)
@@ -45,8 +47,9 @@ const HELP: &str = "afk, the asset finder kit
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
       --for godot|unity|unreal|gltf   made ready for that engine: its own files as they are, else converted, and what was lost said
-  afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
+      --related   with its other states and its parts (the wreck, the open lid, the wheels)
+  afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
       --within 0.1  or how close in metres
@@ -77,8 +80,8 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to"];
-        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to", "with"];
+        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -189,6 +192,11 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
                 let r = ix.rec(one(&ix, &p.id)?);
                 let key = if p.key.is_empty() { project::plain(&r.name) } else { p.key.clone() };
                 todo.push((r, key, if p.side > 0 { Some(p.side) } else { all }, p.border));
+            }
+            if a.on("related") {
+                for (r, ..) in todo.clone() {
+                    for (k, v) in kin::each(&r.kin) { if k == "part of" { continue; } for (id, _) in v { if let Some(n) = ix.by_id(id).first() { let o = ix.rec(*n); if !todo.iter().any(|t| t.0.id == o.id) { todo.push((o.clone(), project::plain(&o.name), all, None)); } } } }
+                }
             }
             if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, out)?; return Ok(0); }
             let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s, b)| (s.is_some() || b.is_some()) && r.kind == "ui" || (r.kind == "texture" && b.is_some()));
@@ -385,7 +393,10 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
             continue;
         }
         match r.kind.as_str() {
-            "model" | "scene" | "anim" | "vfx" if matches!(ext.as_str(), "fbx" | "glb" | "gltf" | "obj" | "tscn") => { job.model(&from, &name, &r.pack, &cache).map_err(e)?; }
+            "model" | "scene" | "anim" | "vfx" if matches!(ext.as_str(), "fbx" | "glb" | "gltf" | "obj" | "tscn") => {
+                job.model(&from, &name, &r.pack, &cache).map_err(e)?;
+                if !r.facts.colliders.is_empty() && (ext == "tscn" || to == To::Gltf) { job.left.insert(format!("{}: its collision shapes; afk collider {:08x} fits new ones", r.name, r.id)); }
+            }
             "material" => {
                 let m = facts::material(&from).map_err(e)?;
                 let find = |t: &str| convert::find_of(&from, &r.pack, t, &cache);
@@ -537,7 +548,7 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     }
     if a.words.is_empty() {
         let k = KINDS.iter().position(|x| Some(*x) == f.kind.as_deref()).unwrap_or(0) as u32;
-        let mut v: Vec<u32> = ix.in_pack(a.get("pack").unwrap_or("")).into_iter().filter(|r| search::keep(&ix.row(*r), &f, Some(k)) && !f.hide.contains(r)).collect();
+        let mut v: Vec<u32> = ix.in_pack(a.get("pack").unwrap_or("")).into_iter().filter(|r| search::keep(&ix.row(*r), &f, Some(k)) && !f.hide.contains(r) && f.with.as_ref().is_none_or(|w| w.contains(r))).collect();
         // folder by folder, so a page holds things that belong together
         v.sort_by_cached_key(|r| ix.rec(*r).paths.first().cloned());
         let mut seen = std::collections::HashSet::new();
@@ -606,6 +617,11 @@ fn kind(a: &Args) -> Result<Option<String>, String> {
 }
 fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
     let mut f = Filter { kind: kind(a)?, collider: a.on("collider"), twin: a.on("twin"), in_game: a.on("in-game"), plain: a.on("plain"), pack: a.get("pack").map(|s| s.into()), ..Default::default() };
+    if let Some(w) = a.get("with") {
+        let l = kin::labels(w);
+        if l.is_empty() { return Err(format!("--with {w}: broken, parts, states, or one of {}", kin::known())); }
+        f.with = Some(ix.with(&l));
+    }
     if let Some(s) = a.get("size") { f.size = Some(range(s)?); }
     if let Some(t) = a.get("tris") { f.tris = Some(t.parse().map_err(|_| format!("tris {t}: a number"))?); }
     if !a.on("all") { for id in project::rejected(project::find().as_deref()) { f.hide.extend(ix.by_id(&id)); } }
@@ -685,6 +701,7 @@ fn line(r: &Rec) -> String {
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
     if r.kind == "model" { put(format!("[{}]", r.builds)); }
     if scene_only(r) { put(SCENE_ONLY.into()); }
+    if !r.kin.is_empty() { put(format!("has: {}", kin::each(&r.kin).iter().map(|(k, v)| if *k == "part" { format!("{} parts", v.len()) } else { k.to_string() }).collect::<Vec<_>>().join(", "))); }
     if !r.games.is_empty() { put(format!("in game: {}", r.games)); }
     s
 }
@@ -696,10 +713,10 @@ fn json(r: &Rec, score: Option<f32>) -> String {
     let f = &r.facts;
     let l = |v: Vec<&str>| v.iter().filter(|s| !s.is_empty()).map(|s| json_str(s)).collect::<Vec<_>>().join(",");
     let paths = full(r);
-    format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"tags\":[{}],\"parts\":[{}],\"beside\":[{}],\"paths\":[{}]}}",
+    format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"tags\":[{}],\"parts\":[{}],\"beside\":[{}],\"related\":{{{}}},\"paths\":[{}]}}",
         r.id, json_str(&r.kind), json_str(&r.name), json_str(&r.pack), score.map(|s| format!("\"score\":{s:.2},")).unwrap_or_default(), f.size[0], f.size[1], f.size[2], f.tris,
         json_str(&f.colliders), f.lods, f.ms, f.px[0], f.px[1], r.variants, l(r.flags.split(' ').collect()), l(r.builds.split(' ').collect()), l(r.games.split(',').collect()),
-        l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(f.tags.split(' ').collect()), l(f.parts.split(';').collect()), l(r.beside.split(',').collect()), l(paths.iter().map(|s| s.as_str()).collect()))
+        l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(f.tags.split(' ').collect()), l(f.parts.split(';').collect()), l(r.beside.split(',').collect()), kin::each(&r.kin).iter().map(|(k, v)| format!("{}:[{}]", json_str(k), v.iter().map(|x| json_str(x.0)).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(","), l(paths.iter().map(|s| s.as_str()).collect()))
 }
 /// An id, or an asset's whole name.
 fn named(a: &Args, ix: &Index, w: &str) -> Result<u32, String> {
@@ -785,17 +802,19 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
         }
     }
     if r.kind == "sound" { if let Some(s) = heard(r).and_then(|p| facts::sound::measure(&p)) { let _ = writeln!(out, "  {}", s.text()); } }
-    let mine = ix.by_id(&format!("{:08x}", r.id)).first().map(|n| ix.row(*n).design);
-    let base = |n: &str| util::words(n).into_iter().filter(|w| !util::is_num(w) && !words::BROKEN.contains(&w.as_str())).collect::<Vec<_>>();
-    let mut rel: Vec<u32> = ix.in_pack(&r.pack).into_iter().collect();
-    rel.sort();
-    let mut kin = Vec::new();
-    for n in rel {
-        let o = ix.rec(n);
-        if o.id != r.id && o.kind == r.kind && o.pack == r.pack && (Some(ix.row(n).design) == mine || base(&o.name) == base(&r.name)) { kin.push(o); }
+    for (k, v) in kin::each(&r.kin) {
+        for (id, how) in v {
+            let Some(o) = ix.by_id(id).first().map(|n| ix.rec(*n)) else { continue };
+            let than = if o.facts.tris > 0 && r.facts.tris > 0 && k != "part" && k != "part of" && o.facts.tris != r.facts.tris { format!("  {}% of the triangles", o.facts.tris * 100 / r.facts.tris) } else { String::new() };
+            let _ = writeln!(out, "  {k}  {:08x}  {}{}{than}{}", o.id, o.name, metres(&o.facts).map(|m| format!("  {m}")).unwrap_or_default(), if how.is_empty() { String::new() } else { format!("  (by {how})") });
+        }
     }
-    for o in kin.iter().take(20) { let _ = writeln!(out, "  related {}", line(o)); }
-    if kin.len() > 20 { let _ = writeln!(out, "  and {} more", kin.len() - 20); }
+    let mine = ix.by_id(&format!("{:08x}", r.id)).first().map(|n| ix.row(*n).design);
+    let mut rel: Vec<u32> = ix.in_pack(&r.pack).into_iter().filter(|n| Some(ix.row(*n).design) == mine).collect();
+    rel.sort();
+    let rel: Vec<Rec> = rel.into_iter().map(|n| ix.rec(n)).filter(|o| o.id != r.id && o.kind == r.kind && o.pack == r.pack).collect();
+    for o in rel.iter().take(12) { let _ = writeln!(out, "  variant {}", line(o)); }
+    if rel.len() > 12 { let _ = writeln!(out, "  and {} more", rel.len() - 12); }
 }
 
 fn pack_table() -> Vec<[String; 4]> {

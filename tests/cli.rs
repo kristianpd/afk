@@ -610,3 +610,178 @@ fn a_package_is_carried_and_cannot_write_outside() {
         assert!(c != 101 && !o.contains("panicked"), "{cut}: {o}");
     }
 }
+
+/// A library whose files say something of what they hold.
+fn described(b: &Box_) {
+    b.put("lib/audio/din/blip_a.wav", &fixture::tone(0.8, 0.5));
+    b.put("lib/audio/din/blip_b.wav", &fixture::tone_at(0.9, 0.5, 466.0));
+    b.put("lib/audio/din/hush.wav", &fixture::hiss(2.0, 0.4));
+    b.put("lib/textures/walls/Plain_Red.png", &fixture::png(64, 64, |x, y| [200 + ((x * 7 + y * 13) % 5) as u8, 20, 20, 255]));
+    b.put("lib/textures/walls/Plain_Crimson.png", &fixture::png(64, 64, |x, y| [196 + ((x * 5 + y * 11) % 5) as u8, 22, 24, 255]));
+    b.put("lib/textures/walls/Lumps_Normal.tga", &fixture::tga(64, 64, |x, y| { let (u, v) = ((x as f32 / 5.0).sin() * 0.5, (y as f32 / 5.0).cos() * 0.5); let k = (1.0 - u * u - v * v).sqrt(); [128 + (u * 127.0) as u8, (128.0 + v * 127.0) as u8, (128.0 + k * 127.0) as u8, 255] }));
+    let mat = |r: f32, metal: f32, smooth: f32| format!("%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: M\n  m_Shader: {{fileID: 46, guid: 0000000000000000f000000000000000, type: 0}}\n  m_SavedProperties:\n    m_Floats:\n    - _Metallic: {metal}\n    - _Glossiness: {smooth}\n    m_Colors:\n    - _Color: {{r: {r}, g: 0.1, b: 0.1, a: 1}}\n");
+    b.put("lib/materials/paints/Hull.mat", mat(0.1, 1.0, 0.95).as_bytes());
+    b.put("lib/materials/paints/Brick.mat", mat(0.7, 0.0, 0.02).as_bytes());
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+}
+fn first(o: &str) -> &str { o.lines().nth(1).unwrap_or("") }
+#[test]
+fn what_is_measured_can_be_asked_for() {
+    let b = Box_::new("told");
+    described(&b);
+    for (q, k, want) in [("noisy", "sound", "hush"), ("tonal", "sound", "blip_"), ("red plain", "texture", "Plain_Red"), ("bumpy", "texture", "Lumps_Normal"), ("shiny metallic", "material", "Hull"), ("glossy", "material", "Hull"), ("matte red", "material", "Brick")] {
+        let o = b.ok(&["find", q, "-k", k]);
+        assert!(first(&o).contains(want), "{q}: {o}");
+    }
+    // a kind named in the question comes first
+    b.put("lib/audio/din/shiny_metallic_ping.wav", &fixture::tone(0.2, 0.2));
+    b.ok(&["index"]);
+    assert!(first(&b.ok(&["find", "shiny metallic"])).contains("ping"));
+    assert!(first(&b.ok(&["find", "shiny metallic material"])).contains("Hull"));
+    // like looks at the thing itself
+    let o = b.ok(&["like", "Plain_Red"]);
+    assert!(first(&o).contains("Plain_Crimson"), "{o}");
+    let o = b.ok(&["like", "blip_a"]);
+    assert!(first(&o).contains("blip_b") && !o.contains("hush"), "{o}");
+    let o = b.ok(&["show", "Hull"]);
+    assert!(o.contains("tags: ") && o.contains("metallic"), "{o}");
+    assert!(b.ok(&["show", "Hull", "--json"]).contains("\"material\":{"));
+    for (q, k) in [("hull", "material"), ("hush", "sound"), ("plain red", "texture")] {
+        let o = b.ok(&["sheet", q, "-k", k, "-o", "s.png", "-n", "1"]);
+        assert!(o.contains("  1  ") && !o.contains("cannot") && std::fs::read(b.dir.join("game/s.png")).unwrap().starts_with(b"\x89PNG"), "{q}: {o}");
+    }
+}
+#[test]
+fn files_are_measured_again_when_afk_learns_more() {
+    let b = Box_::new("again");
+    described(&b);
+    let p = b.dir.join("home/facts.tsv");
+    let t = std::fs::read_to_string(&p).unwrap();
+    // as an older afk left it: no tags, no print, no version
+    let old: String = t.lines().map(|l| { let mut c: Vec<&str> = l.split('\t').collect(); if c.len() > 6 { c.truncate(c.len() - 4); } c.join("\t") + "\n" }).collect();
+    assert!(t.contains("noisy") && !old.contains("noisy"));
+    std::fs::write(&p, old).unwrap();
+    b.ok(&["index"]);
+    assert!(first(&b.ok(&["find", "noisy", "-k", "sound"])).contains("hush"));
+}
+#[test]
+fn a_damaged_index_is_said_and_made_again() {
+    let b = Box_::new("damage");
+    described(&b);
+    let p = b.dir.join("home/index.bin");
+    let whole = std::fs::read(&p).unwrap();
+    for cut in [0, 5, 40, 200, whole.len() / 2, whole.len() - 9] {
+        std::fs::write(&p, &whole[..cut]).unwrap();
+        let (c, o) = b.afk(&["find", "hush"]);
+        assert!(c == 2 && o.contains("afk index"), "{cut}: {c} {o}");
+    }
+    let mut bad = whole.clone();
+    for i in (9..bad.len()).step_by(37) { bad[i] ^= 0xa5; }
+    std::fs::write(&p, bad).unwrap();
+    let (c, o) = b.afk(&["find", "hush"]);
+    assert!((0..=2).contains(&c) && !o.contains("panicked"), "{c} {o}");
+    b.ok(&["index"]);
+    assert!(first(&b.ok(&["find", "hush"])).contains("hush"));
+}
+fn wav_head(p: &Path) -> (u16, u32, usize, i16) {
+    let b = std::fs::read(p).unwrap();
+    let s: Vec<i16> = b[44..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    (u16::from_le_bytes([b[22], b[23]]), u32::from_le_bytes(b[24..28].try_into().unwrap()), s.len(), s.iter().map(|x| x.saturating_abs()).max().unwrap_or(0))
+}
+#[test]
+fn sounds_are_made_to_order() {
+    let b = Box_::new("order");
+    let mut gap = vec![0i16; 44100];
+    gap.extend((0..44100).flat_map(|i| { let v = ((i as f32 * 0.06).sin() * 3000.0) as i16; [v, v] }));
+    gap.extend(vec![0i16; 44100]);
+    b.put("lib/audio/din/gap.wav", &fixture::wav(44100, 2, &gap));
+    b.put("lib/audio/din/plain.wav", &fixture::tone(1.0, 0.1));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    b.ok(&["get", &b.id("plain"), "as_is"]);
+    assert_eq!(std::fs::read(b.dir.join("game/as_is/plain.wav")).unwrap(), std::fs::read(b.dir.join("lib/audio/din/plain.wav")).unwrap());
+    b.ok(&["get", &b.id("gap"), "made", "--mono", "--rate", "22050", "--trim", "--level", "-14"]);
+    let (ch, rate, n, peak) = wav_head(&b.dir.join("game/made/gap.wav"));
+    assert_eq!((ch, rate), (1, 22050));
+    assert!((21000..24500).contains(&n), "half a second of silence at each end is cut: {n}");
+    assert!(peak > 6000 && peak < 32767, "it is made louder and does not clip: {peak}");
+    for bad in [["--rate", "12"], ["--level", "4000"]] { assert_eq!(b.afk(&["get", &b.id("gap"), "made2", bad[0], bad[1]]).0, 2, "{bad:?}"); }
+}
+fn png_size(p: &Path) -> (u32, u32) { let b = std::fs::read(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())); assert!(b.starts_with(b"\x89PNG")); let u = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap()); (u(16), u(20)) }
+#[test]
+fn textures_are_made_to_order() {
+    let b = Box_::new("paint");
+    described(&b);
+    let id = b.id("lumps normal");
+    b.ok(&["get", &id, "a", "--as", "png"]);
+    assert_eq!(png_size(&b.dir.join("game/a/Lumps_Normal.png")), (64, 64));
+    b.ok(&["get", &id, "b", "--as", "png", "--side", "16"]);
+    assert_eq!(png_size(&b.dir.join("game/b/Lumps_Normal.png")), (16, 16));
+    b.ok(&["get", &id, "c", "--as", "png", "--flip-green"]);
+    // flipped back, it is what it was
+    b.put("two/textures/t/Back_Normal.png", &std::fs::read(b.dir.join("game/c/Lumps_Normal.png")).unwrap());
+    b.ok(&["add", b.dir.join("two").to_str().unwrap()]);
+    b.ok(&["index"]);
+    b.ok(&["get", &b.id("back normal"), "d", "--flip-green"]);
+    let px = |p: &str| std::fs::read(b.dir.join("game").join(p)).unwrap();
+    assert_ne!(px("a/Lumps_Normal.png"), px("c/Lumps_Normal.png"));
+    assert_eq!(px("a/Lumps_Normal.png"), px("d/Back_Normal.png"));
+}
+#[test]
+fn what_belongs_together_is_linked() {
+    let b = Box_::new("kin");
+    b.library();
+    b.put("lib/models/fort-pack/FBX/SM_Prop_Crate_01_Lid.fbx", &fixture::cube(40.0, 10.0, 40.0, 1.0, true, true));
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "guard tower", "--with", "broken", "-k", "model"]);
+    assert!(o.contains("SM_Bld_GuardTower_01") && o.contains("has: destroyed"), "{o}");
+    let (c, o) = b.afk(&["find", "wooden crate", "--with", "broken"]);
+    assert!(c == 1 && !o.contains("SM_Prop_Crate_01"), "{o}");
+    let o = b.ok(&["find", "crate", "--with", "parts"]);
+    assert!(o.contains("SM_Prop_Crate_01  ") && o.contains("1 part"), "{o}");
+    let tower = b.id("guard tower");
+    let o = b.ok(&["show", &tower]);
+    assert!(o.contains("  destroyed  ") && o.contains("SM_Bld_GuardTower_Destroyed_01"), "{o}");
+    let o = b.ok(&["show", "SM_Prop_Crate_01_Lid"]);
+    assert!(o.contains("  part of  "), "{o}");
+    assert!(b.ok(&["show", &tower, "--json"]).contains("\"related\":{\"destroyed\":[\""));
+    b.ok(&["get", &tower, "alone"]);
+    assert!(!b.dir.join("game/alone/SM_Bld_GuardTower_Destroyed_01.fbx").exists());
+    b.ok(&["get", &tower, "all", "--related"]);
+    for f in ["SM_Bld_GuardTower_01.fbx", "SM_Bld_GuardTower_Destroyed_01.fbx"] { assert!(b.dir.join("game/all").join(f).is_file(), "{f}"); }
+    let o = b.ok(&["sheet", "-p", "fort", "-k", "model", "--with", "broken", "-o", "s.png"]);
+    assert!(o.contains("GuardTower_01") && !o.contains("Crate_01"), "{o}");
+    let (c, o) = b.afk(&["find", "tower", "--with", "sparkly"]);
+    assert!(c == 2 && o.contains("destroyed"), "what there is to ask for is said: {o}");
+}
+#[test]
+fn things_are_made_ready_for_an_engine() {
+    let b = Box_::new("ready");
+    for (g, p, c, n) in unity_project() { b.put(&format!("lib/models/kit/{p}"), &c); b.put(&format!("lib/models/kit/{p}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n{n}").as_bytes()); }
+    b.put("lib/models/loose/FBX/SM_Post.fbx", &fixture::cube(50.0, 100.0, 100.0, 1.0, true, true));
+    b.put("lib/audio/din/blip.wav", &fixture::tone(0.3, 0.3));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let id = |q: &str, k: &str| b.ok(&["find", q, "-k", k]).lines().nth(1).unwrap()[..8].to_string();
+    // a Unity file for Unity is itself and what it names, byte for byte
+    let o = b.ok(&["get", &id("hut", "model"), "u", "--for", "unity"]);
+    let all = |d: &str| { let mut v = Vec::new(); let mut todo = vec![b.dir.join("game").join(d)]; while let Some(p) = todo.pop() { for e in std::fs::read_dir(p).unwrap().flatten() { if e.path().is_dir() { todo.push(e.path()) } else { v.push(e.path()) } } } v };
+    let u = all("u");
+    for f in ["Hut.prefab", "Hut.prefab.meta", "Hut.fbx", "Hut.fbx.meta", "Red.mat", "Red.mat.meta"] {
+        let got = u.iter().find(|p| p.file_name().unwrap() == f).unwrap_or_else(|| panic!("{f}: {u:?} {o}"));
+        let was = match f.split('.').next().unwrap() { "Red" => "Paint", _ if f.contains("prefab") => "Prefabs", _ => "Models" };
+        assert_eq!(std::fs::read(got).unwrap(), std::fs::read(b.dir.join("lib/models/kit/Assets").join(was).join(f)).unwrap(), "{f}");
+    }
+    assert!(o.contains("as they are"), "{o}");
+    for (to, ext) in [("godot", "fbx"), ("gltf", "glb"), ("unreal", "fbx"), ("unity", "fbx")] {
+        let d = format!("post-{to}");
+        let o = b.ok(&["get", &id("post", "model"), &d, "--for", to]);
+        assert!(all(&d).iter().any(|p| p.extension().is_some_and(|e| e == ext)), "{to}: {:?} {o}", all(&d));
+        let d = format!("red-{to}");
+        b.ok(&["get", &id("red", "material"), &d, "--for", to]);
+        assert!(all(&d).len() > 1, "{to}: {:?}", all(&d));
+        b.ok(&["get", &id("blip", "sound"), &d, "--for", to]);
+    }
+    assert_eq!(b.afk(&["get", &id("post", "model"), "x", "--for", "quake"]).0, 2);
+}

@@ -40,6 +40,10 @@ pub const GROUPS: &[&str] = &[
     "flag banner", "tower mast", "airfield airport runway", "dock pier port jetty harbor harbour", "factory industrial plant", "office skyscraper highrise",
     "apartment flat tenement", "hospital clinic", "police cop swat", "school classroom", "village town", "medieval fantasy knight", "scifi space futuristic",
     "postapocalyptic apocalypse wasteland", "ui menu interface", "padlock lock", "sound audio", "armored armoured", "color colour", "gray grey", "ak rifle", "cliff mountain hill",
+    // what is measured, in other words
+    "shiny glossy polished reflective chrome", "matte dull", "bumpy textured rugged", "rough coarse", "metallic metal", "see transparent translucent", "glowing emissive neon luminous",
+    "tiling seamless tileable repeating", "greyscale grayscale monochrome desaturated", "muted faded washed", "vivid saturated bright colourful colorful", "beige tan cream sand", "olive khaki", "navy blue", "teal cyan turquoise",
+    "rumbling rumble bassy bass", "deep low", "bright crisp sharp tinny", "noisy hissy", "tonal pitched", "rapid fast quick", "loop looping looped ambience", "punchy snappy", "energetic lively", "worn weathered aged rusty dirty grimy gritty grunge", "autocannon chaingun minigun gatling cannon", "gunship helicopter", "retro arcade 8bit pixel vintage", "futuristic scifi cyber", "calm relaxed gentle",
 ];
 
 /// Words that say a thing is the broken version of something.
@@ -53,4 +57,6 @@ pub const FOLDERS: &[&str] = &["assets", "models", "model", "fbx", "obj", "prefa
     "unreal", "content", "staticmeshes", "static", "static_meshes", "glb", "gltf", "ui", "wav", "ogg"];
 pub const KIND_DIRS: &[&str] = &["models", "audio", "sounds", "sfx", "music", "ui", "textures", "animation", "animations", "vfx", "fonts", "materials"];
 /// Query words that name a kind of asset rather than a thing.
-pub fn kind_word(w: &str) -> bool { matches!(w, "icon" | "sprite" | "sound" | "audio" | "model" | "mesh" | "prop" | "texture" | "animation" | "anim" | "font" | "sfx" | "building") }
+pub fn kind_word(w: &str) -> bool { matches!(w, "icon" | "sprite" | "sound" | "audio" | "model" | "mesh" | "prop" | "texture" | "material" | "animation" | "anim" | "font" | "sfx" | "building") }
+/// The kind of asset a question's word names outright.
+pub fn kind_named(w: &str) -> Option<&'static str> { Some(match w { "texture" => "texture", "material" => "material", "sound" | "audio" | "sfx" => "sound", "animation" | "anim" => "anim", "icon" | "sprite" => "ui", "font" => "font", _ => return None }) }
