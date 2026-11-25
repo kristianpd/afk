@@ -113,9 +113,12 @@ fn get_copies_model_texture_and_credit() {
 }
 
 #[test]
-fn get_follows_godot_paths() {
-    let b = Box_::new("tscn");
-    b.put("lib/models/p/project.godot", b"");
+fn get_follows_godot_paths() { godot_get("tscn", true); }
+#[test]
+fn get_follows_godot_paths_without_a_project_file() { godot_get("tscn-bare", false); }
+fn godot_get(name: &str, project: bool) {
+    let b = Box_::new(name);
+    if project { b.put("lib/models/p/project.godot", b""); }
     b.put("lib/models/p/Meshes/hut.res", b"RSRC");
     b.put("lib/models/p/Mat/wood.tres", b"[ext_resource path=\"res://Tex/wood.png\"]");
     b.put("lib/models/p/Tex/wood.png", b"x");

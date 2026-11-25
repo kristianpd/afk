@@ -22,7 +22,11 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
     if has(main, "tscn") {
         // res:// paths only work if the files keep their places, so they are copied with their folders
         let cache = godot::Cache::default();
-        let root = godot::root(&full, "", &cache);
+        // without a project file the root is where the first path the scene names exists
+        let deps = res_paths(&full);
+        let base = full.parent().unwrap_or(&full);
+        let first = deps.iter().find(|d| !d.starts_with('/') && !d.contains("..") && base.ancestors().take(12).any(|a| a.join(d).is_file()));
+        let root = godot::root(&full, first.map_or("", |d| d.as_str()), &cache);
         let mut todo = vec![full.clone()];
         while let Some(p) = todo.pop() {
             let Ok(rel) = p.strip_prefix(&root) else { continue };
