@@ -50,7 +50,7 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "mat" => 1, "wav" => 2, "fbx" | "glb" | "gltf" | "obj" | "png" | "tga" => 3, "tscn" => 4, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "mat" | "wav" => 2, "fbx" | "glb" | "gltf" | "obj" | "png" | "tga" => 4, "tscn" => 5, _ => 0 } }
 /// A print as it is kept in a line.
 pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<[u8; 32]> {

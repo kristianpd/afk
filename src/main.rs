@@ -25,13 +25,25 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use util::{home, json_str, singular};
 
-const HELP: &str = "afk, the asset finder kit
+const HELP: &str = "afk, the asset finder kit: game assets in the folders you have, by name and by what is measured
 
-  afk find \"guard tower\" \"sandbag wall\"   search; each quoted part is its own question
+  afk packs [WORDS]        the packs: what they are about, what is in them
+  afk find \"guard tower\" \"sandbag wall\"    each quoted part is its own question; two or three words do best
+      -k KIND  model anim sound ui texture material font scene vfx      -p PACK  one pack by its full name, or all with these words
+      -s 8..14  longest side in metres     -t 5000  at most that many triangles     -n 10  results per question
+      \"N match\": they have every word. After \"-- these do not\", the brackets say what is missing: (no skull), (cave for dungeon)
+  afk sheet ID|\"QUESTION\"... -o FILE.png      numbered pictures: look before you choose
+  afk show ID              everything known about it, with full paths
+  afk like ID              what looks, sounds or is shaped most like it
+  afk get ID... DEST       copy it and what it needs, with a credit line
+
+afk help all: the rest (browsing, boards of picks, making ready for an engine, colliders, sources)
+";
+const REST: &str = "  afk find \"guard tower\" \"sandbag wall\"   search; each quoted part is its own question
       -k KIND      model anim sound ui texture material font scene vfx (with no words: what there is of it)
       -s 8..14     longest side in metres (8.. and ..14 work too)
       -t 5000      at most this many triangles
-      -p WORDS     only packs whose name or label has these words
+      -p WORDS     one pack by its full name, or every pack whose name or label has these words
       -c  has a collider     -b  has a broken twin     -g  already in a game
       --with W     only what also comes burnt, destroyed, open, pressed, looped...: one state, broken (any of them), states (any at all) or parts
       -n 5         results per question     --all  also show what this game rejected
@@ -47,10 +59,10 @@ const HELP: &str = "afk, the asset finder kit
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks, --credits FILE)
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
-      --for godot|unity|unreal|gltf   made ready for that engine: its own files as they are, else converted, and what was lost said
+      --for godot|unity|unreal|gltf   made ready for that engine: its own files as they are, else converted (experimental), and what was lost said
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
       --related   with its other states and its parts (the wreck, the open lid, the wheels)
-  afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
+  afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   (experimental) a whole project for another engine; Unity prefabs and scenes become Godot scenes
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
       --within 0.1  or how close in metres
@@ -119,7 +131,7 @@ fn main() {
 fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
     let need = |n: usize, what: &str| if a.words.len() < n { Err(format!("usage: afk {what}")) } else { Ok(()) };
     match cmd {
-        "help" | "--help" | "-h" => out.push_str(HELP),
+        "help" | "--help" | "-h" => out.push_str(if a.words.first().is_some_and(|w| w == "all") { REST } else { HELP }),
         "version" | "--version" | "-V" => { let _ = writeln!(out, "afk {}", env!("CARGO_PKG_VERSION")); }
         "add" => { need(1, "add FOLDER [--name N] [--game]")?; add(a, out)?; }
         "remove" => {
@@ -521,7 +533,7 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], out: &mut String) -
     }, |i, g| got[i] = g);
     let mut tiles = Vec::new();
     for (i, (r, (p, t))) in recs.iter().zip(got).enumerate() {
-        if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some(SCENE_ONLY)).collect::<Vec<_>>().join(", ")); }
+        if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some("engine scene only")).collect::<Vec<_>>().join(", ")); }
         else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
         let used = sides.get(i).copied().unwrap_or(0);
         tiles.push((format!("{:08x}", r.id), if used > 0 { p.map(|p| p.shrunk(used)) } else { p }, used > 0));
@@ -544,12 +556,12 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
         let id = if w.len() == 8 && w.bytes().all(|b| b.is_ascii_hexdigit()) { ix.by_id(w) } else { vec![] };
         if !id.is_empty() { rows.extend(id); continue; }
         let r = ix.find(w, &f, n);
-        if r.verdict == "none" { let _ = writeln!(out, "no good match for {w}; showing the closest"); }
+        if matches!(r.verdict, "none" | "near" | "fair") { let _ = writeln!(out, "nothing has every word of {w}; showing the closest"); }
         rows.extend(r.hits.iter().map(|h| h.rec));
     }
     if a.words.is_empty() {
         let k = KINDS.iter().position(|x| Some(*x) == f.kind.as_deref()).unwrap_or(0) as u32;
-        let mut v: Vec<u32> = ix.in_pack(a.get("pack").unwrap_or("")).into_iter().filter(|r| search::keep(&ix.row(*r), &f, Some(k)) && !f.hide.contains(r) && f.with.as_ref().is_none_or(|w| w.contains(r))).collect();
+        let mut v: Vec<u32> = f.pack.iter().flatten().copied().filter(|r| search::keep(&ix.row(*r), &f, Some(k)) && !f.hide.contains(r) && f.with.as_ref().is_none_or(|w| w.contains(r))).collect();
         // folder by folder, so a page holds things that belong together
         v.sort_by_cached_key(|r| ix.rec(*r).paths.first().cloned());
         let mut seen = std::collections::HashSet::new();
@@ -617,7 +629,7 @@ fn kind(a: &Args) -> Result<Option<String>, String> {
     if KINDS.contains(&k.as_str()) { Ok(Some(k)) } else { Err(format!("no kind {k}; kinds are {}", KINDS.join(" "))) }
 }
 fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
-    let mut f = Filter { kind: kind(a)?, collider: a.on("collider"), twin: a.on("twin"), in_game: a.on("in-game"), plain: a.on("plain"), pack: a.get("pack").map(|s| s.into()), ..Default::default() };
+    let mut f = Filter { kind: kind(a)?, collider: a.on("collider"), twin: a.on("twin"), in_game: a.on("in-game"), plain: a.on("plain"), pack: in_packs(a, ix)?.map(|x| x.0), ..Default::default() };
     if let Some(w) = a.get("with") {
         let l = kin::labels(w);
         if l.is_empty() { return Err(format!("--with {w}: broken, parts, states, or one of {}", kin::known())); }
@@ -637,6 +649,25 @@ fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
     Ok(f)
 }
 
+/// What `-p` lets through, and the packs that is: one named in full is that one alone.
+fn in_packs(a: &Args, ix: &Index) -> Result<Option<(std::collections::HashSet<u32>, Vec<String>)>, String> {
+    let Some(p) = a.get("pack") else { return Ok(None) };
+    let t = pack_table();
+    if t.iter().any(|x| x[0] == p) { return Ok(Some((ix.of_pack(p), vec![p.to_string()]))); }
+    let want: Vec<String> = util::words(p).iter().map(|w| singular(w)).collect();
+    let v: Vec<String> = t.into_iter().filter(|x| { let have: Vec<String> = util::words(&x[0]).into_iter().chain(util::words(&x[2])).map(|w| singular(&w)).collect(); want.iter().all(|w| have.contains(w)) }).map(|x| x[0].clone()).collect();
+    if v.is_empty() { return Err(no_pack(&[p.to_string()])); }
+    Ok(Some((ix.in_pack(p), v)))
+}
+/// What to say when no pack has the words, and which have some of them.
+fn no_pack(words: &[String]) -> String {
+    let mut near: Vec<String> = words.iter().flat_map(|w| util::words(w)).flat_map(|w| matching(&[w])).map(|p| p[0].clone()).collect();
+    near.sort();
+    near.dedup();
+    let more = near.len().saturating_sub(8);
+    near.truncate(8);
+    format!("no pack's name or label has: {}{}", words.join(" "), if near.is_empty() { "; afk packs lists them all".into() } else { format!("; some of it: {}{}", near.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }) })
+}
 fn none_of(ix: &Index, kind: &str) -> bool { (0..ix.n as u32).all(|r| KINDS[(ix.row(r).bits & 15) as usize] != kind) }
 fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     let ix = Index::open()?;
@@ -647,27 +678,49 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     let qs: Vec<String> = if split { a.words.clone() } else { vec![a.words.join(" ")] };
     let mut any = false;
     if a.on("json") { out.push('['); }
+    // which packs the words meant, unless it is the one named
+    else if let Some((_, v)) = in_packs(a, &ix)?.filter(|x| x.1.len() != 1 || a.get("pack") != Some(x.1[0].as_str())) { let _ = writeln!(out, "in {}: {}{}", if v.len() == 1 { "pack".into() } else { format!("{} packs", v.len()) }, v[..v.len().min(6)].join(", "), if v.len() > 6 { "..." } else { "" }); }
     for (i, q) in qs.iter().enumerate() {
         let mut r = if a.words.is_empty() { ix.every(&f, n * 2) } else { ix.find(q, &f, n * 2) };
         once(&ix, &mut r, n);
+        r.without.retain(|w| !r.hits.iter().any(|h| KINDS[(ix.row(h.rec).bits & 15) as usize] == w.0));
+        r.without.truncate(3);
         any |= r.verdict != "none";
         if a.on("json") {
-            let _ = write!(out, "{}{{\"question\":{},\"match\":{},\"unknown\":[{}],\"results\":[", if i > 0 { "," } else { "" }, json_str(q), json_str(r.verdict), r.unknown.iter().map(|u| json_str(u)).collect::<Vec<_>>().join(","));
-            for (k, h) in r.hits.iter().enumerate() { let _ = write!(out, "{}{}", if k > 0 { "," } else { "" }, json(&ix.rec(h.rec), Some(h.score))); }
+            let l = |v: &[String]| v.iter().map(|w| json_str(w)).collect::<Vec<_>>().join(",");
+            let _ = write!(out, "{}{{\"question\":{},\"match\":{},\"designs\":{},\"unknown\":[{}],\"results\":[", if i > 0 { "," } else { "" }, json_str(q), json_str(r.verdict), r.designs, l(&r.unknown.iter().map(|u| u.0.clone()).collect::<Vec<_>>()));
+            for (k, h) in r.hits.iter().enumerate() {
+                let mut j = json(&ix.rec(h.rec), Some(h.score));
+                j.pop();
+                let _ = write!(out, "{}{j},\"lacks\":[{}],\"near\":{{{}}}}}", if k > 0 { "," } else { "" }, l(&h.lacks), h.near.iter().map(|(w, t)| format!("{}:{}", json_str(w), json_str(t))).collect::<Vec<_>>().join(","));
+            }
             out.push_str("]}");
             continue;
         }
+        let shown = r.hits.iter().filter(|h| h.lacks.is_empty() && h.near.is_empty()).count();
         let head = match r.verdict {
             "none" if r.hits.is_empty() => match &f.kind { Some(k) if none_of(&ix, k) => format!("there is no {k} in the library"), _ => "nothing matches".into() },
             "all" => format!("{} designs{}", r.designs, if r.designs > r.hits.len() { format!(", the first {}; -n for more", r.hits.len()) } else { String::new() }),
             // an agent that asks for everything at once does better with a few short questions
             "none" if q.split_whitespace().count() >= 5 => "no one thing is all of that; closest (ask 2-3 short questions in one go):".into(),
             "none" => "no good match; closest:".into(),
-            v => format!("{v} match, {} designs", r.designs),
+            "strong" if r.kinds.len() > 1 => format!("{} match ({})", r.designs, r.kinds.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")),
+            "strong" => format!("{} match", r.designs),
+            "near" => "nothing has every word itself; near:".into(),
+            _ => "nothing has every word; closest:".into(),
         };
         let q = f.kind.as_ref().filter(|_| a.words.is_empty()).unwrap_or(q);
-        let _ = writeln!(out, "{}# {q}: {head}{}", if i > 0 { "\n" } else { "" }, if r.unknown.is_empty() { String::new() } else { format!("  (no asset has: {})", r.unknown.join(", ")) });
-        for h in &r.hits { let _ = writeln!(out, "{}", line(&asked(a, ix.rec(h.rec)))); }
+        let spelt = r.unknown.iter().map(|(w, s)| match s { Some(s) => format!("{w} (is it {s}?)"), None => w.clone() }).collect::<Vec<_>>().join(", ");
+        let slips: String = r.slips.iter().map(|(w, s)| format!("  (is {w} {s}?)")).collect();
+        let _ = writeln!(out, "{}# {q}: {head}{}{slips}", if i > 0 { "\n" } else { "" }, if spelt.is_empty() { String::new() } else { format!("  (no asset has: {spelt})") });
+        for (k, h) in r.hits.iter().enumerate() {
+            if k == shown && k > 0 && r.verdict != "all" { out.push_str("-- these do not:\n"); }
+            let _ = write!(out, "{}", line(&asked(a, ix.rec(h.rec))));
+            for (w, t) in &h.near { let _ = if w == t { write!(out, "  (only in it: {w})") } else { write!(out, "  ({t} for {w})") }; }
+            if !h.lacks.is_empty() { let _ = write!(out, "  (no {})", h.lacks.join(", no ")); }
+            out.push('\n');
+        }
+        if r.verdict != "strong" && !r.without.is_empty() { let _ = writeln!(out, "not shown: {}", r.without.iter().map(|(k, w, n)| format!("{n} {k} without \"{w}\"")).collect::<Vec<_>>().join(", ")); }
     }
     if a.on("json") { out.push_str("]\n"); }
     Ok(if any { 0 } else { 1 })
@@ -689,6 +742,7 @@ fn once(ix: &Index, r: &mut search::Answer, n: usize) {
 /// A file shipped in several packs is listed under one; when a pack was asked for, under that one.
 fn asked(a: &Args, mut r: Rec) -> Rec {
     let Some(p) = a.get("pack") else { return r };
+    if r.pack != p && r.also.split(',').any(|o| o == p) { r.pack = p.into(); return r; }
     let want: Vec<String> = util::words(p).iter().map(|w| singular(w)).collect();
     let is = |p: &str| { let have: Vec<String> = util::words(p).iter().map(|w| singular(w)).collect(); want.iter().all(|w| have.contains(w)) };
     if !is(&r.pack) { if let Some(o) = r.also.split(',').find(|o| is(o)).map(String::from) { r.pack = o; } }
@@ -699,7 +753,6 @@ fn metres(f: &facts::Facts) -> Option<String> {
     let n = |x: f32| if x >= 10.0 { format!("{x:.0}") } else if x >= 0.1 { format!("{x:.1}") } else { format!("{x:.2}") };
     Some(format!("{}x{}x{}m", n(f.size[0]), n(f.size[1]), n(f.size[2])))
 }
-const SCENE_ONLY: &str = "engine scene only: no mesh file";
 fn scene_only(r: &Rec) -> bool { matches!(r.kind.as_str(), "model" | "scene" | "vfx") && r.builds.split(' ').all(|b| matches!(b.to_ascii_lowercase().as_str(), "tscn" | "prefab" | "uasset")) }
 /// What an agent needs to choose, and no more. Width x height x depth.
 fn line(r: &Rec) -> String {
@@ -714,10 +767,14 @@ fn line(r: &Rec) -> String {
     if f.ms > 0 && r.kind != "model" { put(format!("{:.1}s", f.ms as f32 / 1000.0)); }
     if f.px[0] > 0 { put(format!("{}x{}px", f.px[0], f.px[1])); }
     if !r.flags.is_empty() { put(r.flags.clone()); }
-    if matches!(r.kind.as_str(), "sound" | "texture" | "material" | "anim") && !f.tags.is_empty() { put(f.tags.split(' ').take(8).collect::<Vec<_>>().join(" ")); }
+    if matches!(r.kind.as_str(), "sound" | "texture" | "material" | "anim") {
+        // what the name and the pack already say is not said again
+        let said: Vec<String> = util::words(&r.name).into_iter().chain(util::words(&r.pack)).map(|w| singular(&w)).collect();
+        let t: Vec<&str> = f.tags.split(' ').filter(|t| !t.is_empty() && !said.contains(&singular(t))).take(8).collect();
+        if !t.is_empty() { put(t.join(" ")); }
+    }
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
-    if r.kind == "model" { put(format!("[{}]", r.builds)); }
-    if scene_only(r) { put(SCENE_ONLY.into()); }
+    if scene_only(r) { put(format!("[{} only]", r.builds)); } else if r.kind == "model" { put(format!("[{}]", r.builds)); }
     let has: Vec<String> = kin::each(&r.kin).iter().filter(|x| !same::ALIKE.contains(&x.0)).map(|(k, v)| if *k == "part" { format!("{} parts", v.len()) } else { k.to_string() }).collect();
     if !has.is_empty() { put(format!("has: {}", has.join(", "))); }
     if !r.games.is_empty() { put(format!("in game: {}", r.games)); }
@@ -739,9 +796,9 @@ fn json(r: &Rec, score: Option<f32>) -> String {
 /// An id, or an asset's whole name.
 fn named(a: &Args, ix: &Index, w: &str) -> Result<u32, String> {
     if !ix.by_id(w).is_empty() { return one(ix, w); }
-    let f = Filter { kind: kind(a)?, pack: a.get("pack").map(|s| s.into()), plain: true, ..Default::default() };
-    let mut v: Vec<u32> = ix.called(w).into_iter().filter(|n| f.kind.as_deref().is_none_or(|k| KINDS[(ix.row(*n).bits & 15) as usize] == k)).collect();
-    if let Some(p) = &f.pack { let inp = ix.in_pack(p); if !inp.is_empty() { v.retain(|n| inp.contains(n)); } }
+    let k = kind(a)?;
+    let mut v: Vec<u32> = ix.called(w).into_iter().filter(|n| k.as_deref().is_none_or(|k| KINDS[(ix.row(*n).bits & 15) as usize] == k)).collect();
+    if let Some((p, _)) = in_packs(a, ix)? { v.retain(|n| p.contains(n)); }
     match v[..] {
         [] => one(ix, w),
         [r] => Ok(r),
@@ -849,7 +906,17 @@ fn matching(words: &[String]) -> Vec<[String; 4]> {
 }
 fn packs(a: &Args, out: &mut String) -> Result<(), String> {
     Index::open()?;
-    let m = matching(&a.words);
+    let mut m = matching(&a.words);
+    // a kind of asset is asked for as often as a theme: the packs with most of it
+    if let (true, [w]) = (m.is_empty(), &a.words[..]) {
+        if let Some(k) = KINDS.iter().find(|k| **k == singular(&w.to_lowercase())) {
+            let of = |p: &[String; 4]| p[1].split(", ").find_map(|c| c.strip_suffix(k)?.trim().parse::<u32>().ok()).unwrap_or(0);
+            m = pack_table().into_iter().filter(|p| of(p) > 0).collect();
+            m.sort_by_key(|p| std::cmp::Reverse(of(p)));
+            let _ = writeln!(out, "no pack is called {w}; the packs with {k}, most first:");
+        }
+    }
+    if m.is_empty() { return Err(if a.words.is_empty() { "no packs yet: afk add FOLDER, then afk index".into() } else { no_pack(&a.words) }); }
     for p in &m {
         let _ = writeln!(out, "{}  {}{}", p[0], p[1], if p[2].is_empty() { String::new() } else { format!("  ({})", p[2]) });
         // a whole list stays one line a pack
@@ -865,7 +932,7 @@ fn list(a: &Args, out: &mut String) -> Result<(), String> {
     let m = matching(&a.words[..1]);
     let pack = match m.iter().find(|p| p[0] == a.words[0]).or(if m.len() == 1 { m.first() } else { None }) {
         Some(p) => p[0].clone(),
-        None if m.is_empty() => return Err(format!("no pack matches {}", a.words[0])),
+        None if m.is_empty() => return Err(no_pack(&a.words[..1])),
         None => { let _ = writeln!(out, "which one?"); for p in m { let _ = writeln!(out, "{}  {}", p[0], p[1]); } return Ok(()); }
     };
     let k = kind(a)?;

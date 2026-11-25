@@ -96,6 +96,72 @@ fn nothing_good_says_so() {
 }
 
 #[test]
+fn what_is_missing_is_said() {
+    let b = Box_::new("said");
+    b.library();
+    b.put("lib/models/fort-pack/FBX/SM_Prop_Cave_Wall_01.fbx", &fixture::cube(50.0, 70.0, 100.0, 1.0, true, true));
+    b.put("lib/models/fort-pack/FBX/SM_Prop_Cornerstone_01.fbx", &fixture::cube(50.0, 71.0, 100.0, 1.0, true, true));
+    for i in 0..4 { b.put(&format!("lib/models/fort-pack/FBX/SM_Prop_Treasure_{i}.fbx"), &fixture::cube(50.0, 80.0 + i as f64, 100.0, 1.0, true, true)); }
+    b.put("lib/audio/noise-pack/crate_drop.wav", &fixture::wav_bytes(900));
+    b.put("lib/audio/noise-pack/skeleton_enemy_die.wav", &fixture::wav_bytes(901));
+    b.put("lib/models/dungeon-pack/FBX/SM_Env_Wall_01.fbx", &fixture::cube(50.0, 72.0, 100.0, 1.0, true, true));
+    b.ok(&["index"]);
+    // how many have every word, of which kind; what does not is below a line and says what it lacks
+    let o = b.ok(&["find", "crate drop"]);
+    assert!(o.starts_with("# crate drop: 1 match\n") && o.lines().nth(1).unwrap().contains("crate_drop"), "{o}");
+    let (_, after) = o.split_once("-- these do not:\n").unwrap();
+    assert!(after.contains("SM_Prop_Crate_01") && after.contains("(no drop)"), "{o}");
+    assert!(!o.lines().nth(1).unwrap().contains('('), "{o}");
+    let o = b.ok(&["find", "crate"]);
+    assert!(o.starts_with("# crate: 2 match (model 1, sound 1)\n") && o.lines().nth(1).unwrap().contains("SM_Prop_Crate_01") && !o.contains("--"), "{o}");
+    // a word like it is not the word
+    let o = b.ok(&["find", "cavern wall"]);
+    assert!(o.starts_with("# cavern wall: nothing has every word itself; near:") && o.contains("SM_Prop_Cave_Wall_01") && o.contains("(cave for cavern)"), "{o}");
+    let o = b.ok(&["find", "corner"]);
+    assert!(o.contains("near:") && o.contains("(cornerstone for corner)"), "what only starts with a word is not it: {o}");
+    assert!(b.ok(&["find", "tower"]).contains("match") && !b.ok(&["find", "tower"]).contains("for tower"), "a guardtower is a tower");
+    // a thing's own word and its pack's beat a word like it in the name
+    let o = b.ok(&["find", "dungeon wall", "-k", "model"]);
+    assert!(o.starts_with("# dungeon wall: 1 match\n") && o.lines().nth(1).unwrap().contains("dungeon-pack"), "{o}");
+    assert!(b.afk(&["find", "fort", "-k", "model"]).1.starts_with("# fort: no good match; closest:"), "a pack's name alone is no match");
+    // another kind that all but one word finds
+    let o = b.ok(&["find", "treasure enemy", "-n", "1"]);
+    assert!(o.contains("not shown: ") && (o.contains("1 sound without \"treasure\"") || o.contains("1 model without \"enemy\"")), "{o}");
+    // a slip of the finger
+    assert!(b.afk(&["find", "tresure"]).1.contains("no asset has: tresure (is it treasure?)"));
+    assert!(!b.afk(&["find", "periscope"]).1.contains("is it"));
+    let o = b.ok(&["find", "cavern wall", "--json"]);
+    assert!(o.contains("\"match\":\"near\"") && o.contains("\"near\":{\"cavern\":\"cave\"}") && o.contains("\"lacks\":[]"), "{o}");
+    assert_eq!(o.matches('{').count(), o.matches('}').count());
+}
+
+#[test]
+fn packs_are_named_or_said_to_be_missing() {
+    let b = Box_::new("packs");
+    b.library();
+    b.put("lib/models/fort-pack-two/FBX/SM_Prop_Crate_02.fbx", &fixture::cube(50.0, 90.0, 100.0, 1.0, true, true));
+    for n in ["Torch", "Torch_Wall"] { b.put(&format!("lib/models/fort-pack-two/FBX/SM_Prop_{n}_01.fbx"), &fixture::cube(50.0, 91.0 + n.len() as f64, 100.0, 1.0, true, true)); }
+    b.ok(&["index"]);
+    // a whole name is that pack alone; words are every pack with them, which are named
+    let o = b.ok(&["find", "crate", "-k", "model", "-p", "fort-pack"]);
+    assert!(o.starts_with("# crate") && !o.contains("fort-pack-two"), "{o}");
+    let o = b.ok(&["find", "crate", "-k", "model", "-p", "fort"]);
+    assert!(o.starts_with("in 2 packs: fort-pack, fort-pack-two\n") && o.contains("SM_Prop_Crate_02"), "{o}");
+    assert!(b.ok(&["find", "crate", "-p", "two"]).starts_with("in pack: fort-pack-two\n"));
+    let (c, o) = b.afk(&["find", "crate", "-p", "fort castle"]);
+    assert!(c == 2 && o.contains("no pack's name or label has: fort castle; some of it: fort-pack, fort-pack-two"), "{o}");
+    let (c, o) = b.afk(&["packs", "zzz"]);
+    assert!(c == 2 && o.contains("no pack's name or label has: zzz; afk packs lists them all"), "{o}");
+    let o = b.ok(&["packs", "sounds"]);
+    assert!(o.starts_with("no pack is called sounds; the packs with sound, most first:\nnoise-pack  1 sound"), "{o}");
+    // what a pack is about, and what it ships though another pack is listed for it
+    assert!(b.ok(&["packs", "two"]).contains("  about: torch"), "{}", b.ok(&["packs", "two"]));
+    assert!(b.ok(&["packs", "other"]).contains("other-pack  1 model"));
+    assert!(b.ok(&["sheet", "-p", "fort-pack", "-k", "model", "--brief", "-o", "s.png"]).matches("SM_Prop_Crate").count() == 1);
+    assert!(b.ok(&["help"]).len() < 1500 && b.ok(&["help", "all"]).contains("afk reject"));
+}
+
+#[test]
 fn json_is_json() {
     let b = Box_::new("json");
     b.library();
@@ -517,16 +583,15 @@ fn what_is_only_an_engine_scene_says_so() {
     b.put("lib/models/fort-pack/Prefabs/SM_Barn_01.tscn", b"[gd_scene]\n");
     b.put("lib/models/fort-pack/Meshes/SM_Barn_01.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
     b.ok(&["index"]);
-    let said = "engine scene only: no mesh file";
     for (q, only) in [("hut", true), ("shed", true), ("smoke", true), ("barn", false), ("crate", false), ("skull", false), ("rifle", false)] {
         let o = b.ok(&["find", q]);
-        assert_eq!(o.lines().nth(1).unwrap().contains(said), only, "{q}: {o}");
+        assert_eq!(o.lines().nth(1).unwrap().contains(" only]"), only, "{q}: {o}");
         let k = if q == "smoke" { "vfx" } else { "model" };
         if q != "skull" && q != "rifle" { for brief in [vec![], vec!["--brief"]] {
             let mut v = vec!["sheet", q, "-k", k, "-n", "1", "-o", "s.png"];
             v.extend(brief);
             let o = b.ok(&v);
-            assert_eq!(o.matches(said).count(), only as usize, "{v:?}: {o}");
+            assert_eq!(o.matches("engine scene only").count() + o.matches(" only]").count(), only as usize, "{v:?}: {o}");
         } }
     }
 }

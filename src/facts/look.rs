@@ -27,6 +27,8 @@ pub fn lab(c: Px) -> [f32; 3] {
 pub fn name(o: [f32; 3]) -> &'static str {
     let (l, c, h) = (o[0], o[1].hypot(o[2]), o[2].atan2(o[1]).to_degrees().rem_euclid(360.0));
     if l < 0.22 { return "black"; }
+    // dull wood and earth are brown to an eye well before they are strong in colour
+    if c >= 0.022 && (40.0..92.0).contains(&h) && l < 0.62 { return "brown"; }
     if c < 0.035 || (c < 0.05 && l < 0.35) { return if l > 0.93 { "white" } else if l < 0.3 { "black" } else { "grey" }; }
     match h {
         h if !(12.0..350.0).contains(&h) => if l > 0.7 { "pink" } else { "red" },
@@ -224,7 +226,7 @@ mod tests {
     #[test]
     fn everyday_colours() {
         for (c, n) in [([250, 250, 250], "white"), ([10, 10, 12], "black"), ([128, 128, 130], "grey"), ([200, 30, 30], "red"), ([240, 140, 20], "orange"), ([245, 220, 40], "yellow"),
-            ([40, 150, 50], "green"), ([40, 90, 220], "blue"), ([20, 30, 90], "navy"), ([110, 70, 40], "brown"), ([220, 200, 160], "beige"), ([130, 50, 170], "purple"), ([250, 150, 190], "pink"), ([90, 95, 40], "olive"), ([30, 160, 160], "teal")] {
+            ([40, 150, 50], "green"), ([40, 90, 220], "blue"), ([20, 30, 90], "navy"), ([110, 70, 40], "brown"), ([90, 74, 60], "brown"), ([84, 70, 58], "brown"), ([128, 122, 115], "grey"), ([105, 100, 95], "grey"), ([100, 104, 110], "grey"), ([220, 200, 160], "beige"), ([130, 50, 170], "purple"), ([250, 150, 190], "pink"), ([90, 95, 40], "olive"), ([30, 160, 160], "teal")] {
             assert_eq!(name(lab([c[0], c[1], c[2], 255])), n, "{c:?}");
         }
     }

@@ -149,7 +149,10 @@ pub fn shape(s: &Solid, pics: &[Option<Arc<Pic>>]) -> Option<Shape> {
     }
     let mut colours: Vec<_> = colours.into_iter().map(|(k, v)| (k, v / seen.max(1.0))).collect();
     colours.sort_by(|a, b| b.1.total_cmp(&a.1));
-    if seen < N as f32 * 0.3 { colours.clear(); }
+    // nor is one plain paint all over, which is what a file is saved with when its picture is kept elsewhere
+    let paint = |m: &Mat| (m.base[..3].iter().copied().fold(0.0, f32::max) - m.base[..3].iter().copied().fold(1.0, f32::min) < 0.02 && m.base[0] > 0.3).then_some(m.base[0]);
+    let plain = pics.iter().all(|p| p.is_none()) && s.mats.first().and_then(paint).is_some_and(|b| s.mats.iter().all(|m| paint(m) == Some(b)));
+    if plain || seen < N as f32 * 0.3 { colours.clear(); }
     // two halves are alike when the points of one fall where the points of the other do
     let half = |ax: usize| {
         let mut g = vec![[0f32; 2]; 6 * 6 * 6];
@@ -299,7 +302,7 @@ impl Shape {
         if self.morphs > 0 { v.push(format!("{} face or body shapes", self.morphs)); }
         if self.takes > 1 { v.push(format!("{} animations in it", self.takes)); }
         let c: Vec<String> = self.colours.iter().take(5).filter(|c| c.1 > 0.04).map(|c| format!("{} {:.0}%", c.0, c.1 * 100.0)).collect();
-        if !c.is_empty() { v.push(c.join(", ")); }
+        v.push(if c.is_empty() { "colours unknown: its picture was not found".into() } else { c.join(", ") });
         v.join("; ")
     }
 }

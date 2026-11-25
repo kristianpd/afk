@@ -487,18 +487,34 @@ fn sized(r: &Rec) -> Vec<&'static str> {
     if most >= 0.45 { match h { x if (0.3..0.65).contains(&x) => v.push("knee-high"), x if (0.75..1.35).contains(&x) => v.push("waist-high"), x if (1.5..2.2).contains(&x) => v.push("head-high"), x if x < 0.12 && side > 0.9 => v.push("ground-level"), _ => {} } }
     v
 }
-/// What each pack is like as a whole: how fine its models are, and the words most of its things share.
+/// What each pack is about and how fine its models are: the words its names use that other packs' seldom do, and for
+/// the rest the words most of its things share.
 fn looks(recs: &[Rec]) -> HashMap<&str, String> {
     let mut by: BTreeMap<(&str, &str), (u32, HashMap<&str, u32>, Vec<u32>)> = BTreeMap::new();
+    let mut named: BTreeMap<&str, BTreeMap<String, std::collections::HashSet<String>>> = BTreeMap::new(); // pack -> word -> designs
     for r in recs.iter().filter(|r| matches!(r.kind.as_str(), "model" | "texture" | "sound" | "ui" | "anim" | "material")) {
+        if !matches!(r.kind.as_str(), "texture" | "material") {
+            let d = design(&r.name, &r.kind);
+            for w in crate::util::words(&d) { if w.len() > 2 && !is_num(&w) { named.entry(&r.pack).or_default().entry(singular(&w)).or_default().insert(d.clone()); } }
+        }
         let e = by.entry((&r.pack, &r.kind)).or_default();
         if r.facts.tags.is_empty() { continue; }
         e.0 += 1;
-        for t in r.facts.tags.split(' ').filter(|t| !t.ends_with("-sized") && !t.ends_with("-high")) { *e.1.entry(t).or_default() += 1; }
+        // a model's look says little of its pack
+        if r.kind != "model" { for t in r.facts.tags.split(' ') { *e.1.entry(t).or_default() += 1; } }
         let x = match r.kind.as_str() { "model" => r.facts.tris, "sound" | "anim" => r.facts.ms, _ => 0 };
         if x > 0 { e.2.push(x); }
     }
+    let mut in_packs: HashMap<&str, u32> = HashMap::new();
+    for w in named.values().flat_map(|v| v.keys()) { *in_packs.entry(w).or_default() += 1; }
     let mut out: HashMap<&str, Vec<String>> = HashMap::new();
+    for (pack, v) in &named {
+        let own = crate::util::words(pack);
+        let mut t: Vec<(f32, &str)> = v.iter().filter(|(w, d)| d.len() > 1 && !own.iter().any(|o| singular(o) == **w) && !words::SHORT.iter().any(|s| s.0 == *w) && !words::STOP.contains(&w.as_str()) && !words::kind_word(w))
+            .map(|(w, d)| (d.len() as f32 * (named.len() as f32 / in_packs[w.as_str()] as f32 + 1.0).ln(), w.as_str())).collect();
+        t.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
+        if !t.is_empty() { out.entry(pack).or_default().push(format!("about: {}", t.iter().take(12).map(|x| x.1).collect::<Vec<_>>().join(" "))); }
+    }
     for ((pack, kind), (n, t, mut x)) in by {
         if n < 5 { continue; }
         x.sort_unstable();
@@ -623,10 +639,12 @@ pub const HEAD: u32 = 2;
 pub const FOLDER: u32 = 4;
 pub const PACK: u32 = 8;
 pub const TAG: u32 = 16;
+/// The name of something it only holds.
+pub const PART: u32 = 32;
 /// How many of a posting's low bits say where the word stood.
-pub const BITS: u32 = 5;
+pub const BITS: u32 = 6;
 pub const PARTS: usize = 6;
-pub const MAGIC: &[u8; 8] = b"AFKIDX03";
+pub const MAGIC: &[u8; 8] = b"AFKIDX04";
 pub const ROW: usize = 40;
 
 /// Write index.tsv and index.bin.
@@ -647,7 +665,8 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
     for (i, r) in recs.iter().enumerate() {
         let n = i as u32;
         ids.push((r.id, n));
-        *counts.entry(&r.pack).or_default().entry(&r.kind).or_default() += 1;
+        // what a pack ships is in it, whichever pack it is listed under
+        for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|p| !p.is_empty())) { *counts.entry(p).or_default().entry(&r.kind).or_default() += 1; }
         let all = crate::util::words(&r.name);
         let head = all.iter().rev().find(|w| !is_num(w) && w.len() > 1 && !words::BROKEN.contains(&w.as_str())).cloned();
         for (k, w) in all.iter().enumerate() {
@@ -663,7 +682,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
                 for w in crate::util::words(part) { if !is_num(&w) { add(&mut post, &singular(&w), n, FOLDER); } }
             }
         }
-        for w in crate::util::words(&r.facts.tags).iter().chain(&crate::util::words(&r.facts.parts)) { if !is_num(w) && w.len() > 1 { add(&mut post, &singular(w), n, TAG); } }
+        for (said, bit) in [(&r.facts.tags, TAG), (&r.facts.parts, PART)] { for w in crate::util::words(said) { if !is_num(&w) && w.len() > 1 { add(&mut post, &singular(&w), n, bit); } } }
         for (k, _) in crate::kin::each(&r.kin) { if let Some(t) = crate::kin::term(k) { add(&mut post, &t, n, TAG); } }
         prints.extend(facts::unhex(&r.facts.print).unwrap_or([0; 32]));
         for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|s| !s.is_empty())) {

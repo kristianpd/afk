@@ -1,5 +1,5 @@
 //! Searching: read only the word lists a question needs, score, keep one result per design.
-use crate::index::{Rec, BITS, FOLDER, HEAD, KINDS, MAGIC, NAME, PACK, PARTS, ROW, TAG};
+use crate::index::{Rec, BITS, FOLDER, HEAD, KINDS, MAGIC, NAME, PACK, PART, PARTS, ROW, TAG};
 use crate::facts;
 use crate::util::*;
 use crate::words;
@@ -10,9 +10,19 @@ pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); PAR
 pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u32 }
 
 #[derive(Default)]
-pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<String>, pub plain: bool, pub hide: HashSet<u32>, pub like: HashSet<u32>, pub with: Option<HashSet<u32>> }
-pub struct Hit { pub rec: u32, pub score: f32 }
-pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<String>, pub designs: usize }
+pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub like: HashSet<u32>, pub with: Option<HashSet<u32>> }
+/// `lacks`: the question's words it has nothing for. `near`: those it has only a word like, and that word.
+#[derive(Default)]
+pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)> }
+/// `kinds`: how many designs of each kind have every word, most first. `without`: how many designs of each kind lack only that word.
+#[derive(Default)]
+pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<(String, Option<String>)>, pub slips: Vec<(String, String)>, pub designs: usize, pub kinds: Vec<(&'static str, usize)>, pub without: Vec<(&'static str, String, usize)> }
+/// Set with the words a record has itself when one of them is the thing's own and not only its pack's.
+const HERE: u32 = 1 << 31;
+const ITSELF: f32 = 8.0;
+/// What an index word is to a word of a question: the word itself or a form of it, or only something like it.
+#[derive(Clone, Copy)]
+struct Mean { term: usize, close: f32, like: bool }
 
 impl Index {
     pub fn open() -> Result<Index, String> {
@@ -106,14 +116,34 @@ impl Index {
         }
         out.unwrap_or_default()
     }
+    /// The records of one pack, named in full.
+    pub fn of_pack(&self, pack: &str) -> HashSet<u32> {
+        self.in_pack(pack).into_iter().filter(|n| { let r = self.rec(*n); r.pack == pack || r.also.split(',').any(|o| o == pack) }).collect()
+    }
+    /// A word that far more things have, and that this one, which `n` have, may be a slip of the finger from.
+    pub fn spelt(&self, w: &str, n: usize) -> Option<String> {
+        let least = (n * 20).max(if n > 0 { 40 } else { 3 });
+        if w.len() < 4 || !w.is_ascii() { return None; }
+        let far = if w.len() < 7 { 1 } else { 2 };
+        let mut best: Option<(usize, usize, usize)> = None; // how far, how rare, which
+        for i in 0..self.terms() {
+            let (t, _, n) = self.term(i);
+            if t.len().abs_diff(w.len()) > far || t.first() != w.as_bytes().first() || t.iter().any(|c| c.is_ascii_digit()) { continue; }
+            let d = slip(w.as_bytes(), t);
+            if d == 0 || d > far || n < least { continue; }
+            let k = (d, usize::MAX - n, i);
+            if best.is_none_or(|b| k < b) { best = Some(k); }
+        }
+        best.map(|b| String::from_utf8_lossy(self.term(b.2).0).into_owned())
+    }
     /// The index words a question word can mean, each with how close it is.
-    fn meanings(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Vec<(usize, f32)> {
-        let mut m: HashMap<usize, f32> = HashMap::new();
-        let mut put = |i: usize, v: f32| { let e = m.entry(i).or_insert(0.0); if v > *e { *e = v; } };
-        if let Some(i) = self.exact(w) { put(i, 1.0); }
+    fn meanings(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Vec<Mean> {
+        let mut m: HashMap<usize, (f32, bool)> = HashMap::new();
+        let mut put = |i: usize, v: f32, like: bool| { let e = m.entry(i).or_insert((0.0, true)); if v > e.0 { e.0 = v; } e.1 &= like; };
+        if let Some(i) = self.exact(w) { put(i, 1.0, false); }
         if !plain {
-            for s in groups.get(w).into_iter().flatten() { if let Some(i) = self.exact(s) { put(i, 0.8); } }
-            for (s, long) in words::SHORT { if *s == w { for l in long.split(' ') { if let Some(i) = self.exact(l) { put(i, 0.8); } } } }
+            for s in groups.get(w).into_iter().flatten() { if let Some(i) = self.exact(s) { put(i, 0.8, true); } }
+            for (s, long) in words::SHORT { if *s == w { for l in long.split(' ') { if let Some(i) = self.exact(l) { put(i, 0.8, long.contains(' ')); } } } }
         }
         // other forms of the word: only terms that start the same can be one, and they stand together
         if w.len() >= 4 && w.is_ascii() {
@@ -121,17 +151,17 @@ impl Index {
             let mut i = self.lower(&w.as_bytes()[..3]);
             while i < self.terms() && self.term(i).0.starts_with(&w.as_bytes()[..3]) {
                 if let Ok(t) = std::str::from_utf8(self.term(i).0) {
-                    if t != w { if let Some(bends) = words::meet(&mine, &words::forms(t)) { put(i, if bends { 0.85 } else { 0.7 }); } }
+                    if t != w { if let Some(bends) = words::meet(&mine, &words::forms(t)) { put(i, if bends { 0.85 } else { 0.7 }, false); } }
                 }
                 i += 1;
             }
-            if !plain { for f in mine.0.iter().skip(1) { for s in groups.get(f).into_iter().flatten() { if let Some(i) = self.exact(s) { put(i, 0.65); } } } }
+            if !plain { for f in mine.0.iter().skip(1) { for s in groups.get(f).into_iter().flatten() { if let Some(i) = self.exact(s) { put(i, 0.65, true); } } } }
         }
         if w.len() >= 3 {
             let mut i = self.lower(w.as_bytes());
             while i < self.terms() && self.term(i).0.starts_with(w.as_bytes()) {
                 let extra = self.term(i).0.len() - w.len();
-                if extra > 0 { put(i, if extra <= 3 { 0.75 } else { 0.6 }); }
+                if extra > 0 { put(i, if extra <= 3 { 0.75 } else { 0.6 }, true); }
                 i += 1;
             }
         }
@@ -146,10 +176,12 @@ impl Index {
                 let (mut a, mut b) = (0, self.terms());
                 while a < b { let m = (a + b) / 2; if start(m) <= pos { a = m + 1 } else { b = m } }
                 if start(a - 1) == pos { continue; }
-                put(a - 1, if names.get(at) == Some(&b'\n') { 0.65 } else { 0.35 });
+                // a guardtower is a tower; what only starts with it or has it in the middle may not be
+                let end = names.get(at) == Some(&b'\n');
+                put(a - 1, if end { 0.65 } else { 0.35 }, !end);
             }
         }
-        m.into_iter().collect()
+        m.into_iter().map(|(term, (close, like))| Mean { term, close, like }).collect()
     }
 
     pub fn find(&self, question: &str, f: &Filter, want: usize) -> Answer {
@@ -176,14 +208,18 @@ impl Index {
         let mut now = vec![0f32; self.n];
         let mut seen: Vec<u32> = Vec::new();
         let mut headed: HashSet<u32> = HashSet::new();
-        let (mut sum_w, mut unknown) = (0f32, Vec::new());
+        let (mut sum_w, mut unknown, mut slips) = (0f32, Vec::new(), Vec::new());
+        // a bit for each word of the question: those a record has, and those it has itself rather than something like
+        let (mut held, mut own) = (vec![0u32; self.n], vec![0u32; self.n]);
+        let mut means: Vec<Vec<Mean>> = Vec::new();
+        let mut need = 0u32;
         // a pair that names one thing ("guard tower" for guardtower) answers both of its words
         for (i, w) in q.iter().enumerate() {
             let mut list = self.meanings(w, &groups, f.plain);
-            let direct: usize = list.iter().filter(|(_, v)| *v == 1.0).map(|(t, _)| self.term(*t).2).sum();
+            let direct: usize = list.iter().filter(|m| m.close == 1.0).map(|m| self.term(m.term).2).sum();
             for pair in [i.checked_sub(1).map(|p| format!("{}{w}", q[p])), q.get(i + 1).map(|n| format!("{w}{n}"))].into_iter().flatten() {
-                if let Some(t) = self.exact(&pair) { list.push((t, 1.0)); }
-                if !f.plain { for s in groups.get(&pair).into_iter().flatten() { if let Some(t) = self.exact(s) { list.push((t, 0.8)); } } }
+                if let Some(t) = self.exact(&pair) { list.push(Mean { term: t, close: 1.0, like: false }); }
+                if !f.plain { for s in groups.get(&pair).into_iter().flatten() { if let Some(t) = self.exact(s) { list.push(Mean { term: t, close: 0.8, like: true }); } } }
             }
             // rarer words say more, within limits; a word nothing carries counts as a rare one
             let rare = ((self.n as f32 + 1.0) / (direct as f32 + 1.0)).ln().clamp(1.0, 9.0);
@@ -191,14 +227,21 @@ impl Index {
             let last = i == head;
             if last && q.len() > 1 { weight *= 1.15; }
             if words::kind_word(w) && q.len() > 1 { weight *= 0.35; }
-            if list.is_empty() { unknown.push(w.clone()); }
+            if list.is_empty() { unknown.push((w.clone(), self.spelt(w, 0))); }
+            else if direct < 4 && w.len() > 5 { if let Some(s) = self.spelt(w, direct) { slips.push((w.clone(), s)); } }
+            let bit = if i < 31 { 1u32 << i } else { 0 };
+            // a word for a kind of asset is seldom in a name
+            if !words::kind_word(w) || q.len() == 1 { need |= bit; }
             sum_w += weight;
             let mut touched: Vec<u32> = Vec::new();
-            for (t, close) in list {
-                let (_, at, n) = self.term(t);
+            for &Mean { term, close, like } in &list {
+                let (_, at, n) = self.term(term);
                 for (r, bits) in self.list(at, n) {
-                    let place = if bits & NAME != 0 { 1.0 } else if bits & FOLDER != 0 { 0.55 } else if bits & TAG != 0 { 0.65 } else { 0.4 };
-                    let v = close * place;
+                    let place = if bits & NAME != 0 { 1.0 } else if bits & FOLDER != 0 { 0.55 } else if bits & (TAG | PART) != 0 { 0.65 } else { 0.4 };
+                    let like = like || bits == PART;
+                    // the word itself counts before any word like it, wherever either is
+                    let v = close * place + if like { 0.0 } else { ITSELF };
+                    if close >= 0.6 { held[r as usize] |= bit; if !like { own[r as usize] |= bit | if bits & (NAME | FOLDER | TAG) != 0 { HERE } else { 0 }; } }
                     let c = &mut now[r as usize];
                     if *c == 0.0 { touched.push(r); }
                     if v > *c { *c = v; }
@@ -208,40 +251,87 @@ impl Index {
             for r in touched {
                 let c = &mut total[r as usize];
                 if *c == 0.0 { seen.push(r); }
-                *c += now[r as usize] * weight;
+                let v = now[r as usize];
+                *c += if v >= ITSELF { v - ITSELF } else { v } * weight;
                 now[r as usize] = 0.0;
             }
+            means.push(list);
         }
-        let pack = f.pack.as_ref().map(|p| self.in_pack(p));
+        if need == 0 { need = (1 << q.len().min(31)) - 1; }
+        // a pack's name alone does not make a thing the answer
+        let whole = |r: u32| own[r as usize] & (need | HERE) == need | HERE;
+        let pack = f.pack.as_ref();
         let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32);
-        let mut best: HashMap<u32, (f32, f32, u32)> = HashMap::new();
+        let mut best: HashMap<u32, (u32, f32, f32, u32)> = HashMap::new();
         for r in seen {
             let s = total[r as usize] / sum_w;
             if s < 0.15 { continue; }
             let row = self.row(r);
-            if !keep(&row, f, kind) || pack.as_ref().is_some_and(|p| !p.contains(&r)) || f.hide.contains(&r) || f.with.as_ref().is_some_and(|w| !w.contains(&r)) { continue; }
+            if !keep(&row, f, kind) || pack.is_some_and(|p| !p.contains(&r)) || f.hide.contains(&r) || f.with.as_ref().is_some_and(|w| !w.contains(&r)) { continue; }
             let k = row.bits & 15;
             let minor = kind.is_none() && named != Some(k as usize) && matches!(KINDS[k as usize], "texture" | "material" | "scene" | "font");
             // a flat card is seldom what is meant by the name of a thing
             let long = row.size.iter().copied().fold(0.0, f32::max);
             let card = row.tris > 0 && row.tris <= 16 && long > 0.0 && row.size.iter().any(|x| *x < long * 0.002);
             let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if f.like.contains(&r) { 0.08 } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
-            let e = best.entry(row.design).or_insert((f32::MIN, 0.0, 0));
-            if order > e.0 + 1e-6 || ((order - e.0).abs() <= 1e-6 && r < e.2) { *e = (order, s, r); }
+            // what has every word comes first, then what has something like each, then what lacks one
+            let step = if whole(r) { 0 } else if held[r as usize] & need == need { 1 } else { 2 } + minor as u32 + if named.is_some_and(|n| n != k as usize) { 4 } else { 0 };
+            let e = best.entry(row.design).or_insert((u32::MAX, f32::MIN, 0.0, 0));
+            if step < e.0 || step == e.0 && (order > e.1 + 1e-6 || ((order - e.1).abs() <= 1e-6 && r < e.3)) { *e = (step, order, s, r); }
         }
-        let mut v: Vec<(u32, (f32, f32, u32))> = best.into_iter().collect();
-        v.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then(a.1 .2.cmp(&b.1 .2)));
+        let mut v: Vec<(u32, f32, f32, u32)> = best.into_values().collect();
         // a picture as big as a screen is not an icon
+        let sort = |v: &mut Vec<(u32, f32, f32, u32)>| v.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.3.cmp(&b.3)));
+        sort(&mut v);
         if icon {
-            for x in v.iter_mut().take(200) { if self.rec(x.1 .2).facts.px.iter().any(|p| *p >= 1024) { x.1 .0 -= 0.4; x.1 .1 -= 0.4; } }
-            v.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then(a.1 .2.cmp(&b.1 .2)));
+            for x in v.iter_mut().take(200) { if self.rec(x.3).facts.px.iter().any(|p| *p >= 1024) { x.1 -= 0.4; x.2 -= 0.4; } }
+            sort(&mut v);
         }
-        let top = v.iter().map(|x| x.1 .1).fold(0.0, f32::max);
-        let designs = v.iter().filter(|x| x.1 .1 >= if top >= 0.75 { 0.75 } else { 0.5 }).count();
-        let verdict = if top >= 0.75 { "strong" } else if top >= 0.5 { "fair" } else { "none" };
+        let sort_of = |r: u32| KINDS[(self.row(r).bits & 15) as usize];
+        let (mut kinds, mut without): (HashMap<&'static str, usize>, HashMap<(&'static str, u32), usize>) = Default::default();
+        for x in &v {
+            if whole(x.3) { *kinds.entry(sort_of(x.3)).or_default() += 1; continue; }
+            let lack = need & !held[x.3 as usize];
+            if lack.count_ones() == 1 { *without.entry((sort_of(x.3), lack.trailing_zeros())).or_default() += 1; }
+        }
+        let mut kinds: Vec<(&'static str, usize)> = kinds.into_iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        // a word alone names a thing more often than what is done with it
+        if q.len() == 1 { if let Some(m) = kinds.iter().position(|k| k.0 == "model").filter(|m| kinds[*m].1 * 2 >= kinds[0].1) { kinds[..=m].rotate_right(1); } }
+        // where several kinds have every word, what there is most of leads
+        if let (None, None, Some((lead, _)), true) = (kind, named, kinds.first(), kinds.len() > 1) {
+            for x in v.iter_mut().filter(|x| x.0 == 0 && sort_of(x.3) == *lead) { x.1 += 0.1; }
+            sort(&mut v);
+        }
+        let designs: usize = kinds.iter().map(|k| k.1).sum();
+        let top = v.iter().map(|x| x.2).fold(0.0, f32::max);
+        let verdict = if designs > 0 { "strong" } else if v.first().is_some_and(|x| held[x.3 as usize] & need == need) && top >= 0.5 { "near" } else if top >= 0.5 { "fair" } else { "none" };
         if verdict == "none" { v.truncate(if q.len() >= 4 { 6 } else { 3 }); }
         v.truncate(want);
-        Answer { hits: v.into_iter().map(|(_, (_, score, rec))| Hit { rec, score }).collect(), verdict, unknown, designs }
+        // what has every word is shown before what does not
+        v.sort_by_key(|x| !whole(x.3));
+        let hits: Vec<Hit> = v.into_iter().map(|(_, _, score, rec)| {
+            let (mut lacks, mut near) = (vec![], vec![]);
+            for (i, w) in q.iter().enumerate().take(31).filter(|(i, _)| need >> i & 1 == 1 && own[rec as usize] >> i & 1 == 0) {
+                if held[rec as usize] >> i & 1 == 0 { lacks.push(w.clone()); continue; }
+                let mut by: Vec<&Mean> = means[i].iter().filter(|m| m.close >= 0.6 && { let (_, at, n) = self.term(m.term); self.lists(at, n, rec) }).collect();
+                by.sort_by(|a, b| b.close.total_cmp(&a.close).then(a.term.cmp(&b.term)));
+                if let Some(m) = by.first() { near.push((w.clone(), String::from_utf8_lossy(self.term(m.term).0).into_owned())); }
+            }
+            Hit { rec, score, lacks, near }
+        }).collect();
+        // kinds to say were left out, when the question may have asked for too much
+        let mut without: Vec<(&'static str, String, usize)> = without.into_iter().filter(|((k, _), _)| kind.is_none() && !matches!(*k, "texture" | "material" | "scene" | "font")).map(|((k, b), n)| (k, q[b as usize].clone(), n)).collect();
+        without.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
+        Answer { hits, verdict, unknown, slips, designs, kinds, without }
+    }
+    /// Whether a word's list, which is in order, holds a record.
+    fn lists(&self, at: usize, n: usize, rec: u32) -> bool {
+        let b = &self.part(3)[at * 4..(at + n) * 4];
+        let is = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()) >> BITS;
+        let (mut a, mut z) = (0, n);
+        while a < z { let m = (a + z) / 2; if is(m) < rec { a = m + 1 } else { z = m } }
+        a < n && is(a) == rec
     }
     /// The things most like one, one a design, nearest first, and how unlike each is.
     pub fn like(&self, r: u32, f: &Filter, want: usize) -> Option<Vec<(u32, f32)>> {
@@ -249,14 +339,14 @@ impl Index {
         let of = |r: u32| &b[r as usize * 32..][..32];
         let (me, mine) = (of(r), self.row(r));
         if me[0] == 0 { return None; }
-        let pack = f.pack.as_ref().map(|p| self.in_pack(p));
+        let pack = f.pack.as_ref();
         let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32).unwrap_or(mine.bits & 15);
         let mut best: HashMap<u32, (f32, u32)> = HashMap::new();
         for o in 0..self.n as u32 {
             let Some(d) = facts::apart(me, of(o)) else { continue };
             if d > 0.25 { continue; }
             let row = self.row(o);
-            if row.design == mine.design || !keep(&row, f, Some(kind)) || f.hide.contains(&o) || f.with.as_ref().is_some_and(|w| !w.contains(&o)) || pack.as_ref().is_some_and(|p| !p.contains(&o)) { continue; }
+            if row.design == mine.design || !keep(&row, f, Some(kind)) || f.hide.contains(&o) || f.with.as_ref().is_some_and(|w| !w.contains(&o)) || pack.is_some_and(|p| !p.contains(&o)) { continue; }
             let e = best.entry(row.design).or_insert((d, o));
             if d < e.0 { *e = (d, o); }
         }
@@ -267,14 +357,14 @@ impl Index {
     }
     /// Everything the filter lets through, one a design, in the order of the index.
     pub fn every(&self, f: &Filter, want: usize) -> Answer {
-        let pack = f.pack.as_ref().map(|p| self.in_pack(p));
+        let pack = f.pack.as_ref();
         let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32);
         let mut seen = HashSet::new();
-        let mut v: Vec<u32> = (0..self.n as u32).filter(|r| { let row = self.row(*r); keep(&row, f, kind) && pack.as_ref().is_none_or(|p| p.contains(r)) && !f.hide.contains(r) && f.with.as_ref().is_none_or(|w| w.contains(r)) && seen.insert(row.design) }).collect();
+        let mut v: Vec<u32> = (0..self.n as u32).filter(|r| { let row = self.row(*r); keep(&row, f, kind) && pack.is_none_or(|p| p.contains(r)) && !f.hide.contains(r) && f.with.as_ref().is_none_or(|w| w.contains(r)) && seen.insert(row.design) }).collect();
         v.sort_by_key(|r| !f.like.contains(r));
         let designs = v.len();
         v.truncate(want);
-        Answer { hits: v.into_iter().map(|rec| Hit { rec, score: 1.0 }).collect(), verdict: if designs > 0 { "all" } else { "none" }, unknown: vec![], designs }
+        Answer { hits: v.into_iter().map(|rec| Hit { rec, score: 1.0, ..Default::default() }).collect(), verdict: if designs > 0 { "all" } else { "none" }, designs, ..Default::default() }
     }
 }
 
@@ -300,6 +390,18 @@ fn groups() -> HashMap<String, Vec<String>> {
     }
     m
 }
+/// How many letters must be put in, left out, changed or swapped with the next to make one word the other.
+fn slip(a: &[u8], b: &[u8]) -> usize {
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() { for j in 0..=b.len() {
+        d[i][j] = if i == 0 { j } else if j == 0 { i } else {
+            let mut m = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + (a[i - 1] != b[j - 1]) as usize);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { m = m.min(d[i - 2][j - 2] + 1); }
+            m
+        };
+    } }
+    d[a.len()][b.len()]
+}
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     let (first, last) = (n[0], n.len() - 1);
     let mut at = 0;
@@ -310,4 +412,13 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
         at += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slip;
+    #[test]
+    fn slips() {
+        for (a, b, n) in [("tresure", "treasure", 1), ("barell", "barrel", 2), ("craet", "crate", 1), ("crate", "crate", 0), ("", "abc", 3), ("sword", "words", 2)] { assert_eq!(slip(a.as_bytes(), b.as_bytes()), n, "{a} {b}"); }
+    }
 }
