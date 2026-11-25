@@ -7,6 +7,7 @@ pub mod look;
 pub mod mat;
 pub mod media;
 pub mod motion;
+pub mod res;
 pub mod solid;
 pub mod sound;
 use std::path::Path;
@@ -26,6 +27,8 @@ pub struct Facts {
     /// Words for what it is like, and 32 numbers (in hex) that are close for things that are alike.
     pub tags: String,
     pub print: String,
+    /// What its pieces, marked places, shapes and takes are called.
+    pub parts: String,
     /// Which version of its reader measured it.
     pub ver: u32,
 }
@@ -33,14 +36,14 @@ impl Facts {
     pub fn err(e: &str) -> Facts { Facts { err: e.into(), ..Default::default() } }
     pub fn line(&self) -> String {
         let c = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        format!("{:.3}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", self.size[0], self.size[1], self.size[2], self.tris,
-            c(&self.colliders), self.lods, self.ms, self.px[0], self.px[1], c(&self.textures), c(&self.err), c(&self.tags), self.print, self.ver)
+        format!("{:.3}\t{:.3}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", self.size[0], self.size[1], self.size[2], self.tris,
+            c(&self.colliders), self.lods, self.ms, self.px[0], self.px[1], c(&self.textures), c(&self.err), c(&self.tags), self.print, self.ver, c(&self.parts))
     }
     pub fn parse(c: &[&str]) -> Option<Facts> {
         if c.len() < 11 { return None; }
         let f = |i: usize| c[i].parse().unwrap_or(0.0);
         let u = |i: usize| c[i].parse().unwrap_or(0);
-        Some(Facts { size: [f(0), f(1), f(2)], tris: u(3), colliders: c[4].into(), lods: u(5), ms: u(6), px: [u(7), u(8)], textures: c[9].into(), err: c[10].into(), tags: c.get(11).unwrap_or(&"").to_string(), print: c.get(12).unwrap_or(&"").to_string(), ver: c.get(13).and_then(|v| v.parse().ok()).unwrap_or(0) })
+        Some(Facts { size: [f(0), f(1), f(2)], tris: u(3), colliders: c[4].into(), lods: u(5), ms: u(6), px: [u(7), u(8)], textures: c[9].into(), err: c[10].into(), tags: c.get(11).unwrap_or(&"").to_string(), print: c.get(12).unwrap_or(&"").to_string(), ver: c.get(13).and_then(|v| v.parse().ok()).unwrap_or(0), parts: c.get(14).unwrap_or(&"").to_string() })
     }
 }
 
@@ -87,10 +90,11 @@ fn bytes(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| e.to_string())
 }
 /// The triangles and materials of a model file.
-pub fn solid(path: &Path) -> Result<solid::Solid, String> {
+pub fn solid(path: &Path, c: &godot::Cache) -> Result<solid::Solid, String> {
     match path.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str() {
         "fbx" => fbx::solid(&bytes(path)?).map_err(|e| e.into()),
         "glb" | "gltf" => gltf::solid(path),
+        "tscn" => godot::solid(path, c),
         "obj" => Ok(solid::Solid { tris: media::obj_mesh(path)?.into_iter().flat_map(|g| g.1).map(|t| solid::Tri { p: t.map(|p| p.map(|x| x as f32)), uv: [[0.0; 2]; 3], mat: usize::MAX }).collect(), ..Default::default() }),
         _ => Err("no triangles can be read from it".into()),
     }
@@ -101,6 +105,10 @@ pub fn pics(path: &Path, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Pics
     s.mats.iter().map(|m| {
         let t = m.base_tex.as_deref()?;
         if let Some(i) = t.strip_prefix("image:") { return c.inside(path, i.parse().ok()?); }
+        if let Some(r) = t.strip_prefix("res://") {
+            let f = (!r.split('/').any(|x| x == "..")).then(|| godot::root(path, r, c).join(r)).filter(|f| f.is_file());
+            return c.pic(&f.or_else(|| c.texture(pack, t))?);
+        }
         let beside = path.parent()?.join(t);
         // a glTF file says where its pictures are
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf")) && !t.contains("..") && !t.starts_with('/') && beside.is_file() { return c.pic(&beside); }
@@ -110,7 +118,13 @@ pub fn pics(path: &Path, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Pics
 fn shaped(path: &Path, f: Facts, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Facts {
     let pics = pics(path, s, pack, c);
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| solid::shape(s, &pics))) {
-        Ok(Some(o)) => Facts { tags: o.tags().join(" "), print: hex(&o.print), ..f },
+        Ok(Some(o)) => {
+            let mut v = solid::pieces(s, &path.file_stem().unwrap_or_default().to_string_lossy());
+            let more = |v: &mut Vec<String>, n: &[String]| for m in n.iter().take(30) { let m = crate::util::words(m.rsplit(['.', '|']).next().unwrap_or(m)).join(" "); if !m.is_empty() && !v.contains(&m) { v.push(m); } };
+            more(&mut v, &s.morphs);
+            if s.takes.len() > 1 { more(&mut v, &s.takes); }
+            Facts { tags: o.tags().join(" "), print: hex(&o.print), parts: v.join(";"), ..f }
+        }
         _ => f,
     }
 }
@@ -181,9 +195,9 @@ pub fn read(path: &Path, ext: &str, pack: &str, anim: bool, cache: &godot::Cache
             }
         }
         "glb" | "gltf" => gltf::read(path).map(|f| match gltf::solid(path) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
-        "obj" => media::obj(path).map(|f| match solid(path) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
+        "obj" => media::obj(path).map(|f| match solid(path, cache) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
         "tres" | "mat" => surface(path, pack, cache),
-        "tscn" => godot::read(path, cache),
+        "tscn" => godot::read(path, cache).map(|f| match solid(path, cache) { Ok(s) => shaped(path, f, &s, pack, cache), _ => f }),
         _ => media::read(path, ext).map(|f| described(path, ext, f)),
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)) {

@@ -9,7 +9,11 @@ use std::sync::Arc;
 pub struct Tri { pub p: [[f32; 3]; 3], pub uv: [[f32; 2]; 3], pub mat: usize }
 /// Metres, y up. A corner's place on its picture is counted from the picture's top left.
 #[derive(Clone, Debug, Default)]
-pub struct Solid { pub tris: Vec<Tri>, pub mats: Vec<Mat>, pub rigged: bool }
+pub struct Solid {
+    pub tris: Vec<Tri>, pub mats: Vec<Mat>, pub rigged: bool,
+    /// Names of its separate pieces and marked places, of its joints, of its face and body shapes, of the takes in it.
+    pub nodes: Vec<String>, pub joints: Vec<String>, pub morphs: Vec<String>, pub takes: Vec<String>,
+}
 #[derive(Debug, Default)]
 pub struct Shape {
     pub size: [f32; 3],
@@ -18,6 +22,12 @@ pub struct Shape {
     /// How alike its halves are, left to right and front to back.
     pub sides: f32, pub ends: f32,
     pub parts: usize,
+    /// Where its own zero is, and the step its width, height and depth are whole multiples of.
+    pub origin: &'static str, pub grid: f32,
+    /// It can be gone into: walls face inwards too.
+    pub inside: bool,
+    /// Which of a body's shape its joints make, how many joints, face shapes and takes there are.
+    pub human: bool, pub joints: usize, pub morphs: usize, pub takes: usize,
     pub colours: Vec<(&'static str, f32)>,
     pub glass: bool, pub glow: bool, pub rigged: bool, pub mats: usize,
     pub print: [u8; 32],
@@ -118,7 +128,79 @@ pub fn shape(s: &Solid, pics: &[Option<Arc<Pic>>]) -> Option<Shape> {
     let mid = [(lo[0] + hi[0]) / 2.0, (lo[2] + hi[2]) / 2.0];
     for p in &pts { let k = (((p[1] - lo[1]) / size[1].max(1e-9) * 8.0) as usize).min(7); w[k].0 += (p[0] - mid[0]).hypot(p[2] - mid[1]); w[k].1 += 1.0; }
     for k in 0..8 { o[24 + k] = q(w[k].0 / w[k].1.max(1.0) / most * 1.6); }
-    Some(Shape { size, boxy, ways: spread as f32, sides, ends, parts, colours, glass: glass > N / 50, glow: glow > N / 50, rigged: s.rigged, mats: s.mats.len(), print: o })
+    let (origin, grid, inside) = (origin(lo, hi), grid(size), self::inside(s, lo, hi));
+    Some(Shape { origin, grid, inside, human: super::motion::human(s.joints.iter().map(|j| j.as_str())), joints: s.joints.len(), morphs: s.morphs.len(), takes: s.takes.len(), size, boxy, ways: spread as f32, sides, ends, parts, colours, glass: glass > N / 50, glow: glow > N / 50, rigged: s.rigged, mats: s.mats.len(), print: o })
+}
+fn origin(lo: [f32; 3], hi: [f32; 3]) -> &'static str {
+    let most = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f32::max);
+    // 0 at the low side, 1 at the high one; what is far too thin to say counts as the middle
+    let at = [0, 1, 2].map(|k| if hi[k] - lo[k] < most * 0.02 { 0.5 } else { -lo[k] / (hi[k] - lo[k]) });
+    let mid = |x: f32| (x - 0.5).abs() < 0.12;
+    let edge = |x: f32| x.abs() < 0.06 || (x - 1.0).abs() < 0.06;
+    if at.iter().any(|x| !(-0.1..=1.1).contains(x)) { return if at.iter().any(|x| !(-1.0..=2.0).contains(x)) { "far off" } else { "outside it" }; }
+    let flat = [at[0], at[2]];
+    match (flat.map(mid), flat.map(edge), at[1]) {
+        ([true, true], _, y) if y < 0.1 => "middle of its base",
+        ([true, true], _, y) if mid(y) => "its middle",
+        ([true, true], _, y) if y > 0.9 => "middle of its top",
+        (_, [true, true], y) if y < 0.1 => "a corner of its base",
+        (_, _, y) if y < 0.1 && flat.iter().any(|x| edge(*x)) && flat.iter().any(|x| mid(*x)) => "middle of one side of its base",
+        _ => "inside it",
+    }
+}
+/// The largest usual step all three sizes are whole multiples of; thin sides do not count.
+fn grid(size: [f32; 3]) -> f32 {
+    let big: Vec<f32> = size.iter().copied().filter(|x| *x >= 0.9).collect();
+    if big.len() < 2 { return 0.0; }
+    [5.0, 4.0, 3.0, 2.5, 2.0, 1.5, 1.0, 0.5].into_iter().find(|g| big.iter().all(|x| ((x / g).round() * g - x).abs() < 0.012 * g.min(1.0) && x / g > 0.9)).unwrap_or(0.0)
+}
+/// Whether someone could be in it: from points inside, the surfaces around face them.
+fn inside(s: &Solid, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    if hi[1] - lo[1] < 2.0 || hi[0] - lo[0] < 2.0 || hi[2] - lo[2] < 2.0 || s.tris.len() > 60_000 || s.rigged { return false; }
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // files differ in which way round corners run; a closed body's volume tells
+    let mid = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let vol: f32 = s.tris.iter().map(|t| dot(sub(t.p[0], mid), cross(sub(t.p[1], mid), sub(t.p[2], mid)))).sum();
+    let out = if vol < 0.0 { -1.0 } else { 1.0 };
+    let (mut rooms, mut asked) = (0, 0);
+    for k in 0..9 {
+        let f = [0.3, 0.5, 0.7];
+        let o = [lo[0] + (hi[0] - lo[0]) * f[k % 3], lo[1] + (hi[1] - lo[1]).min(3.0) * 0.5, lo[2] + (hi[2] - lo[2]) * f[k / 3]];
+        asked += 1;
+        let (mut facing, mut hits) = (0, 0);
+        for d in [[1.0, 0.013, 0.021], [-1.0, 0.017, 0.011], [0.014, 1.0, 0.019], [0.012, 0.016, 1.0], [0.018, 0.015, -1.0]] {
+            let mut best = (f32::MAX, 0.0);
+            for t in &s.tris {
+                let (e1, e2) = (sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
+                let h = cross(d, e2);
+                let a = dot(e1, h);
+                if a.abs() < 1e-9 { continue; }
+                let v = sub(o, t.p[0]);
+                let u = dot(v, h) / a;
+                if !(0.0..=1.0).contains(&u) { continue; }
+                let q = cross(v, e1);
+                let w = dot(d, q) / a;
+                if w < 0.0 || u + w > 1.0 { continue; }
+                let at = dot(e2, q) / a;
+                if at > 1e-4 && at < best.0 { best = (at, dot(cross(e1, e2), d) * out); }
+            }
+            if best.0 < f32::MAX { hits += 1; if best.1 < 0.0 { facing += 1; } }
+        }
+        if hits >= 4 && facing >= 4 { rooms += 1; }
+    }
+    rooms * 3 >= asked
+}
+/// What its pieces are called, without its own name, numbers and how it was stored.
+pub fn pieces(s: &Solid, name: &str) -> Vec<String> {
+    let own = crate::util::words(name);
+    let mut v: Vec<String> = Vec::new();
+    for n in &s.nodes {
+        let w: Vec<String> = crate::util::words(n.rsplit([':', '|']).next().unwrap_or(n)).into_iter().filter(|w| !own.contains(w) && !crate::util::is_num(w) && !matches!(w.as_str(), "sm" | "sk" | "lod" | "lod0" | "mesh" | "geo" | "geometry" | "root" | "node" | "group" | "grp" | "polysurface" | "pcube" | "null" | "collision" | "convex" | "collider" | "ucx" | "mdl" | "object" | "default" | "scene" | "transform")).collect();
+        let w = w.join(" ");
+        if w.len() > 1 && !v.contains(&w) { v.push(w); }
+    }
+    v.truncate(40);
+    v
 }
 /// How many pieces have no corner in common.
 fn parts(s: &Solid) -> usize {
@@ -146,13 +228,22 @@ impl Shape {
         put(self.boxy < 0.35 && self.ways > 0.8, "rounded");
         put(self.sides > 0.82, "symmetric");
         put(self.rigged, "rigged");
+        put(self.human, "humanoid");
+        put(self.morphs > 0, "morphs");
+        put(self.inside, "interior");
+        put(self.grid >= 1.0 && self.boxy > 0.5, "modular");
         put(self.glass, "glass");
         put(self.glow, "glowing");
         for (c, a) in self.colours.iter().take(3) { put(*a >= 0.18, c); }
         t
     }
     pub fn text(&self) -> String {
-        let mut v = vec![format!("{:.0}% flat faces, halves {:.0}% alike, {} loose parts, {} materials", self.boxy * 100.0, self.sides * 100.0, self.parts, self.mats)];
+        let mut v = vec![format!("{:.0}% flat faces, halves {:.0}% alike, {} loose parts, {} materials", self.boxy * 100.0, self.sides * 100.0, self.parts, self.mats), format!("its zero is at {}", self.origin)];
+        if self.grid > 0.0 && self.boxy > 0.5 { v.push(format!("fits a {} m grid", self.grid)); }
+        if self.inside { v.push("has an inside".into()); }
+        if self.joints > 0 { v.push(format!("{} joints{}", self.joints, if self.human { " of a two-legged body" } else { "" })); }
+        if self.morphs > 0 { v.push(format!("{} face or body shapes", self.morphs)); }
+        if self.takes > 1 { v.push(format!("{} animations in it", self.takes)); }
         let c: Vec<String> = self.colours.iter().take(5).filter(|c| c.1 > 0.04).map(|c| format!("{} {:.0}%", c.0, c.1 * 100.0)).collect();
         if !c.is_empty() { v.push(c.join(", ")); }
         v.join("; ")
@@ -259,7 +350,7 @@ pub mod tests {
     #[test]
     fn shapes_have_words() {
         let t = |s: &Solid| shape(s, &[]).unwrap().tags();
-        assert_eq!(t(&block(1.0, 4.0, 1.0)), ["tall", "boxy", "symmetric", "red"]);
+        assert_eq!(t(&block(1.03, 4.07, 1.03)), ["tall", "boxy", "symmetric", "red"]);
         assert!(t(&block(4.0, 2.0, 0.2)).contains(&"thin"));
         assert!(t(&block(4.0, 0.2, 3.0)).contains(&"flat"));
         assert!(t(&block(8.0, 1.0, 1.0)).contains(&"long"));
@@ -271,6 +362,23 @@ pub mod tests {
         assert!(!t(&half).contains(&"symmetric"), "{:?}", shape(&half, &[]));
         assert_eq!(shape(&half, &[]).unwrap().parts, 2);
         assert!(shape(&Solid::default(), &[]).is_none());
+    }
+    #[test]
+    fn origins_grids_rooms_and_pieces() {
+        let at = |s: &Solid, d: [f32; 3]| { let mut s = s.clone(); for t in &mut s.tris { for p in &mut t.p { for k in 0..3 { p[k] += d[k]; } } } shape(&s, &[]).unwrap().origin };
+        let b = block(5.0, 3.0, 2.5);
+        assert_eq!([at(&b, [0.0; 3]), at(&b, [-2.5, 0.0, -1.25]), at(&b, [-2.5, -1.5, -1.25]), at(&b, [-2.5, 0.0, 0.0]), at(&b, [90.0, 0.0, 0.0])], ["a corner of its base", "middle of its base", "its middle", "middle of one side of its base", "far off"]);
+        assert_eq!((shape(&block(5.0, 2.5, 0.2), &[]).unwrap().grid, shape(&block(5.1, 2.5, 0.2), &[]).unwrap().grid), (2.5, 0.0));
+        // a closed block has no room; with a second skin facing inwards it has
+        let turned = |mut s: Solid, by: bool| { let c = [2.5, 1.5, 1.25]; for t in &mut s.tris { let n = face(t); let out = (0..3).map(|k| n[k] * (t.p[0][k] + t.p[1][k] + t.p[2][k] - 3.0 * c[k])).sum::<f32>() > 0.0; if out != by { t.p.swap(1, 2); } } s };
+        let solid = turned(b.clone(), true);
+        assert!(!shape(&solid, &[]).unwrap().inside);
+        let mut room = turned(block(4.8, 2.8, 2.3), false);
+        for t in &mut room.tris { for p in &mut t.p { *p = [p[0] + 0.1, p[1] + 0.1, p[2] + 0.1]; } }
+        room.tris.extend(solid.tris);
+        assert!(shape(&room, &[]).unwrap().inside);
+        let s = Solid { nodes: ["SM_Veh_Tank_01", "SM_Veh_Tank_01_Turret", "SM_Veh_Tank_01_Wheel_L", "SM_Veh_Tank_01_Wheel_L_02", "Muzzle"].map(String::from).to_vec(), ..Default::default() };
+        assert_eq!(pieces(&s, "SM_Veh_Tank_01"), ["turret", "wheel l", "muzzle"]);
     }
     #[test]
     fn like_shapes_are_near() {

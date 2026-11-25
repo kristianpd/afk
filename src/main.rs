@@ -363,11 +363,11 @@ fn textures(ix: &Index, recs: &[Rec]) -> Cache {
     c
 }
 /// The file of a model its triangles can be read from.
-fn meshed(r: &Rec) -> Option<PathBuf> { ["fbx", "glb", "gltf", "obj"].iter().find_map(|e| built(r, e)) }
+fn meshed(r: &Rec) -> Option<PathBuf> { ["fbx", "glb", "gltf", "tscn", "obj"].iter().find_map(|e| built(r, e)) }
 fn surfaced(r: &Rec) -> Option<PathBuf> { built(r, "tres").or_else(|| built(r, "mat")) }
 fn solid(r: &Rec, c: &Cache) -> Result<(facts::solid::Solid, Vec<Option<std::sync::Arc<art::Pic>>>), String> {
-    let f = meshed(r).ok_or("no fbx, glb, gltf or obj of it to show")?;
-    let s = facts::solid(&f)?;
+    let f = meshed(r).ok_or("no file of it that can be drawn")?;
+    let s = facts::solid(&f, c)?;
     let p = facts::pics(&f, &s, &r.pack, c);
     Ok((s, p))
 }
@@ -611,10 +611,10 @@ fn json(r: &Rec, score: Option<f32>) -> String {
     let f = &r.facts;
     let l = |v: Vec<&str>| v.iter().filter(|s| !s.is_empty()).map(|s| json_str(s)).collect::<Vec<_>>().join(",");
     let paths = full(r);
-    format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"tags\":[{}],\"paths\":[{}]}}",
+    format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"tags\":[{}],\"parts\":[{}],\"paths\":[{}]}}",
         r.id, json_str(&r.kind), json_str(&r.name), json_str(&r.pack), score.map(|s| format!("\"score\":{s:.2},")).unwrap_or_default(), f.size[0], f.size[1], f.size[2], f.tris,
         json_str(&f.colliders), f.lods, f.ms, f.px[0], f.px[1], r.variants, l(r.flags.split(' ').collect()), l(r.builds.split(' ').collect()), l(r.games.split(',').collect()),
-        l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(f.tags.split(' ').collect()), l(paths.iter().map(|s| s.as_str()).collect()))
+        l(r.also.split(',').collect()), l(f.textures.split(';').collect()), l(f.tags.split(' ').collect()), l(f.parts.split(';').collect()), l(paths.iter().map(|s| s.as_str()).collect()))
 }
 /// An id, or an asset's whole name.
 fn named(a: &Args, ix: &Index, w: &str) -> Result<u32, String> {
@@ -664,7 +664,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
         let mut j = json(r, None);
         if matches!(r.kind.as_str(), "ui" | "texture") { if let Some(s) = picture(r).and_then(|p| art::load(&p).ok()).and_then(|p| art::sprite(&p)) { j.pop(); j += &format!(",\"sprite\":{{{}}}}}", s.json()); } }
         if r.kind == "material" { if let Ok((m, _)) = material(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"material\":{}}}", m.json()); } }
-        if r.kind == "model" { if let Some(Ok(s)) = meshed(r).map(|p| facts::solid(&p)) { j.pop(); j += &format!(",\"materials\":[{}]}}", s.mats.iter().map(|m| m.json()).collect::<Vec<_>>().join(",")); } }
+        if r.kind == "model" { if let Some(Ok(s)) = meshed(r).map(|p| facts::solid(&p, &textures(ix, std::slice::from_ref(r)))) { j.pop(); j += &format!(",\"materials\":[{}]}}", s.mats.iter().map(|m| m.json()).collect::<Vec<_>>().join(",")); } }
         let _ = writeln!(out, "{j}");
         return;
     }
@@ -680,6 +680,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if !r.facts.textures.is_empty() { let _ = writeln!(out, "  textures: {}", r.facts.textures.replace(';', ", ")); }
     for p in full(r) { let _ = writeln!(out, "  {p}"); }
     if !r.facts.tags.is_empty() { let _ = writeln!(out, "  tags: {}", r.facts.tags); }
+    if !r.facts.parts.is_empty() { let _ = writeln!(out, "  parts: {}", r.facts.parts.replace(';', ", ")); }
     if matches!(r.kind.as_str(), "ui" | "texture") {
         if let Some(Ok(p)) = picture(r).map(|p| art::load(&p)) { let _ = writeln!(out, "  {}", told(r, &p)); }
     }

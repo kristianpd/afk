@@ -1,6 +1,9 @@
 //! Godot text scenes and the mesh resources they point at, and what is shared while many files are read.
 use crate::art::{self, Pic};
 use super::look;
+use super::mat::Mat;
+use super::res::{self, Surface};
+use super::solid::{Solid, Tri};
 use super::{counted, fbx, mul, Bounds, Facts, ID, M};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -15,6 +18,7 @@ pub struct Cache {
     meant: Mutex<HashMap<(String, String), Option<PathBuf>>>,
     pics: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<Pic>>>>>>,
     guids: Mutex<HashMap<PathBuf, Arc<HashMap<String, PathBuf>>>>,
+    solid: Mutex<HashMap<PathBuf, Arc<Vec<Surface>>>>,
 }
 impl Cache {
     /// The file a model or material means by a texture's name.
@@ -44,6 +48,16 @@ impl Cache {
         let rank = |p: &Path| (!p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")), p.as_os_str().len());
         let m = self.textures.entry(pack.to_string()).or_default();
         if m.get(&stem).is_none_or(|o| rank(o) > rank(&p)) { m.insert(stem, p); }
+    }
+    /// The surfaces of a mesh file. Scenes share them, and one scene often uses one many times.
+    fn surfaces(&self, p: &Path) -> Arc<Vec<Surface>> {
+        if let Some(s) = self.solid.lock().unwrap_or_else(|e| e.into_inner()).get(p) { return s.clone(); }
+        let read = || std::fs::metadata(p).ok().filter(|m| m.len() < 1 << 29).and_then(|_| std::fs::read(p).ok()).and_then(plain).and_then(|b| res::surfaces(&b));
+        let s = Arc::new(read().unwrap_or_default());
+        let mut m = self.solid.lock().unwrap_or_else(|e| e.into_inner());
+        if m.len() > 400 { m.clear(); }
+        m.insert(p.to_path_buf(), s.clone());
+        s
     }
     /// A small copy of a picture. Models share a few, so each is read once.
     pub fn pic(&self, p: &Path) -> Option<Arc<Pic>> { self.kept(p, || art::load(p).ok()) }
@@ -192,6 +206,64 @@ pub fn attr<'a>(head: &'a str, key: &str) -> Option<&'a str> {
 }
 fn quoted(v: &str) -> Option<&str> { v.split('"').nth(1) }
 
+/// The triangles, materials and named pieces of a scene. Meshes are read from the files it points at.
+pub fn solid(path: &Path, c: &Cache) -> Result<Solid, String> {
+    let (mut o, mut mats) = (Solid::default(), HashMap::new());
+    whole(path, c, &ID, 0, &mut o, &mut mats).map_err(|e| e.to_string())?;
+    if o.tris.is_empty() { return Err("no mesh that can be read".into()); }
+    Ok(o)
+}
+fn whole(path: &Path, c: &Cache, by: &M, depth: u32, o: &mut Solid, mats: &mut HashMap<String, usize>) -> std::io::Result<()> {
+    let bytes = std::fs::read(path)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let tags = tags(&text);
+    let ext: HashMap<&str, &str> = tags.iter().filter(|t| t.tag == "ext_resource").filter_map(|t| Some((attr(t.head, "id")?, attr(t.head, "path")?.trim_start_matches("res://")))).collect();
+    let file = |p: &str| (!p.split('/').any(|x| x == "..")).then(|| root(path, p, c).join(p));
+    let mut at = HashMap::<String, M>::new();
+    for t in tags.iter().filter(|t| t.tag == "node") {
+        let (name, parent) = (attr(t.head, "name").unwrap_or(""), attr(t.head, "parent"));
+        let get = |k: &str| t.body.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let mut m = get("transform").and_then(xform).unwrap_or(ID);
+        let key = match parent { None => ".".into(), Some(".") => name.to_string(), Some(p) => format!("{p}/{name}") };
+        m = match parent.and_then(|p| at.get(p)) { Some(w) => mul(w, &m), None => mul(by, &m) };
+        at.insert(key, m);
+        let kind = attr(t.head, "type").unwrap_or("");
+        for (k, v) in &t.body { if k.starts_with("bones/") && k.ends_with("/name") { o.joints.push(v.trim_matches(|c| c == '"' || c == '&').to_string()); o.rigged = true; } }
+        if get("visible") == Some("false") || fbx::is_collision(name) || fbx::lod(name).unwrap_or(0) > 0 { continue; }
+        if matches!(kind, "MeshInstance3D" | "Node3D" | "Marker3D") && o.nodes.len() < 400 { o.nodes.push(name.to_string()); }
+        let id = |v: &str| v.starts_with("ExtResource").then(|| quoted(v)).flatten().and_then(|id| ext.get(id)).copied();
+        if let Some(f) = get("mesh").and_then(id).and_then(file) {
+            for (k, s) in c.surfaces(&f).iter().enumerate() {
+                let own = get(&format!("surface_material_override/{k}")).or(get("material_override")).and_then(id);
+                let mat = match own.map(String::from).or(s.mat.as_ref().map(|m| m.trim_start_matches("res://").to_string())) {
+                    None => usize::MAX,
+                    Some(p) => match mats.get(&p) {
+                        Some(n) => *n,
+                        None => {
+                            let mut r = file(&p).and_then(|f| super::material(&f).ok()).unwrap_or(Mat { base: [0.8, 0.8, 0.8, 1.0], ..Default::default() });
+                            if r.name.is_empty() { r.name = p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".tres").into(); }
+                            o.mats.push(r);
+                            mats.insert(p, o.mats.len() - 1);
+                            o.mats.len() - 1
+                        }
+                    },
+                };
+                for t in s.ix.chunks_exact(3) {
+                    if o.tris.len() > 2_000_000 { return Ok(()); }
+                    let t = [t[0] as usize, t[1] as usize, t[2] as usize];
+                    if t.iter().any(|i| *i >= s.p.len()) { continue; }
+                    let p = t.map(|i| { let q = s.p[i].map(|x| x as f64); [0, 1, 2].map(|r| (m[r][0] * q[0] + m[r][1] * q[1] + m[r][2] * q[2] + m[r][3]) as f32) });
+                    if p.iter().flatten().all(|x| x.is_finite()) { o.tris.push(Tri { p, uv: t.map(|i| s.uv.get(i).copied().unwrap_or([0.0; 2])), mat }); }
+                }
+            }
+        }
+        if let Some(p) = t.head.split_once("instance=ExtResource(").and_then(|(_, v)| quoted(v)).and_then(|id| ext.get(id)) {
+            if o.nodes.len() < 400 { o.nodes.push(name.to_string()); }
+            if p.to_ascii_lowercase().ends_with(".tscn") && depth < 4 { if let Some(f) = file(p) { let _ = whole(&f, c, &m, depth + 1, o, mats); } }
+        }
+    }
+    Ok(())
+}
 struct Out { bb: Bounds, tris: u32, cols: Vec<String>, mats: BTreeSet<String> }
 pub fn read(path: &Path, c: &Cache) -> Result<Facts, String> {
     let o = scene(path, c, 0).map_err(|e| e.to_string())?;

@@ -54,7 +54,15 @@ pub fn mesh(path: &Path) -> Result<Vec<(String, Vec<[[f64; 3]; 3]>)>, String> {
 pub fn solid(path: &Path) -> Result<Solid, String> {
     let b = std::fs::read(path).map_err(|e| e.to_string())?;
     let (g, mats, rigged) = triangles(&b, path).ok_or("not readable as glTF")?;
-    Ok(Solid { tris: g.into_iter().flat_map(|g| g.1).collect(), mats, rigged })
+    let mut o = Solid { tris: g.into_iter().flat_map(|g| g.1).collect(), mats, rigged, ..Default::default() };
+    if let Some((j, _)) = split(&b) {
+        let joint: std::collections::HashSet<usize> = j.list("skins").iter().flat_map(|s| s.list("joints")).filter_map(|x| x.num()).map(|x| x as usize).collect();
+        let name = |x: &Json| x.get("name").and_then(|s| s.str()).unwrap_or("").to_string();
+        for (i, n) in j.list("nodes").iter().enumerate().take(5000) { if joint.contains(&i) { o.joints.push(name(n)); } else { o.nodes.push(name(n)); } }
+        o.morphs = j.list("meshes").iter().filter_map(|m| m.get("extras")).flat_map(|e| e.list("targetNames")).filter_map(|x| x.str()).map(String::from).collect();
+        o.takes = j.list("animations").iter().map(name).collect();
+    }
+    Ok(o)
 }
 /// The text of a glTF file, and the binary part that came with it.
 fn split(b: &[u8]) -> Option<(Json, &[u8])> {

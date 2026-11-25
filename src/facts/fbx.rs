@@ -437,7 +437,8 @@ pub fn motion(b: &[u8]) -> Option<(Motion, Vec<String>)> {
 pub fn solid(b: &[u8]) -> Result<Solid, &'static str> { Ok(whole(&scene(b)?)) }
 /// The names of its materials, and what it says of them.
 fn whole(s: &Scene) -> Solid {
-    let mut o = Solid { tris: Vec::new(), mats: s.mats.clone(), rigged: !s.skin.is_empty() };
+    let of = |keep: &dyn Fn(&[u8]) -> bool| { let mut v: Vec<(i64, String)> = s.models.iter().filter(|(m, _)| s.sort.get(m).is_some_and(|t| keep(t))).map(|(m, x)| (*m, x.0.clone())).collect(); v.sort(); v.into_iter().map(|x| x.1).collect::<Vec<_>>() };
+    let mut o = Solid { tris: Vec::new(), mats: s.mats.clone(), rigged: !s.skin.is_empty(), nodes: of(&|t| t == b"Mesh" || t == b"Null"), joints: of(&|t| t == b"LimbNode"), morphs: s.morphs.clone(), takes: s.takes.clone() };
     for (g, m) in s.draw() {
         let (geo, w, uses) = (&s.geo[&g], s.place(m), s.uses.get(&m));
         let (mut poly, mut face): (Vec<(usize, usize)>, usize) = (Vec::new(), 0);
