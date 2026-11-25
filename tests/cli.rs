@@ -641,10 +641,20 @@ fn carried(b: &Box_, at: &str) {
 fn a_unity_project_is_carried_to_godot() {
     let b = Box_::new("migrate");
     for (g, p, c, n) in unity_project() { b.put(&format!("u/{p}"), &c); b.put(&format!("u/{p}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n{n}").as_bytes()); }
+    b.put("u/Assets/Models/Man.fbx", &fixture::man());
+    b.put("u/Assets/Models/Man.fbx.meta", format!("fileFormatVersion: 2\nguid: {}\n", "ab".repeat(16)).as_bytes());
+    b.put("u/Assets/Prefabs/Guard.prefab", format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: Guard\n--- !u!4 &2\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_Father: {{fileID: 0}}\n--- !u!137 &3\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Enabled: 1\n  m_Materials:\n  - {{fileID: 2100000, guid: {PAINT}, type: 2}}\n  m_Mesh: {{fileID: 4300000, guid: {}, type: 3}}\n", "ab".repeat(16)).as_bytes());
+    b.put("u/Assets/Prefabs/Guard.prefab.meta", format!("fileFormatVersion: 2\nguid: {}\n", "bc".repeat(16)).as_bytes());
     let before = std::fs::read_dir(b.dir.join("u/Assets")).unwrap().count();
     let o = b.ok(&["migrate", "../u", "../out", "--to", "godot"]);
-    assert!(o.contains("from Unity:") && o.contains("1 models") && o.contains("1 prefabs") && o.contains("1 scenes"), "{o}");
+    assert!(o.contains("from Unity:") && o.contains("2 models") && o.contains("2 prefabs") && o.contains("1 scenes"), "{o}");
     carried(&b, "out");
+    // the pieces of a character where Godot puts them: the skeleton under the node its bones hang from, what hangs on a bone in a holder
+    let guard = std::fs::read_to_string(b.dir.join("out/Prefabs/Guard.tscn")).unwrap();
+    for (n, up, said) in [("Body", "Man/Skeleton3D", "surface_material_override/0 = "), ("Hat_big", "Man/Skeleton3D/Hat_big", "visible = false"), ("Plume", "Man/Skeleton3D/Hat_big/Hat_big", "visible = false"), ("Post", "Man", "visible = false")] { assert!(guard.contains(&format!("[node name=\"{n}\" parent=\"Man_rig/{up}\"]\n{said}")), "{n}: {guard}"); }
+    // its nodes keep their names, whatever they end in
+    let note = std::fs::read_to_string(b.dir.join("out/Models/Man.fbx.import")).unwrap();
+    assert!(note.contains("nodes/use_name_suffixes=false\nnodes/use_node_type_suffixes=false\n"), "{note}");
     assert_eq!(std::fs::read_dir(b.dir.join("u/Assets")).unwrap().count(), before);
     // an older editor's files: a prefab notes itself, and what is held goes by other names
     for (g, p, c, n) in unity_project() {

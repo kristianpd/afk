@@ -299,6 +299,14 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
     Ok(Scene { geo, models, parent, inst, skin, unit, z_up, ms, textures, mats, uses, sort, morphs, takes, curves })
 }
 impl Scene {
+    /// A node and what it lies in, from the top.
+    fn line(&self, m: i64) -> Vec<i64> {
+        let (mut l, mut at) = (vec![m], m);
+        while let Some(q) = self.parent.get(&at).filter(|_| l.len() < 60) { l.push(*q); at = *q; }
+        l.reverse();
+        l
+    }
+    fn joint(&self, m: i64) -> bool { self.sort.get(&m).is_some_and(|t| t == b"LimbNode") }
     fn nm(&self, m: &i64) -> &str { self.models[m].0.as_str() }
     fn place(&self, m: i64) -> M {
         let d = &self.models[&m].1;
@@ -491,14 +499,31 @@ fn drawn(s: &Scene, g: i64, m: i64, out: &mut Vec<Tri>) {
 }
 
 /// One mesh of a file: the names from the top down to it, the materials it uses in order, whether bones move it.
-pub struct Piece { pub path: Vec<String>, pub mesh: String, pub mats: Vec<String>, pub skinned: bool, pub scale: [f64; 3], pub tris: Vec<[[f32; 3]; 3]> }
+/// `bone` is how far along its path the last bone is, if it hangs on one; `rig` how many of its path lie above the skeleton that moves it.
+pub struct Piece { pub path: Vec<String>, pub bone: Option<usize>, pub rig: Option<Vec<String>>, pub mesh: String, pub mats: Vec<String>, pub skinned: bool, pub scale: [f64; 3], pub tris: Vec<[[f32; 3]; 3]> }
+impl Piece {
+    /// Where Godot puts it: what bones move lies in their skeleton, what hangs on one in a holder of its own name there.
+    pub fn at(&self) -> Vec<String> {
+        let Some(rig) = &self.rig else { return self.path.clone() };
+        let own = match self.bone { _ if self.skinned => &self.path[self.path.len() - 1..], Some(k) => &self.path[k + 1..], None => return self.path.clone() };
+        let holder = if self.skinned { &[] } else { &own[..1] };
+        [rig, ["Skeleton3D".to_string()].as_slice(), holder, own].concat()
+    }
+}
 /// Every mesh of a file with its triangles as they lie in it (not placed, in metres), whether its z points up, and its unit in metres.
 pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool, f64), &'static str> {
     let s = scene(b)?;
     let out = s.inst.iter().map(|(g, m)| {
-        let (mut path, mut at) = (vec![s.nm(m).to_string()], *m);
-        while let Some(q) = s.parent.get(&at).filter(|_| path.len() < 60) { path.push(s.nm(q).to_string()); at = *q; }
-        path.reverse();
+        let line = s.line(*m);
+        let path: Vec<String> = line.iter().map(|q| s.nm(q).to_string()).collect();
+        let bone = line[..line.len() - 1].iter().rposition(|q| s.joint(*q));
+        // the skeleton stands where the topmost of its bones hang
+        let tops: Vec<Vec<i64>> = match s.skin.get(g) {
+            Some(b) => b.iter().map(|b| s.line(b.model)).collect(),
+            None => bone.map(|k| line[..=k].to_vec()).into_iter().collect(),
+        };
+        let rig = tops.into_iter().map(|l| { let mut n = l.len() - 1; while n > 0 && s.joint(l[n - 1]) { n -= 1; } l[..n].to_vec() })
+            .reduce(|a, b| a.iter().zip(&b).take_while(|x| x.0 == x.1).map(|x| *x.0).collect()).map(|l| l.iter().map(|q| s.nm(q).to_string()).collect());
         let geo = &s.geo[g];
         let at = |i: usize| [0, 1, 2].map(|k| (geo.v.get(i.saturating_mul(3).saturating_add(k)).copied().unwrap_or(0.0) * s.unit) as f32);
         let (mut tris, mut poly) = (Vec::new(), Vec::new());
@@ -509,7 +534,7 @@ pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool, f64), &'static str> {
             poly.clear();
         }
         let scale = s.models.get(m).and_then(|x| x.1.get(b"Lcl Scaling".as_slice())).and_then(|v| v.get(..3)?.try_into().ok()).unwrap_or([1.0; 3]);
-        Piece { path, scale, mesh: geo.name.clone(), tris, mats: s.uses.get(m).into_iter().flatten().filter_map(|k| s.mats.get(*k)).map(|m| m.name.clone()).collect(), skinned: s.skin.contains_key(g) }
+        Piece { path, bone, rig, scale, mesh: geo.name.clone(), tris, mats: s.uses.get(m).into_iter().flatten().filter_map(|k| s.mats.get(*k)).map(|m| m.name.clone()).collect(), skinned: s.skin.contains_key(g) }
     }).collect();
     Ok((out, s.z_up, s.unit))
 }

@@ -71,11 +71,26 @@ fn boxed(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool, mats: &[&'stat
         top[1].2.push(Nd("Material", vec![V::L(20 + k as i64), V::S(m), V::S("")], vec![]));
         top[2].2.push(Nd("C", vec![V::S("OO"), V::L(20 + k as i64), V::L(2)], vec![]));
     }
+    file(&top, big, zip)
+}
+fn file(top: &[Nd], big: bool, zip: bool) -> Vec<u8> {
     let mut o = b"Kaydara FBX Binary  \0\x1a\0".to_vec();
     o.extend((if big { 7500u32 } else { 7400 }).to_le_bytes());
-    for n in &top { put(&mut o, n, big, zip); }
+    for n in top { put(&mut o, n, big, zip); }
     o.extend(vec![0; 64]);
     o
+}
+/// A body that two bones move, under a node of its own; a hat on the upper bone with a plume on it, and a post that hangs on none.
+pub fn man() -> Vec<u8> {
+    let geo = |id: i64| Nd("Geometry", vec![V::L(id), V::S("g"), V::S("Mesh")], vec![Nd("Vertices", vec![V::Ds(vec![0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 100.0, 0.0])], vec![]), Nd("PolygonVertexIndex", vec![V::Is(vec![0, 1, -3])], vec![])]);
+    let model = |id: i64, n: &'static str, t: &'static str| Nd("Model", vec![V::L(id), V::S(n), V::S(t)], vec![]);
+    let bone = |id: i64, v: Vec<i32>| Nd("Deformer", vec![V::L(id), V::S(""), V::S("Cluster")], vec![Nd("Weights", vec![V::Ds(vec![1.0; v.len()])], vec![]), Nd("Indexes", vec![V::Is(v)], vec![])]);
+    let ties = [(10, 1), (11, 5), (12, 6), (13, 7), (1, 2), (3, 2), (4, 3), (5, 4), (6, 5), (7, 2), (20, 10), (21, 20), (22, 20), (3, 21), (4, 22)];
+    file(&[
+        Nd("Objects", vec![], vec![geo(10), geo(11), geo(12), geo(13), model(1, "Body", "Mesh"), model(2, "Man", "Null"), model(3, "Hip", "LimbNode"), model(4, "Neck", "LimbNode"), model(5, "Hat.big", "Mesh"), model(6, "Plume", "Mesh"), model(7, "Post", "Mesh"),
+            Nd("Deformer", vec![V::L(20), V::S(""), V::S("Skin")], vec![]), bone(21, vec![0, 1]), bone(22, vec![2])]),
+        Nd("Connections", vec![], ties.iter().map(|(a, z)| Nd("C", vec![V::S("OO"), V::L(*a), V::L(*z)], vec![])).collect()),
+    ], true, true)
 }
 
 /// A silent 8 kHz 16-bit mono WAV.

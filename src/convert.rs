@@ -258,8 +258,8 @@ impl Job {
         match self.to {
             To::Godot => {
                 let list: Vec<String> = ties.iter().map(|(n, p)| format!("\"{}\": {{\n\"use_external/enabled\": true,\n\"use_external/fallback_path\": \"{q}\",\n\"use_external/path\": \"{q}\"\n}}", n.replace(['"', '\\'], ""), q = self.res(p))).collect();
-                let t = format!("[remap]\n\nimporter=\"scene\"\nimporter_version=1\ntype=\"PackedScene\"\n\n[deps]\n\nsource_file=\"{}\"\n\n[params]\n\n_subresources={{\n\"materials\": {{\n{}\n}}{}\n}}\nfbx/importer=0\n", self.res(at), list.join(",\n"), if meshes.is_empty() { String::new() } else { format!(",\n\"meshes\": {{\n{}\n}}", meshes.iter().map(|(n, p)| format!("\"{}\": {{\n\"save_to_file/enabled\": true,\n\"save_to_file/path\": \"{}\"\n}}", n.replace(['"', '\\'], ""), self.res(p))).collect::<Vec<_>>().join(",\n")) });
-                if !ties.is_empty() || !meshes.is_empty() { self.write(&format!("{at}.import"), t.as_bytes())?; }
+                let t = format!("[remap]\n\nimporter=\"scene\"\nimporter_version=1\ntype=\"PackedScene\"\n\n[deps]\n\nsource_file=\"{}\"\n\n[params]\n\nnodes/use_name_suffixes=false\nnodes/use_node_type_suffixes=false\n_subresources={{\n\"materials\": {{\n{}\n}}{}\n}}\nfbx/importer=0\n", self.res(at), list.join(",\n"), if meshes.is_empty() { String::new() } else { format!(",\n\"meshes\": {{\n{}\n}}", meshes.iter().map(|(n, p)| format!("\"{}\": {{\n\"save_to_file/enabled\": true,\n\"save_to_file/path\": \"{}\"\n}}", n.replace(['"', '\\'], ""), self.res(p))).collect::<Vec<_>>().join(",\n")) });
+                self.write(&format!("{at}.import"), t.as_bytes())?;
             }
             To::Unity => {
                 let list: String = ties.iter().map(|(n, p)| format!("  - first:\n      type: UnityEngine:Material\n      assembly: UnityEngine.CoreModule\n      name: {}\n    second: {{fileID: 2100000, guid: {}, type: 2}}\n", yaml(n), self.guid(p))).collect();

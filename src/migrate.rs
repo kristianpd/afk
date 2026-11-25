@@ -873,8 +873,9 @@ impl<'a> Writer<'a> {
             let mut used: HashMap<usize, &(i64, Vec<Ref>, bool)> = HashMap::new();
             for s in &v { if let Some(i) = m.ids.get(&s.0) { used.insert(*i, s); } }
             for (i, p) in m.pieces.iter().enumerate() {
-                let n = node(p.path.last().map_or("", |x| x));
-                let up = if m.pieces.iter().any(|p| p.skinned) { format!("{path}/Skeleton3D") } else { path.clone() };
+                let mut at: Vec<String> = p.at().iter().map(|x| node(x)).collect();
+                let n = at.pop().unwrap_or_default();
+                let up = at.iter().fold(path.clone(), |u, x| u + "/" + x);
                 let mut o = String::new();
                 match used.get(&i) { Some(s) if s.2 => o += &self.over(c, &s.1, &p.mats, &m.ties), _ => o += "visible = false\n" }
                 if !o.is_empty() { self.head(&n, "", Some(&up)); self.text += &o; }
