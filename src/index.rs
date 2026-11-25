@@ -136,9 +136,10 @@ fn bare(s: &str) -> String {
     let low = s.to_lowercase();
     ["sm_", "sk_"].iter().find_map(|p| low.strip_prefix(p)).unwrap_or(&low).to_string()
 }
-/// Numbered variants are one design: `Barrel_01`, `Barrel_02` -> `barrel`.
-fn design(name: &str) -> String {
-    let w: Vec<String> = crate::util::words(&bare(name)).into_iter().collect();
+/// Numbered variants are one design: `Barrel_01`, `Barrel_02` -> `barrel`. So are a sprite's finishes: `Flag_Clean`, `Flag_Outline`.
+fn design(name: &str, kind: &str) -> String {
+    let mut w: Vec<String> = crate::util::words(&bare(name)).into_iter().collect();
+    if kind == "ui" { while w.len() > 2 && w.last().is_some_and(|x| is_num(x) || words::FINISH.contains(&x.as_str())) { w.pop(); } }
     let keep: Vec<&str> = w.iter().map(|s| s.as_str()).filter(|s| !is_num(s) && *s != "preset").collect();
     if keep.is_empty() { bare(name) } else { keep.join(" ") }
 }
@@ -293,7 +294,7 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known) -> Res
     let mut variants: HashMap<String, u32> = HashMap::new();
     let mut states: HashMap<String, [bool; 2]> = HashMap::new();
     let mut in_game: HashMap<String, Vec<&str>> = HashMap::new();
-    let dkey: Vec<String> = groups.iter().map(|g| format!("{}\0{}\0{}", g.pack, g.kind, design(&g.name))).collect();
+    let dkey: Vec<String> = groups.iter().map(|g| format!("{}\0{}\0{}", g.pack, g.kind, design(&g.name, g.kind))).collect();
     let split: Vec<(String, bool)> = groups.iter().map(|g| {
         let w = crate::util::words(&bare(&g.name));
         let (b, k): (Vec<_>, Vec<_>) = w.into_iter().filter(|x| !is_num(x)).partition(|x| words::BROKEN.contains(&x.as_str()));
@@ -487,7 +488,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
             });
             for w in ws.iter() { add(&mut post, w, n, PACK); }
         }
-        let key = format!("{}\0{}\0{}", r.pack, r.kind, design(&r.name));
+        let key = format!("{}\0{}\0{}", r.pack, r.kind, design(&r.name, &r.kind));
         let dn = designs.len() as u32;
         let d = *designs.entry(key).or_insert(dn);
         let k = KINDS.iter().position(|k| *k == r.kind).unwrap_or(0) as u32;
@@ -543,8 +544,10 @@ mod tests {
         assert_eq!(stem("SM_Tower_01_Collision.fbx"), ("SM_Tower_01".into(), true));
         assert_eq!(stem("UCX_Tower.fbx"), ("Tower".into(), true));
         assert_eq!(bare("SM_Tower"), bare("tower"));
-        assert_eq!(design("SM_Barrel_02"), "barrel");
-        assert_ne!(design("SM_Barrel_Destroyed_02"), "barrel");
+        assert_eq!(design("SM_Barrel_02", "model"), "barrel");
+        assert_eq!(design("ICON_Flag_01_Clean", "ui"), design("ICON_Flag_02_Outline", "ui"));
+        assert_ne!(design("SM_Door_Clean", "model"), design("SM_Door", "model"));
+        assert_ne!(design("SM_Barrel_Destroyed_02", "model"), "barrel");
     }
     #[test]
     fn kinds() {

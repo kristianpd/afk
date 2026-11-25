@@ -9,7 +9,7 @@ pub const SHORT: &[(&str, &str)] = &[
     ("at", "anti tank"), ("heli", "helicopter"), ("ps", "playstation"), ("xb", "xbox"), ("kb", "keyboard"), ("msg", "message"),
     ("emot", "emote"), ("loco", "locomotion"), ("att", "attachment"), ("acc", "accessory"), ("mil", "military"), ("int", "interior"),
     ("ext", "exterior"), ("lg", "large"), ("sml", "small"), ("med", "medium"), ("rnd", "round"), ("veg", "vegetation"),
-    ("grnd", "ground"), ("dmg", "damaged"), ("masc", "masculine"), ("femn", "feminine"), ("femme", "feminine"), ("sig", "signal"),
+    ("grnd", "ground"), ("dmg", "damaged"), ("masc", "masculine"), ("femn", "feminine"), ("femme", "feminine"), ("sig", "signal"), ("lt", "left trigger"), ("rt", "right trigger"), ("lb", "left bumper"), ("rb", "right bumper"),
 ];
 
 /// Words that stand for each other, in singular.
@@ -36,7 +36,7 @@ pub const GROUPS: &[&str] = &[
     "engine motor", "wind breeze", "rain storm", "fire flame", "smoke fog", "water sea ocean", "river stream", "snow ice", "sand desert dune",
     "monster creature", "zombie undead", "robot mech droid", "spaceship starship", "castle fortress keep", "church chapel", "grave tombstone gravestone",
     "farm barn", "cow cattle", "dog hound", "bird crow", "computer pc terminal console", "screen monitor display tv", "cover sandbag barrier",
-    "controller gamepad", "beep bleep", "tarp cloth canvas", "bag sack backpack", "vent duct", "tyre tire wheel", "billboard hoarding", "poster banner",
+    "controller gamepad", "bumper shoulder lb rb l1 r1", "lt rt l2 r2", "thumbstick joystick stick analog", "beep bleep", "tarp cloth canvas", "bag sack backpack", "vent duct", "tyre tire wheel", "billboard hoarding", "poster banner",
     "flag banner", "tower mast", "airfield airport runway", "dock pier port jetty harbor harbour", "factory industrial plant", "office skyscraper highrise",
     "apartment flat tenement", "hospital clinic", "police cop swat", "school classroom", "village town", "medieval fantasy knight", "scifi space futuristic",
     "postapocalyptic apocalypse wasteland", "ui menu interface", "sound audio", "armored armoured", "color colour", "gray grey", "ak rifle", "cliff mountain hill",
@@ -44,6 +44,8 @@ pub const GROUPS: &[&str] = &[
 
 /// Words that say a thing is the broken version of something.
 pub const BROKEN: &[&str] = &["destroyed", "damaged", "broken", "wreck", "wrecked", "burnt", "burned", "ruined", "crashed", "dmg"];
+/// Ways one sprite is finished; the drawing under it is the same.
+pub const FINISH: &[&str] = &["clean", "underlay", "stroke", "outline", "outlined", "shadow", "glow"];
 pub const STOP: &[&str] = &["a", "an", "the", "of", "for", "on", "in", "and", "or", "with", "to", "at", "by", "from", "some", "any", "my", "that", "is", "it", "as"];
 /// Folder words that say how files are stored, not what they are.
 pub const FOLDERS: &[&str] = &["assets", "models", "model", "fbx", "obj", "prefabs", "prefab", "meshes", "mesh", "source", "sourcefiles", "files",

@@ -179,7 +179,10 @@ impl Index {
             if !keep(&row, f, kind) || pack.as_ref().is_some_and(|p| !p.contains(&r)) || f.hide.contains(&r) { continue; }
             let k = row.bits & 15;
             let minor = kind.is_none() && matches!(KINDS[k as usize], "texture" | "material" | "scene" | "font");
-            let order = s + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if f.like.contains(&r) { 0.08 } else { 0.0 };
+            // a flat card is seldom what is meant by the name of a thing
+            let long = row.size.iter().copied().fold(0.0, f32::max);
+            let card = row.tris > 0 && row.tris <= 16 && long > 0.0 && row.size.iter().any(|x| *x < long * 0.002);
+            let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if f.like.contains(&r) { 0.08 } else { 0.0 };
             let e = best.entry(row.design).or_insert((f32::MIN, 0.0, 0));
             if order > e.0 + 1e-6 || ((order - e.0).abs() <= 1e-6 && r < e.2) { *e = (order, s, r); }
         }

@@ -330,3 +330,28 @@ fn still_things_get_one_shape_or_their_own_triangles() {
     assert_eq!(s.split("PackedVector3Array(").nth(1).unwrap().split(')').next().unwrap().split(',').count(), 36 * 9);
     assert!(b.ok(&["collider", "steps.obj", "--still", "--json"]).contains("\"mesh\":{\"points\":[["));
 }
+
+#[test]
+fn finishes_fold_cards_sink_and_long_packs_are_summed_up() {
+    let b = Box_::new("fold");
+    for f in ["Clean", "Underlay", "Outline"] { b.put(&format!("lib/ui/hud-pack/Icons/ICON_Flag_{f}.png"), &fixture::frame_png(20 + f.len() as u32, 20, 3)); }
+    b.put("lib/models/air-pack/FBX/Plane_Card.fbx", &fixture::cube(900.0, 0.1, 900.0, 1.0, true, true));
+    b.put("lib/models/air-pack/FBX/Small_Plane_01.fbx", &fixture::cube(800.0, 300.0, 900.0, 1.0, true, true));
+    let pad = fixture::frame_png(32, 32, 5);
+    for p in ["aa-pack", "zz-pack"] { b.put(&format!("lib/ui/{p}/Input/ICON_Pad_LB.png"), &pad); }
+    for i in 0..400 { b.put(&format!("lib/ui/big-pack/Set{}/ICON_Thing_{}_Name.png", i % 3, (b'a' + (i % 26) as u8) as char).replace("_Name", &format!("_{}x", "q".repeat(1 + i / 26))), &fixture::frame_png(16, 16, 1 + (i % 5) as u32)); }
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "flag", "-k", "ui"]);
+    assert!(o.matches("ICON_Flag").count() == 1 && o.contains("3 variants"), "{o}");
+    assert_eq!(b.ok(&["sheet", "flag", "--variants", "--brief", "-o", "f.png"]).matches("ICON_Flag").count(), 3);
+    let o = b.ok(&["find", "plane", "-k", "model"]);
+    assert!(o.lines().nth(1).unwrap().contains("Small_Plane_01"), "{o}");
+    let o = b.ok(&["find", "left bumper", "-p", "zz pack"]);
+    assert!(o.contains("ICON_Pad_LB  zz-pack"), "the pack that was asked for is the one named: {o}");
+    let o = b.ok(&["list", "big-pack"]);
+    assert!(o.contains("too many to name") && o.contains("Set0: ") && o.len() < 2000, "{o}");
+    assert!(b.ok(&["list", "big-pack", "set1"]).contains("Thing"));
+    let o = b.ok(&["sheet", "-p", "big", "--variants", "-o", "g.png"]);
+    assert!(o.starts_with(&format!("{} more than fit", o.split(' ').next().unwrap())), "{o}");
+}

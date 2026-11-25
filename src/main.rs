@@ -35,7 +35,7 @@ const HELP: &str = "afk, the asset finder kit
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here)
   afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites and textures, and what each can be used as
       -p PACK     everything in a pack (--from 97 for the next page)     --variants  every variant of what is found
-      --on dark|mid|light|check|FILE.png   what to draw them over     --cell 160
+      --on dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
@@ -65,7 +65,7 @@ impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", o => o }.to_string();
         let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like"];
-        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants"];
+        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -211,7 +211,8 @@ fn draw(a: &Args, recs: &[Rec], out: &mut String) -> Result<(), String> {
     }, |i, g| got[i] = g);
     let mut tiles = Vec::new();
     for (i, (r, (p, t))) in recs.iter().zip(got).enumerate() {
-        let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r));
+        if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).collect::<Vec<_>>().join(", ")); }
+        else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
         tiles.push((format!("{:08x}", r.id), p));
     }
     let cols = (1600 / (cell + 6)).max(1);
@@ -251,10 +252,10 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     rows.retain(|r| seen.insert(*r));
     let from: usize = a.get("from").map(|s| s.parse().ok().filter(|n| *n > 0).ok_or("--from takes a number from 1")).transpose()?.unwrap_or(1) - 1;
     let left = rows.len().saturating_sub(from + PAGE);
-    let recs: Vec<Rec> = rows.into_iter().skip(from).take(PAGE).map(|r| ix.rec(r)).collect();
+    let recs: Vec<Rec> = rows.into_iter().skip(from).take(PAGE).map(|r| asked(a, ix.rec(r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
+    if left > 0 { let _ = writeln!(out, "{left} more than fit on one sheet: --from {} for the next", from + PAGE + 1); }
     draw(a, &recs, out)?;
-    if left > 0 { let _ = writeln!(out, "{left} more: --from {}", from + PAGE + 1); }
     Ok(())
 }
 fn board(a: &Args, out: &mut String) -> Result<(), String> {
@@ -337,12 +338,20 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
         }
         let head = match r.verdict { "none" if r.hits.is_empty() => "nothing matches".into(), "none" => "no good match; closest:".into(), v => format!("{v} match, {} designs", r.designs) };
         let _ = writeln!(out, "{}# {q}: {head}{}", if i > 0 { "\n" } else { "" }, if r.unknown.is_empty() { String::new() } else { format!("  (no asset has: {})", r.unknown.join(", ")) });
-        for h in &r.hits { let _ = writeln!(out, "{}", line(&ix.rec(h.rec))); }
+        for h in &r.hits { let _ = writeln!(out, "{}", line(&asked(a, ix.rec(h.rec)))); }
     }
     if a.on("json") { out.push_str("]\n"); }
     Ok(if any { 0 } else { 1 })
 }
 
+/// A file shipped in several packs is listed under one; when a pack was asked for, under that one.
+fn asked(a: &Args, mut r: Rec) -> Rec {
+    let Some(p) = a.get("pack") else { return r };
+    let want: Vec<String> = util::words(p).iter().map(|w| singular(w)).collect();
+    let is = |p: &str| { let have: Vec<String> = util::words(p).iter().map(|w| singular(w)).collect(); want.iter().all(|w| have.contains(w)) };
+    if !is(&r.pack) { if let Some(o) = r.also.split(',').find(|o| is(o)).map(String::from) { r.pack = o; } }
+    r
+}
 fn metres(f: &facts::Facts) -> Option<String> {
     if f.size == [0.0; 3] { return None; }
     let n = |x: f32| if x >= 10.0 { format!("{x:.0}") } else if x >= 0.1 { format!("{x:.1}") } else { format!("{x:.2}") };
@@ -483,7 +492,16 @@ fn list(a: &Args, out: &mut String) -> Result<(), String> {
     }
     let total: usize = by.values().map(|v| v.len()).sum();
     let _ = writeln!(out, "# {pack}: {total} designs");
+    // a long one is cut to its folders; a folder's words give the rest
+    let short = a.words.len() == 1 && by.values().flatten().map(|x| x.1.name.len()).sum::<usize>() > 6000;
+    if short { let _ = writeln!(out, "too many to name; afk list {pack} FOLDER for one of these"); }
     for (place, v) in by {
+        if short {
+            let mut eg: Vec<&str> = Vec::new();
+            for x in v.iter().step_by((v.len() / 4).max(1)).take(4) { eg.push(&x.1.name); }
+            let _ = writeln!(out, "{place}: {} designs, {} files, such as {}", v.len(), v.iter().map(|x| x.2).sum::<u32>(), eg.join(", "));
+            continue;
+        }
         let items: Vec<String> = v.iter().map(|(_, r, n)| {
             let nm = r.name.trim_start_matches("SM_").trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
             let mut s = if nm.is_empty() { r.name.clone() } else { nm.to_string() };
