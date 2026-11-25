@@ -44,6 +44,14 @@ impl Pic {
     }
 }
 
+/// A small copy made of the picture's own points, so a chart's colours stay what they are.
+pub fn points(p: &Pic, side: usize) -> Pic {
+    if p.w <= side && p.h <= side { return p.clone(); }
+    let (w, h) = (p.w.min(side), p.h.min(side));
+    let mut o = Pic::new(w, h, [0; 4]);
+    for y in 0..h { for x in 0..w { o.px[y * w + x] = p.px[(y * 2 + 1) * p.h / (h * 2) * p.w + (x * 2 + 1) * p.w / (w * 2)]; } }
+    o
+}
 pub fn load(p: &Path) -> Result<Pic, String> {
     let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
     let is_tga = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga"));

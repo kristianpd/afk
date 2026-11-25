@@ -251,11 +251,20 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         eprintln!("{} files to measure; stopping loses nothing, run `afk index` again to carry on", todo.len());
         let t2 = Instant::now();
         let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&fpath).map_err(|e| e.to_string())?;
-        let cache = godot::Cache::default();
+        let mut cache = godot::Cache::default();
+        let mut pack = vec![""; files.len()];
+        for g in &groups { for i in &g.files { pack[*i] = &g.pack; } }
+        for (i, f) in files.iter().enumerate() {
+            let Some((base, e)) = f.rel.rsplit('/').next().unwrap_or("").rsplit_once('.') else { continue };
+            if !matches!(e.to_ascii_lowercase().as_str(), "png" | "tga") { continue; }
+            let k = (pack[i].to_string(), base.to_lowercase());
+            let better = cache.textures.get(&k).is_none_or(|o| (o.extension().is_some_and(|x| x.eq_ignore_ascii_case("tga")), o.as_os_str().len()) > (e.eq_ignore_ascii_case("tga"), src[f.src].path.join(&f.rel).as_os_str().len()));
+            if better { cache.textures.insert(k, src[f.src].path.join(&f.rel)); }
+        }
         let (mut buf, mut done, mut last) = (String::new(), 0usize, Instant::now());
         par(&todo, threads().max(8) * 2, |i| {
             let f = &files[*i];
-            facts::read(&src[f.src].path.join(&f.rel), &ext(&f.rel).unwrap_or("").to_ascii_lowercase(), &cache)
+            facts::read(&src[f.src].path.join(&f.rel), &ext(&f.rel).unwrap_or("").to_ascii_lowercase(), pack[*i], &cache)
         }, |k, r| {
             let f = &files[todo[k]];
             buf.push_str(&format!("{}\t{}\t{}\t{}\n", key(f), f.size, f.mtime, r.line()));
@@ -318,6 +327,8 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known) -> Res
         if src[g.src].game && library.contains(&lib_key) { continue; }
         let mut paths: Vec<&File> = g.files.iter().map(|f| &files[*f]).collect();
         paths.sort_by_key(|f| (rank(&f.rel), f.rel.len()));
+        // an engine keeps skeletons, shapes and more in the same kind of file as materials
+        if g.kind == "material" && paths.iter().all(|f| known.get(&format!("{}/{}", src[f.src].name, f.rel)).is_some_and(|k| k.2.err.starts_with("not a material"))) { continue; }
         // the same file shipped in several packs is listed once
         let big = paths.iter().map(|f| f.size).max().unwrap_or(0);
         let tail = paths[0].rel.strip_prefix(&format!("models/{}/", g.pack)).unwrap_or(&paths[0].rel);

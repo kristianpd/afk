@@ -1,4 +1,6 @@
 //! glTF and GLB: size from accessor bounds through the node tree, triangles, animation length.
+use super::mat;
+use super::solid::{Solid, Tri};
 use super::{fbx, mul, Bounds, Facts, ID, M};
 use crate::util::Json;
 use std::path::Path;
@@ -46,15 +48,32 @@ fn parse(b: &[u8]) -> Option<Facts> {
 /// The drawn triangles, a group a node. A skinned mesh comes as one group.
 pub fn mesh(path: &Path) -> Result<Vec<(String, Vec<[[f64; 3]; 3]>)>, String> {
     let b = std::fs::read(path).map_err(|e| e.to_string())?;
-    triangles(&b, path).ok_or_else(|| "not readable as glTF".into())
+    let g = triangles(&b, path).ok_or("not readable as glTF")?.0;
+    Ok(g.into_iter().map(|(n, t)| (n, t.into_iter().map(|t| t.p.map(|p| p.map(|x| x as f64))).collect())).collect())
 }
-fn triangles(b: &[u8], path: &Path) -> Option<Vec<(String, Vec<[[f64; 3]; 3]>)>> {
-    let mut bin: &[u8] = &[];
-    let j = if b.starts_with(b"glTF") {
-        let n = u32::from_le_bytes(b.get(12..16)?.try_into().ok()?) as usize;
-        bin = b.get(20usize.checked_add(n)?.checked_add(8)?..).unwrap_or(&[]);
-        Json::parse(b.get(20..20 + n)?)?
-    } else { Json::parse(b)? };
+pub fn solid(path: &Path) -> Result<Solid, String> {
+    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (g, mats, rigged) = triangles(&b, path).ok_or("not readable as glTF")?;
+    Ok(Solid { tris: g.into_iter().flat_map(|g| g.1).collect(), mats, rigged })
+}
+/// The text of a glTF file, and the binary part that came with it.
+fn split(b: &[u8]) -> Option<(Json, &[u8])> {
+    if !b.starts_with(b"glTF") { return Some((Json::parse(b)?, &[])); }
+    let n = u32::from_le_bytes(b.get(12..16)?.try_into().ok()?) as usize;
+    let bin = b.get(20usize.checked_add(n)?.checked_add(8)?..).unwrap_or(&[]);
+    Some((Json::parse(b.get(20..20 + n)?)?, bin))
+}
+/// An embedded picture's bytes.
+pub fn image(path: &Path, i: usize) -> Option<Vec<u8>> {
+    let b = std::fs::read(path).ok()?;
+    let (j, bin) = split(&b)?;
+    let v = j.list("bufferViews").get(j.list("images").get(i)?.index("bufferView")?)?;
+    let at = v.index("byteOffset").unwrap_or(0);
+    Some(bin.get(at..at.checked_add(v.index("byteLength")?)?)?.to_vec())
+}
+type Groups = Vec<(String, Vec<Tri>)>;
+fn triangles(b: &[u8], path: &Path) -> Option<(Groups, Vec<mat::Mat>, bool)> {
+    let (j, bin) = split(b)?;
     let mut bufs: Vec<Vec<u8>> = Vec::new();
     for x in j.list("buffers") {
         bufs.push(match x.get("uri").and_then(|u| u.str()) {
@@ -99,14 +118,18 @@ fn triangles(b: &[u8], path: &Path) -> Option<Vec<(String, Vec<[[f64; 3]; 3]>)>>
             if p.index("mode").unwrap_or(4) != 4 { continue; }
             let v = nums(p.get("attributes")?.index("POSITION")?, 3)?;
             let ix: Vec<usize> = match p.index("indices") { Some(a) => nums(a, 1)?.iter().map(|x| *x as usize).collect(), None => (0..v.len() / 3).collect() };
+            let uv = p.get("attributes")?.index("TEXCOORD_0").and_then(|a| nums(a, 2)).unwrap_or_default();
+            let mat = p.index("material").unwrap_or(usize::MAX);
             for c in ix.chunks_exact(3) {
-                if c.iter().any(|k| k * 3 + 2 >= v.len()) { continue; }
-                t.push([c[0], c[1], c[2]].map(|k| [0, 1, 2].map(|r| m[r][0] * v[k * 3] + m[r][1] * v[k * 3 + 1] + m[r][2] * v[k * 3 + 2] + m[r][3])));
+                if c.iter().any(|k| k.saturating_mul(3) + 2 >= v.len()) { continue; }
+                let c = [c[0], c[1], c[2]];
+                t.push(Tri { p: c.map(|k| [0, 1, 2].map(|r| (m[r][0] * v[k * 3] + m[r][1] * v[k * 3 + 1] + m[r][2] * v[k * 3 + 2] + m[r][3]) as f32)),
+                    uv: c.map(|k| [0, 1].map(|r| uv.get(k * 2 + r).copied().unwrap_or(0.0) as f32)), mat });
             }
         }
         if !t.is_empty() { out.push((name.to_string(), t)); }
     }
-    Some(out)
+    Some((out, mat::from_gltf(&j), !j.list("skins").is_empty()))
 }
 fn local(n: &Json) -> M {
     let l = |k: &str| n.list(k).iter().filter_map(|x| x.num()).collect::<Vec<f64>>();

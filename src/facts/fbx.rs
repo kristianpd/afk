@@ -1,4 +1,6 @@
-//! Binary FBX: size, triangles, collision meshes, LODs, texture names, animation length.
+//! Binary FBX: size, triangles, collision meshes, LODs, materials and their textures, animation length.
+use super::mat::{Alpha, Mat, Slot};
+use super::solid::{Solid, Tri};
 use super::{counted, mul, Bounds, Facts, ID, M};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -80,6 +82,7 @@ fn ints(p: &P) -> Option<Vec<i32>> {
     if t != b'i' { return None; }
     Some(b.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect())
 }
+fn first_of<'a, 'b>(n: Option<&'a N<'b>>, k: &[u8]) -> Option<&'a P<'b>> { n?.k.iter().find(|q| q.name == k)?.p.first() }
 fn name_of(b: &[u8]) -> String { String::from_utf8_lossy(b.split(|c| *c == 0).next().unwrap_or(b"")).into_owned() }
 
 type Props = HashMap<Vec<u8>, Vec<f64>>;
@@ -129,8 +132,8 @@ pub fn lod(name: &str) -> Option<u32> {
 }
 
 /// What is drawn, in file units, and how the file's units and axes relate to metres and y up.
-struct Geo { v: Vec<f64>, ix: Vec<i32>, tris: u32 }
-struct Scene { geo: HashMap<i64, Geo>, models: HashMap<i64, (String, Props)>, parent: HashMap<i64, i64>, inst: Vec<(i64, i64)>, skin: HashMap<i64, Vec<Bone>>, unit: f64, z_up: bool, ms: u32, textures: String }
+struct Geo { v: Vec<f64>, ix: Vec<i32>, tris: u32, uv: Vec<f64>, uvix: Vec<i32>, corner: bool, mat: Vec<i32> }
+struct Scene { geo: HashMap<i64, Geo>, models: HashMap<i64, (String, Props)>, parent: HashMap<i64, i64>, inst: Vec<(i64, i64)>, skin: HashMap<i64, Vec<Bone>>, unit: f64, z_up: bool, ms: u32, textures: String, mats: Vec<Mat>, uses: HashMap<i64, Vec<usize>> }
 /// A bone, and how much it moves each point.
 struct Bone { model: i64, ix: Vec<i32>, w: Vec<f64> }
 
@@ -152,6 +155,7 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
     let mut skins: HashSet<i64> = HashSet::new();
     let mut models: HashMap<i64, (String, Props)> = HashMap::new();
     let mut tex = BTreeSet::new();
+    let (mut tex_name, mut mat_at, mut mats) = (HashMap::<i64, String>::new(), HashMap::<i64, usize>::new(), Vec::<Mat>::new());
     let mut ms = 0u32;
     for n in &objects.k {
         let Some(id) = n.p.first().and_then(|x| x.i()) else { continue };
@@ -165,7 +169,13 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
                         c += 1;
                         if *i < 0 { t += c.saturating_sub(2); c = 0; }
                     }
-                    geo.insert(id, Geo { v, ix, tris: t });
+                    let layer = |k: &[u8]| n.k.iter().find(|q| q.name == k);
+                    let uvl = layer(b"LayerElementUV");
+                    let corner = first_of(uvl, b"MappingInformationType").and_then(|p| p.s()) == Some(b"ByPolygonVertex");
+                    let uv = first_of(uvl, b"UV").and_then(floats).unwrap_or_default();
+                    let uvix = first_of(uvl, b"UVIndex").and_then(ints).unwrap_or_default();
+                    let mat = first_of(layer(b"LayerElementMaterial"), b"Materials").and_then(ints).unwrap_or_default();
+                    geo.insert(id, Geo { v, ix, tris: t, uv, uvix, corner, mat });
                 }
             }
             b"Model" => { models.insert(id, (n.p.get(1).and_then(|x| x.s()).map(name_of).unwrap_or_default(), p70(&n.k))); }
@@ -182,10 +192,26 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
                     if let Some(s) = q.p.first().and_then(|x| x.s()).filter(|s| !s.is_empty()) {
                         let s = String::from_utf8_lossy(s);
                         let base = s.rsplit(['/', '\\']).next().unwrap_or("").replace([';', '|'], "_");
-                        if !base.is_empty() { tex.insert(base); }
+                        if !base.is_empty() { tex_name.insert(id, base.clone()); tex.insert(base); }
                     }
                 }
             },
+            b"Material" => {
+                let d = p70(&n.k);
+                let one = |k: &str| d.get(k.as_bytes()).and_then(|v| v.first().copied());
+                let c = v3(&d, if d.contains_key(&b"DiffuseColor"[..]) { "DiffuseColor" } else { "Diffuse" }, 0.8);
+                let e = v3(&d, "EmissiveColor", 0.0);
+                let ef = one("EmissiveFactor").unwrap_or(1.0);
+                let seen = 1.0 - one("TransparencyFactor").unwrap_or(0.0);
+                // some writers say how solid it is, some how clear
+                let solid = one("Opacity").unwrap_or(if seen <= 0.0 { 1.0 } else { seen });
+                let mut m = Mat { name: n.p.get(1).and_then(|x| x.s()).map(name_of).unwrap_or_default(), rough: one("ShininessExponent").or(one("Shininess")).map_or(0.8, |s| (1.0 - s.max(0.0).sqrt() / 10.0).clamp(0.0, 1.0) as f32), ..Default::default() };
+                for k in 0..3 { m.base[k] = (c[k] as f32).clamp(0.0, 1.0); m.emit[k] = (e[k] * ef).clamp(0.0, 1.0) as f32; }
+                m.base[3] = (solid as f32).clamp(0.0, 1.0);
+                if m.base[3] < 0.99 { m.alpha = Alpha::Blend; }
+                mat_at.insert(id, mats.len());
+                mats.push(m);
+            }
             b"AnimationStack" => {
                 let d = p70(&n.k);
                 let g = |k: &str| d.get(k.as_bytes()).and_then(|v| v.first().copied()).unwrap_or(0.0);
@@ -195,12 +221,26 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
             _ => {}
         }
     }
-    let (mut parent, mut inst) = (HashMap::new(), Vec::new());
+    let (mut parent, mut inst, mut uses) = (HashMap::new(), Vec::new(), HashMap::<i64, Vec<usize>>::new());
     let (mut bone_of, mut skin_of, mut geo_of) = (HashMap::new(), HashMap::new(), HashMap::new());
     if let Some(c) = top.get(&b"Connections"[..]) {
         for n in &c.k {
             let (Some(a), Some(z)) = (n.p.get(1).and_then(|x| x.i()), n.p.get(2).and_then(|x| x.i())) else { continue };
+            if let (Some(t), Some(m)) = (tex_name.get(&a), mat_at.get(&z)) {
+                let (m, t) = (&mut mats[*m], t.clone());
+                match n.p.get(3).and_then(|x| x.s()).unwrap_or(b"") {
+                    b"DiffuseColor" | b"Diffuse" | b"Maya|baseColor" | b"Maya|TEX_color_map" | b"3dsMax|Parameters|base_color_map" => { m.base_tex = Some(t); for k in 0..3 { m.base[k] = 1.0; } }
+                    b"NormalMap" | b"Bump" | b"Maya|normalCamera" | b"Maya|TEX_normal_map" => m.normal = Some(t),
+                    b"EmissiveColor" | b"Maya|emissionColor" | b"Maya|TEX_emissive_map" => { m.emit_tex = Some(t); if m.emit == [0.0; 3] { m.emit = [1.0; 3]; } }
+                    b"ShininessExponent" | b"Maya|TEX_roughness_map" => m.rough_tex = Some(Slot { tex: t, ch: 4, inv: false }),
+                    b"ReflectionFactor" | b"Maya|TEX_metallic_map" => { m.metal = 1.0; m.metal_tex = Some(Slot { tex: t, ch: 4, inv: false }); }
+                    b"TransparentColor" | b"TransparencyFactor" => if m.alpha == Alpha::Solid { m.alpha = Alpha::Cut(0.5); },
+                    _ => {}
+                }
+                continue;
+            }
             if n.p[0].s() != Some(b"OO") { continue; }
+            if let (Some(m), true) = (mat_at.get(&a), models.contains_key(&z)) { uses.entry(z).or_default().push(*m); continue; }
             if models.contains_key(&a) && models.contains_key(&z) { parent.insert(a, z); }
             else if geo.contains_key(&a) && models.contains_key(&z) { inst.push((a, z)); }
             else if models.contains_key(&a) && clus.contains_key(&z) { bone_of.insert(z, a); }
@@ -216,7 +256,7 @@ fn scene(b: &[u8]) -> Result<Scene, &'static str> {
         let (Some(m), Some(g)) = (bone_of.get(&id), skin_of.get(&id).and_then(|s| geo_of.get(s))) else { continue };
         skin.entry(*g).or_default().push(Bone { model: *m, ix, w });
     }
-    Ok(Scene { geo, models, parent, inst, skin, unit, z_up, ms, textures })
+    Ok(Scene { geo, models, parent, inst, skin, unit, z_up, ms, textures, mats, uses })
 }
 impl Scene {
     fn nm(&self, m: &i64) -> &str { self.models[m].0.as_str() }
@@ -303,10 +343,48 @@ fn limbs(s: &Scene, bones: &[Bone], n: usize) -> Vec<String> {
     top.iter().map(|t| bones.get(t.1).map(|b| s.nm(&home(b.model)).to_string()).unwrap_or_default()).collect()
 }
 
-pub fn read(b: &[u8]) -> Result<Facts, &'static str> {
+/// The drawn triangles with where each corner lies on its material's picture.
+pub fn solid(b: &[u8]) -> Result<Solid, &'static str> { Ok(whole(&scene(b)?)) }
+/// The names of its materials, and what it says of them.
+fn whole(s: &Scene) -> Solid {
+    let mut o = Solid { tris: Vec::new(), mats: s.mats.clone(), rigged: !s.skin.is_empty() };
+    for (g, m) in s.draw() {
+        let (geo, w, uses) = (&s.geo[&g], s.place(m), s.uses.get(&m));
+        let (mut poly, mut face): (Vec<(usize, usize)>, usize) = (Vec::new(), 0);
+        let at = |vi: usize| {
+            let q = |j: usize| geo.v.get(vi.saturating_mul(3).saturating_add(j)).copied().unwrap_or(0.0);
+            let p = [0, 1, 2].map(|i| ((w[i][0] * q(0) + w[i][1] * q(1) + w[i][2] * q(2) + w[i][3]) * s.unit) as f32);
+            if s.z_up { [p[0], p[2], -p[1]] } else { p }
+        };
+        let uv = |vi: usize, corner: usize| {
+            let k = if geo.corner { corner } else { vi };
+            let k = if geo.uvix.is_empty() { k } else { geo.uvix.get(k).copied().unwrap_or(0).max(0) as usize };
+            let q = |j: usize| geo.uv.get(k.saturating_mul(2).saturating_add(j)).copied().unwrap_or(0.0) as f32;
+            [q(0), 1.0 - q(1)]
+        };
+        for (c, i) in geo.ix.iter().enumerate() {
+            poly.push((if *i < 0 { !*i } else { *i } as usize, c));
+            if *i >= 0 { continue; }
+            let k = geo.mat.get(if geo.mat.len() == 1 { 0 } else { face }).copied().unwrap_or(0).max(0) as usize;
+            let mat = uses.and_then(|u| u.get(k).or(u.first())).copied().unwrap_or(usize::MAX);
+            for j in 1..poly.len().saturating_sub(1) {
+                let t = [poly[0], poly[j], poly[j + 1]];
+                let p = t.map(|(v, _)| at(v));
+                if p.iter().flatten().all(|x| x.is_finite()) { o.tris.push(Tri { p, uv: t.map(|(v, c)| uv(v, c)), mat }); }
+            }
+            poly.clear();
+            face += 1;
+        }
+    }
+    o
+}
+
+/// Facts, and the triangles they were read from.
+pub fn read(b: &[u8]) -> Result<Facts, &'static str> { both(b).map(|x| x.0) }
+pub fn both(b: &[u8]) -> Result<(Facts, Solid), &'static str> {
     let s = scene(b)?;
     if s.inst.is_empty() {
-        return if s.ms > 0 { Ok(Facts { ms: s.ms, textures: s.textures, ..Default::default() }) } else { Err("no mesh in file") };
+        return if s.ms > 0 { Ok((Facts { ms: s.ms, textures: s.textures, ..Default::default() }, Solid::default())) } else { Err("no mesh in file") };
     }
     let cols: Vec<String> = s.inst.iter().filter(|(_, m)| is_collision(s.nm(m))).map(|_| "mesh".to_string()).collect();
     let lods = s.inst.iter().filter(|(_, m)| !is_collision(s.nm(m))).filter_map(|(_, m)| lod(s.nm(m))).collect::<HashSet<_>>().len() as u32;
@@ -319,7 +397,8 @@ pub fn read(b: &[u8]) -> Result<Facts, &'static str> {
     let mut size = bb.size(s.unit);
     if s.z_up { size = [size[0], size[2], size[1]]; }
     if size.iter().any(|x| !x.is_finite()) { return Err("size is not a number"); }
-    Ok(Facts { size, tris, colliders: counted(&cols), lods, ms: s.ms, textures: s.textures, ..Default::default() })
+    let o = whole(&s);
+    Ok((Facts { size, tris, colliders: counted(&cols), lods, ms: s.ms, textures: s.textures, ..Default::default() }, o))
 }
 
 #[cfg(test)]

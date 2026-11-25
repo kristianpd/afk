@@ -5,6 +5,7 @@ pub mod gltf;
 pub mod look;
 pub mod mat;
 pub mod media;
+pub mod solid;
 pub mod sound;
 use std::path::Path;
 
@@ -42,7 +43,7 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "wav" | "png" | "tga" => 1, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "wav" | "png" | "tga" | "fbx" | "glb" | "gltf" | "obj" | "tres" | "mat" => 1, _ => 0 } }
 /// A print as it is kept in a line.
 pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<[u8; 32]> {
@@ -55,9 +56,10 @@ pub fn unhex(s: &str) -> Option<[u8; 32]> {
 pub fn apart(a: &[u8], b: &[u8]) -> Option<f32> {
     const SOUND: [u8; 32] = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 2, 2, 2, 1, 1];
     const PICTURE: [u8; 32] = [0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 3, 3, 2, 2, 5];
+    const MATERIAL: [u8; 32] = [0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 3, 4, 3, 4, 3];
     const SHAPE: [u8; 32] = [0, 5, 5, 4, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1];
     if a[0] != b[0] { return None; }
-    let w = match a[0] { 1 => &SOUND, 2 => &PICTURE, 3 => &SHAPE, _ => return None };
+    let w = match a[0] { 1 => &SOUND, 2 => &PICTURE, 3 => &SHAPE, 4 => &MATERIAL, _ => return None };
     let (mut d, mut t) = (0u32, 0u32);
     for i in 1..32 { d += w[i] as u32 * a[i].abs_diff(b[i]) as u32; t += w[i] as u32; }
     Some(d as f32 / (t * 255) as f32)
@@ -72,14 +74,86 @@ pub fn counted(v: &[String]) -> String {
 }
 
 pub fn can_read(ext: &str) -> bool {
-    matches!(ext, "fbx" | "glb" | "gltf" | "obj" | "tscn" | "wav" | "ogg" | "flac" | "png" | "tga" | "jpg" | "jpeg")
+    matches!(ext, "fbx" | "glb" | "gltf" | "obj" | "tscn" | "tres" | "mat" | "wav" | "ogg" | "flac" | "png" | "tga" | "jpg" | "jpeg")
 }
 
-pub fn read(path: &Path, ext: &str, cache: &godot::Cache) -> Facts {
+/// A file larger than this is not a model or material.
+const MOST: u64 = 1 << 30;
+fn bytes(path: &Path) -> Result<Vec<u8>, String> {
+    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MOST { return Err("too large to read".into()); }
+    std::fs::read(path).map_err(|e| e.to_string())
+}
+/// The triangles and materials of a model file.
+pub fn solid(path: &Path) -> Result<solid::Solid, String> {
+    match path.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str() {
+        "fbx" => fbx::solid(&bytes(path)?).map_err(|e| e.into()),
+        "glb" | "gltf" => gltf::solid(path),
+        "obj" => Ok(solid::Solid { tris: media::obj_mesh(path)?.into_iter().flat_map(|g| g.1).map(|t| solid::Tri { p: t.map(|p| p.map(|x| x as f32)), uv: [[0.0; 2]; 3], mat: usize::MAX }).collect(), ..Default::default() }),
+        _ => Err("no triangles can be read from it".into()),
+    }
+}
+fn shaped(f: Facts, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Facts {
+    let pics: Vec<_> = s.mats.iter().map(|m| m.base_tex.as_deref().and_then(|t| c.pic(&c.texture(pack, t)?))).collect();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| solid::shape(s, &pics))) {
+        Ok(Some(o)) => Facts { tags: o.tags().join(" "), print: hex(&o.print), ..f },
+        _ => f,
+    }
+}
+/// A material file: Godot's or Unity's.
+pub fn material(path: &Path) -> Result<mat::Mat, String> {
+    let b = bytes(path)?;
+    if b.len() > 64 << 20 { return Err("too large to be a material".into()); }
+    let t = String::from_utf8_lossy(&b);
+    let m = if t.starts_with("[gd_resource") { mat::from_godot(&t).map_err(|k| format!("not a material: {k}"))? } else { mat::from_unity(&t)? };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    Ok(mat::Mat { name: if m.name.is_empty() { stem } else { m.name.clone() }, ..m })
+}
+/// The file a material means by a texture.
+pub fn texture_of(material: &Path, pack: &str, t: &str, c: &godot::Cache) -> Option<std::path::PathBuf> {
+    if let Some(g) = t.strip_prefix("guid:") { return c.guids(material).get(g).cloned(); }
+    let Some(rel) = t.strip_prefix("res://") else { return c.texture(pack, t) };
+    if rel.split('/').any(|x| x == "..") { return None; }
+    let p = godot::root(material, rel, c).join(rel);
+    if p.is_file() { Some(p) } else { c.texture(pack, t) }
+}
+fn surface(path: &Path, pack: &str, c: &godot::Cache) -> Result<Facts, String> {
+    let m = match material(path) {
+        Err(e) if e.ends_with(": Environment") || e.ends_with("Sky") || e.ends_with("SkyMaterial") => return Ok(Facts { tags: "environment lighting sky".into(), ..Default::default() }),
+        m => m?,
+    };
+    let mut t: Vec<String> = m.tags().into_iter().map(String::from).collect();
+    let pic = m.base_tex.as_deref().and_then(|t| art_of(path, pack, t, c)).map(|p| tinted(&p, m.base));
+    let plain = pic.is_none() && m.base_tex.is_none() && m.shader.is_none();
+    let name = m.base_tex.as_deref().map(|t| t.rsplit('/').next().unwrap_or(t).to_string()).unwrap_or_default();
+    let p = pic.or_else(|| plain.then(|| crate::art::Pic::new(8, 8, m.base.map(|x| (x * 255.0).clamp(0.0, 255.0) as u8))));
+    let mut print = [0u8; 32];
+    if let Some(p) = &p {
+        let l = look::look(p);
+        print = l.print;
+        for w in l.tags(&name) { if !matches!(w, "map" | "colour" | "cutout" | "see-through" | "plain") && !t.iter().any(|x| x == w) { t.push(w.into()); } }
+    }
+    let q = |x: f32| (x * 255.0).clamp(0.0, 255.0) as u8;
+    print[0] = 4;
+    let seen = match m.alpha { mat::Alpha::Solid => 0.0, mat::Alpha::Cut(_) => 0.4, _ => 1.0 };
+    for (k, v) in [q(m.metal), q(m.rough), q(seen), q(m.emit.iter().copied().fold(0.0, f32::max))].into_iter().enumerate() { print[28 + k] = v; }
+    let textures: Vec<String> = { let mut v: Vec<String> = m.textures().iter().filter(|t| !t.1.starts_with("guid:")).map(|t| t.1.rsplit('/').next().unwrap_or(t.1).replace([';', '|'], "_")).collect(); v.sort(); v.dedup(); v };
+    Ok(Facts { tags: t.join(" "), print: if p.is_some() { hex(&print) } else { String::new() }, textures: textures.join(";"), ..Default::default() })
+}
+fn art_of(path: &Path, pack: &str, t: &str, c: &godot::Cache) -> Option<std::sync::Arc<crate::art::Pic>> { c.pic(&texture_of(path, pack, t, c)?) }
+/// A picture as a colour laid over it makes it.
+pub fn tinted(p: &crate::art::Pic, by: [f32; 4]) -> crate::art::Pic {
+    let mut p = p.clone();
+    if by != [1.0; 4] { for c in p.px.iter_mut() { for k in 0..4 { c[k] = (c[k] as f32 * by[k]).clamp(0.0, 255.0) as u8; } } }
+    p
+}
+
+/// `pack`: the pack its textures are looked for in.
+pub fn read(path: &Path, ext: &str, pack: &str, cache: &godot::Cache) -> Facts {
     let go = || match ext {
-        "fbx" => fbx::read(&std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string()),
-        "glb" | "gltf" => gltf::read(path),
-        "obj" => media::obj(path),
+        "fbx" => fbx::both(&bytes(path)?).map(|(f, s)| shaped(f, &s, pack, cache)).map_err(|e| e.to_string()),
+        "glb" | "gltf" => gltf::read(path).map(|f| match gltf::solid(path) { Ok(s) => shaped(f, &s, pack, cache), _ => f }),
+        "obj" => media::obj(path).map(|f| match solid(path) { Ok(s) => shaped(f, &s, pack, cache), _ => f }),
+        "tres" | "mat" => surface(path, pack, cache),
         "tscn" => godot::read(path, cache),
         _ => media::read(path, ext).map(|f| described(path, ext, f)),
     };

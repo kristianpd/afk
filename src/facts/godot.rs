@@ -1,12 +1,67 @@
-//! Godot text scenes and the mesh resources they point at.
+//! Godot text scenes and the mesh resources they point at, and what is shared while many files are read.
+use crate::art::{self, Pic};
 use super::{counted, fbx, mul, Bounds, Facts, ID, M};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Meshes and project folders are shared by many scenes; each is worked out once.
 #[derive(Default)]
-pub struct Cache { mesh: Mutex<HashMap<PathBuf, Option<(Bounds, u32)>>>, root: Mutex<HashMap<PathBuf, PathBuf>> }
+pub struct Cache {
+    mesh: Mutex<HashMap<PathBuf, Option<(Bounds, u32)>>>, root: Mutex<HashMap<PathBuf, PathBuf>>,
+    /// Textures by pack and lower case name without its ending.
+    pub textures: HashMap<(String, String), PathBuf>,
+    pics: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<Pic>>>>>>,
+    guids: Mutex<HashMap<PathBuf, Arc<HashMap<String, PathBuf>>>>,
+}
+impl Cache {
+    /// The file a model or material means by a texture's name.
+    pub fn texture(&self, pack: &str, name: &str) -> Option<PathBuf> {
+        let stem = name.rsplit(['/', '\\']).next()?.rsplit_once('.').map_or(name, |x| x.0).to_lowercase();
+        let at = |s: &str| self.textures.get(&(pack.to_string(), s.to_string())).cloned();
+        // packs number their colourings: without a letter the first is meant
+        at(&stem).or_else(|| at(&format!("{stem}_a"))).or_else(|| at(stem.strip_suffix("_a")?))
+    }
+    /// A small copy of a picture. Models share a few, so each is read once.
+    pub fn pic(&self, p: &Path) -> Option<Arc<Pic>> {
+        let cell = {
+            let mut m = self.pics.lock().unwrap_or_else(|e| e.into_inner());
+            if m.len() > 600 { m.clear(); }
+            m.entry(p.to_path_buf()).or_default().clone()
+        };
+        cell.get_or_init(|| art::load(p).ok().map(|p| Arc::new(art::points(&p, 256)))).clone()
+    }
+    /// Every file of a Unity project by its guid.
+    pub fn guids(&self, file: &Path) -> Arc<HashMap<String, PathBuf>> {
+        let Some(root) = unity_root(file) else { return Default::default() };
+        if let Some(g) = self.guids.lock().unwrap_or_else(|e| e.into_inner()).get(&root) { return g.clone(); }
+        let g = Arc::new(guids(&root));
+        self.guids.lock().unwrap_or_else(|e| e.into_inner()).insert(root, g.clone());
+        g
+    }
+}
+/// The outermost folder above that Unity keeps a `.meta` file for.
+pub fn unity_root(file: &Path) -> Option<PathBuf> {
+    let meta = |p: &Path| { let mut s = p.as_os_str().to_owned(); s.push(".meta"); PathBuf::from(s).is_file() };
+    file.ancestors().skip(1).take(16).filter(|a| meta(a)).last().and_then(|a| a.parent()).map(|p| p.to_path_buf())
+        .or_else(|| meta(file).then(|| file.parent().map(|p| p.to_path_buf())).flatten())
+}
+pub fn guids(root: &Path) -> HashMap<String, PathBuf> {
+    let (mut out, mut todo, mut left) = (HashMap::new(), vec![root.to_path_buf()], 400_000u32);
+    while let Some(d) = todo.pop() {
+        for e in crate::dir::list(&d) {
+            left = left.saturating_sub(1);
+            if left == 0 { return out; }
+            if e.dir { if !e.name.starts_with('.') && e.name != "Library" && e.name != "Temp" { todo.push(d.join(&e.name)); } continue; }
+            let Some(of) = e.name.strip_suffix(".meta") else { continue };
+            if e.size > 1 << 20 { continue; }
+            let t = std::fs::read(d.join(&e.name)).unwrap_or_default();
+            let t = String::from_utf8_lossy(&t[..t.len().min(400)]).into_owned();
+            if let Some(g) = t.lines().find_map(|l| l.strip_prefix("guid:")) { out.insert(g.trim().to_ascii_lowercase(), d.join(of)); }
+        }
+    }
+    out
+}
 
 /// The folder `res://` stands for: the nearest one above with a project file, else the first where the path exists.
 pub fn root(scene: &Path, rel: &str, c: &Cache) -> PathBuf {

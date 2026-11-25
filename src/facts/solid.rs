@@ -1,0 +1,296 @@
+//! What a model is like: its proportions, how boxy or round, how symmetric, how many loose parts, what colours it is
+//! drawn in. Worked out from its triangles, which are also what a sheet draws.
+use super::look;
+use super::mat::{Alpha, Mat};
+use crate::art::Pic;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub struct Tri { pub p: [[f32; 3]; 3], pub uv: [[f32; 2]; 3], pub mat: usize }
+/// Metres, y up. A corner's place on its picture is counted from the picture's top left.
+#[derive(Clone, Debug, Default)]
+pub struct Solid { pub tris: Vec<Tri>, pub mats: Vec<Mat>, pub rigged: bool }
+#[derive(Debug, Default)]
+pub struct Shape {
+    pub size: [f32; 3],
+    /// Share of the surface that faces along an axis; how many ways the surface faces, 0 to 1.
+    pub boxy: f32, pub ways: f32,
+    /// How alike its halves are, left to right and front to back.
+    pub sides: f32, pub ends: f32,
+    pub parts: usize,
+    pub colours: Vec<(&'static str, f32)>,
+    pub glass: bool, pub glow: bool, pub rigged: bool, pub mats: usize,
+    pub print: [u8; 32],
+}
+const N: usize = 2048;
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+fn len(a: [f32; 3]) -> f32 { (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt() }
+/// Twice a triangle's area, its direction the way the triangle faces.
+fn face(t: &Tri) -> [f32; 3] { cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0])) }
+
+/// The colour of one point of a material.
+pub fn point(m: Option<&Mat>, pic: Option<&Pic>, uv: [f32; 2]) -> [f32; 4] {
+    let base = m.map_or([0.7, 0.7, 0.7, 1.0], |m| m.base);
+    let Some((p, m)) = pic.filter(|p| p.w > 0 && p.h > 0).zip(m) else { return base };
+    let wrap = |x: f32, n: usize| { let x = x.rem_euclid(1.0); ((if x.is_finite() { x } else { 0.0 }) * n as f32) as usize % n };
+    let c = p.px[wrap(uv[1] * m.uv[1] + m.uv[3], p.h) * p.w + wrap(uv[0] * m.uv[0] + m.uv[2], p.w)];
+    let mut o = [0, 1, 2, 3].map(|k| c[k] as f32 / 255.0 * base[k]);
+    if m.alpha == Alpha::Solid { o[3] = 1.0; }
+    if let Alpha::Cut(a) = m.alpha { o[3] = (o[3] > a) as u8 as f32; }
+    o
+}
+pub fn shape(s: &Solid, pics: &[Option<Arc<Pic>>]) -> Option<Shape> {
+    let mut sum = Vec::with_capacity(s.tris.len());
+    let (mut area, mut lo, mut hi) = (0f64, [f32::MAX; 3], [f32::MIN; 3]);
+    let (mut flat, mut ways) = (0f64, [0f64; 26]);
+    for t in &s.tris {
+        let n = face(t);
+        let a = len(n);
+        let a = if a.is_finite() { a as f64 } else { 0.0 };
+        area += a;
+        sum.push(area);
+        for p in &t.p { for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
+        if a > 0.0 {
+            let u = n.map(|x| x / a as f32);
+            if u.iter().any(|x| x.abs() > 0.985) { flat += a; }
+            // the nearest of the 26 ways a cube's faces, edges and corners point
+            let c = u.map(|x| if x > 0.414 { 2 } else if x < -0.414 { 0 } else { 1 });
+            let k = c[0] * 9 + c[1] * 3 + c[2];
+            ways[if k > 13 { k - 1 } else { k }.min(25) as usize] += a;
+        }
+    }
+    if area <= 0.0 { return None; }
+    let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
+    let most = size.iter().copied().fold(0.0, f32::max);
+    if most <= 0.0 || !most.is_finite() { return None; }
+    let spread: f64 = ways.iter().filter(|w| **w > 0.0).map(|w| { let p = w / area; -p * p.ln() }).sum::<f64>() / 26f64.ln();
+    // points spread evenly over the surface; the same model always gives the same ones
+    let (mut pts, mut colours, mut glass, mut glow) = (Vec::with_capacity(N), std::collections::BTreeMap::<&str, f32>::new(), 0, 0);
+    let mut seen = 0f32;
+    for k in 0..N {
+        let at = (k as f64 + 0.5) / N as f64 * area;
+        let t = &s.tris[sum.partition_point(|x| *x < at).min(s.tris.len() - 1)];
+        let (mut a, mut b) = ((k as f32 * 0.754_877_7).fract(), (k as f32 * 0.569_840_3).fract());
+        if a + b > 1.0 { (a, b) = (1.0 - a, 1.0 - b); }
+        let c = 1.0 - a - b;
+        pts.push([0, 1, 2].map(|i| t.p[0][i] * c + t.p[1][i] * a + t.p[2][i] * b));
+        let m = s.mats.get(t.mat);
+        let q = point(m, pics.get(t.mat).and_then(|p| p.as_deref()), [0, 1].map(|i| t.uv[0][i] * c + t.uv[1][i] * a + t.uv[2][i] * b));
+        if m.is_some_and(|m| matches!(m.alpha, Alpha::Blend | Alpha::Add)) && q[3] < 0.95 { glass += 1; }
+        if m.is_some_and(|m| m.emit != [0.0; 3] && (m.emit_tex.is_none())) { glow += 1; }
+        // no picture and no colour of its own is not "grey"
+        let told = m.is_some_and(|m| m.base_tex.is_none() && m.base[..3] != [1.0; 3] && m.base[..3] != [0.8; 3]) || pics.get(t.mat).is_some_and(|p| p.is_some());
+        if told && q[3] > 0.1 { *colours.entry(look::name(look::lab([0, 1, 2, 3].map(|i| (q[i] * 255.0) as u8)))).or_default() += 1.0; seen += 1.0; }
+    }
+    let mut colours: Vec<_> = colours.into_iter().map(|(k, v)| (k, v / seen.max(1.0))).collect();
+    colours.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if seen < N as f32 * 0.3 { colours.clear(); }
+    // two halves are alike when the points of one fall where the points of the other do
+    let half = |ax: usize| {
+        let mut g = vec![[0f32; 2]; 6 * 6 * 6];
+        for p in &pts {
+            let mid = (lo[ax] + hi[ax]) / 2.0;
+            let mut q = *p;
+            let side = (q[ax] > mid) as usize;
+            q[ax] = mid + (q[ax] - mid).abs();
+            let c = [0, 1, 2].map(|i| { let (l, e) = if i == ax { (mid, size[i] / 2.0) } else { (lo[i], size[i]) }; if e > 0.0 { (((q[i] - l) / e * 6.0) as usize).min(5) } else { 0 } });
+            g[c[0] * 36 + c[1] * 6 + c[2]][side] += 1.0;
+        }
+        let d: f32 = g.iter().map(|x| (x[0] - x[1]).abs()).sum();
+        1.0 - d / N as f32
+    };
+    let (sides, ends) = (half(0), half(2));
+    let parts = parts(s);
+    let mut o = [0u8; 32];
+    o[0] = 3;
+    let q = |x: f32| (x * 255.0).clamp(0.0, 255.0) as u8;
+    let (wide, deep) = (size[0].max(size[2]), size[0].min(size[2]));
+    let boxy = (flat / area) as f32;
+    let inside = (area as f32 / 2.0) / (2.0 * (size[0] * size[1] + size[1] * size[2] + size[0] * size[2])).max(1e-9);
+    for (i, v) in [size[1] / most, deep / wide.max(1e-9), wide / most, boxy, spread as f32, (inside / 3.0).min(1.0), sides, ends].into_iter().enumerate() { o[1 + i] = q(v); }
+    // how far apart its points are: the same for a thing however it is turned
+    let mut d = [0f32; 15];
+    for k in 0..N * 8 { let (a, b) = (pts[k % N], pts[(k * 7 + k / N * 331 + 1013) % N]); d[((len(sub(a, b)) / (most * 1.5) * 15.0) as usize).min(14)] += 1.0; }
+    for k in 0..15 { o[9 + k] = q((d[k] / (N * 8) as f32).sqrt()); }
+    // how far it reaches from its middle, floor to top
+    let mut w = [(0f32, 0f32); 8];
+    let mid = [(lo[0] + hi[0]) / 2.0, (lo[2] + hi[2]) / 2.0];
+    for p in &pts { let k = (((p[1] - lo[1]) / size[1].max(1e-9) * 8.0) as usize).min(7); w[k].0 += (p[0] - mid[0]).hypot(p[2] - mid[1]); w[k].1 += 1.0; }
+    for k in 0..8 { o[24 + k] = q(w[k].0 / w[k].1.max(1.0) / most * 1.6); }
+    Some(Shape { size, boxy, ways: spread as f32, sides, ends, parts, colours, glass: glass > N / 50, glow: glow > N / 50, rigged: s.rigged, mats: s.mats.len(), print: o })
+}
+/// How many pieces have no corner in common.
+fn parts(s: &Solid) -> usize {
+    if s.tris.len() > 200_000 { return 0; }
+    let mut id = std::collections::HashMap::<[u32; 3], usize>::new();
+    let mut up: Vec<usize> = Vec::new();
+    fn root(up: &mut [usize], mut a: usize) -> usize { while up[a] != a { up[a] = up[up[a]]; a = up[a]; } a }
+    for t in &s.tris {
+        let k = t.p.map(|p| { let n = up.len(); let i = *id.entry(p.map(|x| (x + 0.0).to_bits())).or_insert(n); if i == n { up.push(n); } i });
+        for j in 1..3 { let (a, b) = (root(&mut up, k[0]), root(&mut up, k[j])); up[a] = b; }
+    }
+    (0..up.len()).filter(|i| up[*i] == *i).count()
+}
+impl Shape {
+    pub fn tags(&self) -> Vec<&'static str> {
+        let mut t = Vec::new();
+        let mut put = |on: bool, w: &'static str| if on { t.push(w) };
+        let (h, wide, deep) = (self.size[1], self.size[0].max(self.size[2]), self.size[0].min(self.size[2]));
+        put(h > wide * 2.2, "tall");
+        put(h < wide * 0.12 && deep > wide * 0.2, "flat");
+        put(wide > deep * 3.0 && wide > h * 1.5, "long");
+        put(deep < wide * 0.15 && deep < h * 0.15 && h > wide * 0.2, "thin");
+        put(h < wide * 1.35 && h > wide * 0.65 && deep > wide * 0.7, "chunky");
+        put(self.boxy > 0.8, "boxy");
+        put(self.boxy < 0.35 && self.ways > 0.8, "rounded");
+        put(self.sides > 0.82, "symmetric");
+        put(self.rigged, "rigged");
+        put(self.glass, "glass");
+        put(self.glow, "glowing");
+        for (c, a) in self.colours.iter().take(3) { put(*a >= 0.18, c); }
+        t
+    }
+    pub fn text(&self) -> String {
+        let mut v = vec![format!("{:.0}% flat faces, halves {:.0}% alike, {} loose parts, {} materials", self.boxy * 100.0, self.sides * 100.0, self.parts, self.mats)];
+        let c: Vec<String> = self.colours.iter().take(5).filter(|c| c.1 > 0.04).map(|c| format!("{} {:.0}%", c.0, c.1 * 100.0)).collect();
+        if !c.is_empty() { v.push(c.join(", ")); }
+        v.join("; ")
+    }
+}
+
+/// A picture of it from the front, above and to one side, lit from over the left shoulder.
+pub fn draw(s: &Solid, pics: &[Option<Arc<Pic>>], side: usize) -> Pic {
+    let n = side * 2;
+    let mut out = Pic::new(n, n, [0; 4]);
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let (sy, cy) = 0.65f32.sin_cos();
+    let (sx, cx) = 0.42f32.sin_cos();
+    let turn = |p: [f32; 3]| { let (x, z) = (p[0] * cy + p[2] * sy, p[2] * cy - p[0] * sy); [x, p[1] * cx - z * sx, p[1] * sx + z * cx] };
+    let mut tris: Vec<(&Tri, [[f32; 3]; 3])> = s.tris.iter().map(|t| (t, t.p.map(turn))).collect();
+    for (_, p) in &tris { for q in p { for k in 0..3 { lo[k] = lo[k].min(q[k]); hi[k] = hi[k].max(q[k]); } } }
+    let most = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    if tris.is_empty() || !most.is_finite() || most <= 0.0 { return out.shrunk(side); }
+    let scale = (n as f32 - 4.0) / most;
+    let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+    let mut depth = vec![f32::MIN; n * n];
+    // what is see-through is drawn last, over the rest
+    let clear = |t: &Tri| s.mats.get(t.mat).is_some_and(|m| matches!(m.alpha, Alpha::Blend | Alpha::Add));
+    tris.sort_by_key(|(t, _)| clear(t));
+    for (t, p) in tris {
+        let nrm = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        let l = len(nrm);
+        if l <= 0.0 { continue; }
+        // which way round the corners run differs between files, so both faces are lit
+        let nz = if nrm[2] < 0.0 { nrm.map(|x| -x / l) } else { nrm.map(|x| x / l) };
+        let light = 0.45 + 0.6 * (nz[0] * -0.35 + nz[1] * 0.75 + nz[2] * 0.56).max(0.0);
+        let q = p.map(|v| [(v[0] - mid[0]) * scale + n as f32 / 2.0, n as f32 / 2.0 - (v[1] - mid[1]) * scale, v[2]]);
+        let e = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
+        if e.abs() < 1e-6 { continue; }
+        let r = |k: usize, f: fn(f32, f32) -> f32| f(f(q[0][k], q[1][k]), q[2][k]);
+        let (x0, x1, y0, y1) = (r(0, f32::min).max(0.0) as usize, (r(0, f32::max) as usize).min(n - 1), r(1, f32::min).max(0.0) as usize, (r(1, f32::max) as usize).min(n - 1));
+        let (m, pic) = (s.mats.get(t.mat), pics.get(t.mat).and_then(|p| p.as_deref()));
+        for y in y0..=y1 { for x in x0..=x1 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let w = [1, 2].map(|k| { let (a, b) = (if k == 1 { 2 } else { 0 }, if k == 1 { 0 } else { 1 }); ((q[b][0] - q[a][0]) * (py - q[a][1]) - (q[b][1] - q[a][1]) * (px - q[a][0])) / e });
+            let w = [1.0 - w[0] - w[1], w[0], w[1]];
+            if w.iter().any(|v| *v < -1e-4) { continue; }
+            let z = (0..3).map(|k| q[k][2] * w[k]).sum::<f32>();
+            let i = y * n + x;
+            if z <= depth[i] { continue; }
+            let c = point(m, pic, [0, 1].map(|j| (0..3).map(|k| t.uv[k][j] * w[k]).sum()));
+            if c[3] < 0.02 { continue; }
+            let glow = m.map_or([0.0; 3], |m| if m.emit_tex.is_none() { m.emit } else { [0.0; 3] });
+            let a = if clear(t) { c[3].max(0.25) } else { 1.0 };
+            let old = out.px[i];
+            let mut new = [0u8; 4];
+            for k in 0..3 { let v = (c[k] * light + glow[k] * 0.8).min(1.0) * 255.0; new[k] = (v * a + old[k] as f32 * (1.0 - a)) as u8; }
+            new[3] = ((a + old[3] as f32 / 255.0 * (1.0 - a)) * 255.0) as u8;
+            out.px[i] = new;
+            if a >= 1.0 { depth[i] = z; }
+        } }
+    }
+    out.shrunk(side)
+}
+
+/// A ball of a material.
+pub fn ball(m: &Mat, pic: Option<&Pic>, side: usize) -> Pic {
+    let mut o = Pic::new(side, side, [0; 4]);
+    let unit = |v: [f32; 3]| { let l = len(v); v.map(|x| x / l) };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (sun, half) = (unit([-0.4, 0.7, 0.6]), unit([-0.4, 0.7, 1.6]));
+    // a wide picture is stretched less when it goes round once
+    let round = if pic.is_some_and(|p| p.w > p.h) { 1.0 } else { 2.0 };
+    for y in 0..side { for x in 0..side {
+        let r = side as f32 / 2.0;
+        let (a, b) = ((x as f32 + 0.5 - r) / r * 1.03, (r - y as f32 - 0.5) / r * 1.03);
+        if a * a + b * b > 1.0 { continue; }
+        let n = [a, b, (1.0 - a * a - b * b).sqrt()];
+        let c = point(Some(m), pic, [(n[0].atan2(n[2]) / std::f32::consts::TAU + 0.5) * round, n[1].acos() / std::f32::consts::PI]);
+        let light = if m.unlit { 1.0 } else { 0.35 + 0.7 * dot(n, sun).max(0.0) };
+        let shine = if m.unlit { 0.0 } else { dot(n, half).max(0.0).powf(2.0 + 120.0 * (1.0 - m.rough).powi(2)) * (1.0 - m.rough) };
+        let glow = if m.emit_tex.is_none() { m.emit } else { [0.0; 3] };
+        let mut px = [0u8; 4];
+        for k in 0..3 { px[k] = ((c[k] * light * (1.0 - m.metal * 0.4) + shine * (1.0 - m.metal + m.metal * c[k]) * 0.8 + glow[k] * 0.8).clamp(0.0, 1.0) * 255.0) as u8; }
+        px[3] = ((if c[3] > 0.02 && m.alpha != Alpha::Solid { c[3].max(shine).max(0.15) } else { c[3] }).clamp(0.0, 1.0) * 255.0) as u8;
+        o.px[y * side + x] = px;
+    } }
+    o
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    pub fn block(w: f32, h: f32, d: f32) -> Solid {
+        let c = |i: usize| [if i & 1 > 0 { w } else { 0.0 }, if i & 2 > 0 { h } else { 0.0 }, if i & 4 > 0 { d } else { 0.0 }];
+        let mut s = Solid::default();
+        for q in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] {
+            for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] { s.tris.push(Tri { p: t.map(c), uv: [[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]], mat: 0 }); }
+        }
+        s.mats.push(Mat { base: [0.8, 0.1, 0.1, 1.0], ..Default::default() });
+        s
+    }
+    fn ball() -> Solid {
+        let mut s = Solid::default();
+        let at = |i: usize, j: usize| { let (a, b) = (i as f32 / 16.0 * std::f32::consts::TAU, j as f32 / 8.0 * std::f32::consts::PI); [b.sin() * a.cos(), b.cos(), b.sin() * a.sin()] };
+        for i in 0..16 { for j in 0..8 { let q = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]; for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] { s.tris.push(Tri { p: t, uv: [[0.0; 2]; 3], mat: 9 }); } } }
+        s
+    }
+    #[test]
+    fn shapes_have_words() {
+        let t = |s: &Solid| shape(s, &[]).unwrap().tags();
+        assert_eq!(t(&block(1.0, 4.0, 1.0)), ["tall", "boxy", "symmetric", "red"]);
+        assert!(t(&block(4.0, 2.0, 0.2)).contains(&"thin"));
+        assert!(t(&block(4.0, 0.2, 3.0)).contains(&"flat"));
+        assert!(t(&block(8.0, 1.0, 1.0)).contains(&"long"));
+        let b = t(&ball());
+        assert!(b.contains(&"rounded") && b.contains(&"symmetric") && !b.contains(&"boxy") && !b.contains(&"grey"), "{b:?}");
+        // half of it gone: no longer the same left and right
+        let mut half = block(1.0, 1.0, 1.0);
+        half.tris.extend(block(0.2, 0.2, 0.2).tris.into_iter().map(|mut t| { for p in &mut t.p { p[0] *= 4.0; p[1] = p[1] * 4.0 + 1.5; } t }));
+        assert!(!t(&half).contains(&"symmetric"), "{:?}", shape(&half, &[]));
+        assert_eq!(shape(&half, &[]).unwrap().parts, 2);
+        assert!(shape(&Solid::default(), &[]).is_none());
+    }
+    #[test]
+    fn like_shapes_are_near() {
+        let p = |s: &Solid| shape(s, &[]).unwrap().print;
+        let (a, b, c) = (p(&block(1.0, 4.0, 1.0)), p(&block(10.0, 41.0, 10.0)), p(&block(6.0, 1.0, 6.0)));
+        let d = |x: &[u8], y: &[u8]| super::super::apart(x, y).unwrap();
+        assert!(d(&a, &b) < 0.02 && d(&a, &c) > d(&a, &b) * 5.0, "{} {}", d(&a, &b), d(&a, &c));
+        assert!(d(&p(&ball()), &p(&block(2.0, 2.0, 2.0))) > 0.1);
+    }
+    #[test]
+    fn it_is_drawn_in_its_colours() {
+        let mut s = block(1.0, 1.0, 1.0);
+        s.mats[0] = Mat { base_tex: Some("a".into()), ..Default::default() };
+        let mut p = Pic::new(10, 10, [200, 0, 0, 255]);
+        p.px[11] = [0, 0, 220, 255]; // where every corner of the block lies
+        for k in 0..10 { p.px[20 + k] = [0, 0, 220, 255]; p.px[10 + k] = [0, 0, 220, 255]; }
+        let pics = [Some(Arc::new(p))];
+        assert_eq!(shape(&s, &pics).unwrap().colours[0].0, "blue");
+        let d = draw(&s, &pics, 40);
+        let c = d.px[20 * 40 + 20];
+        assert!(d.w == 40 && c[2] > 90 && c[0] < 20 && c[3] == 255 && d.px[0][3] == 0, "{c:?}");
+    }
+}

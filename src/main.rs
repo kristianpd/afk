@@ -14,6 +14,7 @@ mod search;
 mod util;
 mod words;
 use index::{Rec, Source, KINDS};
+use facts::godot::Cache;
 use search::{Filter, Index};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -34,7 +35,7 @@ const HELP: &str = "afk, the asset finder kit
   afk show ID|NAME...     everything known about an asset, with full paths
   afk packs [WORDS]       the packs, what is in them, their labels
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on)
-  afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites, textures, materials and sounds, and what each is like
+  afk sheet ID|\"QUESTION\"... -o FILE.png   numbered pictures of sprites, textures, materials, models and sounds, and what each is like
       -p PACK     everything in a pack (--from 97 for the next page)     --variants  every variant of what is found
       --on dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question
@@ -347,8 +348,47 @@ fn heard(r: &Rec) -> Option<facts::sound::Pcm> { facts::sound::wav(&std::fs::rea
 fn told(r: &Rec, p: &art::Pic) -> String {
     if r.kind == "texture" { facts::look::look(p).text(&r.name) } else { art::sprite(p).map(|s| s.text(p)).unwrap_or("nothing drawn in it".into()) }
 }
+/// Where the textures of these assets' packs are.
+fn textures(ix: &Index, recs: &[Rec]) -> Cache {
+    let mut c = Cache::default();
+    let root: HashMap<String, PathBuf> = index::sources().into_iter().map(|s| (s.name, s.path)).collect();
+    let packs: std::collections::BTreeSet<&str> = recs.iter().filter(|r| matches!(r.kind.as_str(), "model" | "material" | "anim")).map(|r| r.pack.as_str()).collect();
+    for p in packs {
+        for n in ix.in_pack(p) {
+            if !matches!(KINDS[(ix.row(n).bits & 15) as usize], "texture" | "ui") { continue; }
+            let t = ix.rec(n);
+            let Some(f) = t.paths.iter().find(|p| p.to_ascii_lowercase().ends_with(".png")).or_else(|| t.paths.iter().find(|p| p.to_ascii_lowercase().ends_with(".tga"))) else { continue };
+            let stem = f.rsplit('/').next().unwrap_or("").rsplit_once('.').map_or("", |x| x.0).to_lowercase();
+            if let Some(b) = root.get(&t.src) { c.textures.entry((p.to_string(), stem)).or_insert_with(|| b.join(f)); }
+        }
+    }
+    c
+}
+/// The file of a model its triangles can be read from.
+fn meshed(r: &Rec) -> Option<PathBuf> { ["fbx", "glb", "gltf", "obj"].iter().find_map(|e| built(r, e)) }
+fn surfaced(r: &Rec) -> Option<PathBuf> { built(r, "tres").or_else(|| built(r, "mat")) }
+fn solid(r: &Rec, c: &Cache) -> Result<(facts::solid::Solid, Vec<Option<std::sync::Arc<art::Pic>>>), String> {
+    let s = facts::solid(&meshed(r).ok_or("no fbx, glb, gltf or obj of it to show")?)?;
+    let p = s.mats.iter().map(|m| m.base_tex.as_deref().and_then(|t| c.pic(&c.texture(&r.pack, t)?))).collect();
+    Ok((s, p))
+}
+fn material(r: &Rec, c: &Cache) -> Result<(facts::mat::Mat, Option<std::sync::Arc<art::Pic>>), String> {
+    let p = surfaced(r).ok_or("no tres or mat of it to show")?;
+    let m = facts::material(&p)?;
+    let t = m.base_tex.as_deref().and_then(|t| c.pic(&facts::texture_of(&p, &r.pack, t, c)?));
+    Ok((m, t))
+}
 /// A tile for a sheet, and what is said of it.
-fn tile(r: &Rec, side: usize, cut: bool) -> Result<(art::Pic, String), String> {
+fn tile(r: &Rec, c: &Cache, side: usize, cut: bool) -> Result<(art::Pic, String), String> {
+    if matches!(r.kind.as_str(), "model" | "anim") {
+        let (s, p) = solid(r, c)?;
+        let t = facts::solid::shape(&s, &p).map(|s| format!("{}; {}", s.tags().join(" "), s.text())).unwrap_or("nothing drawn in it".into());
+        return Ok((facts::solid::draw(&s, &p, side), t));
+    }
+    if r.kind == "material" {
+        let (m, p) = material(r, c)?;
+        return Ok((facts::solid::ball(&m, p.as_deref(), side), format!("{}; {}", r.facts.tags, m.text())));
+    }
     if r.kind == "sound" {
         let p = heard(r).ok_or("no WAV of it that can be read")?;
         let s = facts::sound::measure(&p).map(|s| s.text()).unwrap_or("too short to say".into());
@@ -359,14 +399,15 @@ fn tile(r: &Rec, side: usize, cut: bool) -> Result<(art::Pic, String), String> {
     Ok((match art::ready(&p, side, None) { Some((q, _)) if cut => q, _ => p.shrunk(side) }, t))
 }
 /// `sides`: the size each is used at, so a board shows it no bigger than the game would.
-fn draw(a: &Args, recs: &[Rec], sides: &[usize], out: &mut String) -> Result<(), String> {
+fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], out: &mut String) -> Result<(), String> {
     let file = Path::new(a.get("out").ok_or("where to? -o FILE.png")?);
     let cell = a.get("cell").map(|c| c.parse().ok().filter(|c| (48..=512).contains(c)).ok_or("--cell takes 48 to 512")).transpose()?.unwrap_or(160);
     let back = art::back(a.get("on").unwrap_or("dark"))?;
+    let c = textures(ix, recs);
     let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
     // reading large pictures takes memory, so only a few at a time
     util::par(recs, util::threads().min(8), |r: &Rec| {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tile(r, cell * 2, !sides.is_empty()))).unwrap_or(Err("reader failed".into())) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tile(r, &c, cell * 2, !sides.is_empty()))).unwrap_or(Err("reader failed".into())) {
             Ok((p, t)) => (Some(p), t),
             Err(e) => (None, e),
         }
@@ -420,7 +461,7 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     let recs: Vec<Rec> = rows.into_iter().skip(from).take(PAGE).map(|r| asked(a, ix.rec(r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
     if left > 0 { let _ = writeln!(out, "{left} more than fit on one sheet: --from {} for the next", from + PAGE + 1); }
-    draw(a, &recs, &[], out)?;
+    draw(a, &ix, &recs, &[], out)?;
     Ok(())
 }
 fn board(a: &Args, out: &mut String) -> Result<(), String> {
@@ -438,7 +479,7 @@ fn board(a: &Args, out: &mut String) -> Result<(), String> {
             if let Some(r) = r { recs.push(r); sides.push(x.side); }
         }
     }
-    if a.on("out") { draw(a, &recs, &sides, out)?; }
+    if a.on("out") { draw(a, &ix, &recs, &sides, out)?; }
     Ok(())
 }
 
@@ -611,6 +652,8 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if as_json { 
         let mut j = json(r, None);
         if matches!(r.kind.as_str(), "ui" | "texture") { if let Some(s) = picture(r).and_then(|p| art::load(&p).ok()).and_then(|p| art::sprite(&p)) { j.pop(); j += &format!(",\"sprite\":{{{}}}}}", s.json()); } }
+        if r.kind == "material" { if let Ok((m, _)) = material(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"material\":{}}}", m.json()); } }
+        if r.kind == "model" { if let Some(Ok(s)) = meshed(r).map(|p| facts::solid(&p)) { j.pop(); j += &format!(",\"materials\":[{}]}}", s.mats.iter().map(|m| m.json()).collect::<Vec<_>>().join(",")); } }
         let _ = writeln!(out, "{j}");
         return;
     }
@@ -628,6 +671,14 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if !r.facts.tags.is_empty() { let _ = writeln!(out, "  tags: {}", r.facts.tags); }
     if matches!(r.kind.as_str(), "ui" | "texture") {
         if let Some(Ok(p)) = picture(r).map(|p| art::load(&p)) { let _ = writeln!(out, "  {}", told(r, &p)); }
+    }
+    if matches!(r.kind.as_str(), "model" | "material") {
+        let c = textures(ix, std::slice::from_ref(r));
+        if r.kind == "material" { if let Ok((m, _)) = material(r, &c) { let _ = writeln!(out, "  {}", m.text()); if !m.left.is_empty() { let _ = writeln!(out, "  also says: {}", m.left.join(", ")); } } }
+        else if let Ok((s, p)) = solid(r, &c) {
+            if let Some(h) = facts::solid::shape(&s, &p) { let _ = writeln!(out, "  {}", h.text()); }
+            for m in s.mats.iter().take(8) { let _ = writeln!(out, "  material {}: {}", m.name, m.text()); }
+        }
     }
     if r.kind == "sound" { if let Some(s) = heard(r).and_then(|p| facts::sound::measure(&p)) { let _ = writeln!(out, "  {}", s.text()); } }
     let mine = ix.by_id(&format!("{:08x}", r.id)).first().map(|n| ix.row(*n).design);
