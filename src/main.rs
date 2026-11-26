@@ -84,7 +84,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       -p PACK     everything in a pack (--from N, as its last line says, for the next page)     --variants  every variant of what is found
       --on auto|dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question     --to-scale  models at one size of metre, a 1.8 m person beside the first
-  afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks, --credits FILE)
+  afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --credits FILE)
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
       --for godot|unity|unreal|gltf   made ready for that engine: its own files as they are, else converted (experimental), and what was lost said
@@ -103,13 +103,6 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk pick ROLE=ID ROLE=NAME ...   the last step: a line each (role, id, kind, pack, file a game imports) and one sheet of the set on stderr;
       refuses what has a picture and was not on a sheet in the last 2 hours (AFK_SEEN_HOURS), saying the afk sheet to run;
       -p PACK that pack's copy   -o FILE.png   --json   AFK_SEEN=FILE where the seen log is (else seen.tsv in AFK_HOME)
-  afk pick ID... --look L [--note TEXT]   put it in one of this game's looks (hud, desert); unpick takes it out
-      --key NAME  the file name it gets   --side 128  the size it is made ready at
-      --border 12,8,12,8      its stretch borders (left,top,right,bottom in the original picture's pixels) when the guess
-                  is wrong; get --look cuts and shrinks them with the picture into sprites.json (--force if it is there already)
-      pick --look L -         many at once from stdin, one a line: name TAB key TAB side TAB note (all but the name may be left out)
-  afk approve ID... --look L              the owner's yes to a pick
-  afk board [LOOK]        the looks and what is in them   (-o FILE.png for pictures; find --like L prefers its packs)
   afk want \"TEXT\"         note something no pack has
   afk log                 what this game rejected and wanted
 
@@ -132,7 +125,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to", "with", "into", "by", "words"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by", "words"];
         let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -224,64 +217,27 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         "migrate" => { need(2, "migrate PROJECT|FILE.unitypackage DEST --to ENGINE")?; carry(a, out)?; }
         "collider" => { need(1, "collider ID|FILE")?; fit_collider(a, out)?; }
         "sheet" => { if !a.on("pack") { need(1, "sheet ID|\"QUESTION\"... [-o FILE.png]")?; } sheet(a, out)?; }
-        "pick" if !a.on("look") && a.words != ["-"] => return pick_words(a, out),
-        "pick" | "unpick" | "approve" => {
-            need(1, &format!("{cmd} ID... --look NAME [--note TEXT]"))?;
-            let look = a.get("look").filter(|l| !l.is_empty()).ok_or("which look? --look hud")?;
-            let key = a.get("key").unwrap_or("");
-            let lines = cmd == "pick" && a.words == ["-"];
-            if !key.is_empty() && (lines || a.words.len() > 1) { return Err("--key names one asset".into()); }
-            let (side, note) = (a.get("side").unwrap_or(""), a.get("note").unwrap_or(""));
-            let ix = Index::open()?;
-            if !lines {
-                for w in &a.words { pick(a, &ix, cmd, look, [w, key, side, note], out)?; }
-                return Ok(0);
-            }
-            let t = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
-            if t.trim().is_empty() { return Err("no lines to pick".into()); }
-            let mut bad = 0;
-            for (n, l) in t.lines().enumerate().filter(|x| !x.1.trim().is_empty()) {
-                let mut c = l.splitn(4, '\t').map(str::trim);
-                // what a line leaves out is what the options say
-                let mut next = |or| c.next().filter(|s| !s.is_empty()).unwrap_or(or);
-                if let Err(e) = pick(a, &ix, cmd, look, [next(""), next(""), next(side), next(note)], out) { bad += 1; let _ = writeln!(out, "line {}: {e}", n + 1); }
-            }
-            if bad > 0 { return Ok(1); }
-        }
-        "board" => board(a, out)?,
+        "pick" => return pick_words(a, out),
         "packs" => packs(a, out)?,
         "theme" => { need(1, "theme \"WORDS\"... [-n 5] [-k KIND] [--no-sheet]")?; return theme::run(a, out); }
         "list" | "ls" => { need(1, "list PACK [WORDS]")?; list(a, out)?; }
         "get" => {
-            let look = a.get("look").map(|l| project::picks(project::find().as_deref(), Some(l)));
-            if look.as_ref().is_some_and(|l| l.is_empty()) { return Err("nothing is picked in that look; see afk board".into()); }
-            need(if look.is_some() { 1 } else { 2 }, "get ID... DEST")?;
+            need(2, "get ID... DEST")?;
             let ix = Index::open()?;
             let (dest, ids) = a.words.split_last().ok_or("where to?")?;
             let dest = Path::new(dest);
             let all = side(a)?;
             let mut todo: Vec<Todo> = Vec::new();
-            for w in ids { let r = ix.rec(named(a, &ix, w)?); todo.push((r.clone(), project::plain(&r.name), all, None)); }
-            for p in look.iter().flatten() {
-                let r = ix.rec(one(&ix, &p.id)?);
-                let key = if p.key.is_empty() { project::plain(&r.name) } else { p.key.clone() };
-                todo.push((r, key, if p.side > 0 { Some(p.side) } else { all }, p.border));
-            }
+            for w in ids { let r = ix.rec(named(a, &ix, w)?); todo.push((r.clone(), project::plain(&r.name), all)); }
             if a.on("related") {
                 for (r, ..) in todo.clone() {
-                    for (k, v) in kin::each(&r.kin) { if k == "part of" || same::ALIKE.contains(&k) { continue; } for (id, _) in v { if let Some(n) = ix.by_id(id).first() { let o = ix.rec(*n); if !todo.iter().any(|t| t.0.id == o.id) { todo.push((o.clone(), project::plain(&o.name), all, None)); } } } }
+                    for (k, v) in kin::each(&r.kin) { if k == "part of" || same::ALIKE.contains(&k) { continue; } for (id, _) in v { if let Some(n) = ix.by_id(id).first() { let o = ix.rec(*n); if !todo.iter().any(|t| t.0.id == o.id) { todo.push((o.clone(), project::plain(&o.name), all)); } } } }
                 }
             }
             if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, out)?; return Ok(0); }
-            let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s, b)| (s.is_some() || b.is_some()) && r.kind == "ui" || (r.kind == "texture" && b.is_some()));
+            let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && r.kind == "ui");
             for (r, ..) in plain { get_one(a, &ix, &r, dest, out)?; }
             if !ready.is_empty() { get_ready(a, &ready, dest, out)?; }
-            if look.is_some() && ids.is_empty() {
-                let now: Vec<&String> = ready.iter().map(|x| &x.1).collect();
-                let t = std::fs::read_to_string(dest.join("sprites.json")).unwrap_or_default();
-                let old: Vec<&str> = t.lines().filter_map(|l| l.strip_prefix('"')?.split_once("\": ")).map(|x| x.0).filter(|k| !now.iter().any(|n| n == k)).collect();
-                if !old.is_empty() { let _ = writeln!(out, "there but no longer picked: {}", old.join(", ")); }
-            }
         }
         "reject" | "unreject" => {
             need(1, "reject ID --why thing|look|size|broken|need [--note TEXT]")?;
@@ -324,62 +280,36 @@ fn rebuild() -> Result<usize, String> {
     index::store(&recs, &folders, &index::labels())
 }
 
-/// One pick, unpick or approval: the asset, the name it gets, the side it is made ready at, a note.
-fn pick(a: &Args, ix: &Index, cmd: &str, look: &str, [w, key, side, note]: [&str; 4], out: &mut String) -> Result<(), String> {
-    if key != project::plain(key) { return Err(format!("--key {key}: letters, digits, - and _")); }
-    let side = if side.is_empty() { None } else { Some(pixels(side)?) }.map(|s| s.to_string()).unwrap_or_default();
-    let border = a.get("border").unwrap_or("");
-    let mut more = vec![key, &side, border];
-    while more.last().is_some_and(|m| m.is_empty()) { more.pop(); }
-    // a pick can be taken out by the key it was given
-    let keyed = if cmd == "pick" { None } else { project::picks(project::find().as_deref(), Some(look)).into_iter().find(|p| p.key == w) };
-    let r = ix.rec(match keyed { Some(p) => one(ix, &p.id)?, None => named(a, ix, w)? });
-    if !border.is_empty() { check_border(&r, border, side.parse().unwrap_or(8192))?; }
-    project::note(cmd, &format!("{:08x}", r.id), &r.name, look, note, &more)?;
-    let _ = writeln!(out, "{cmd} {} in {look}", r.name);
-    Ok(())
-}
-fn check_border(r: &Rec, s: &str, side: usize) -> Result<(), String> {
-    let bad = |e: &str| format!("{}: --border {s} {e}", r.name);
-    let b = project::border(s).ok_or(bad("is not left,top,right,bottom in pixels"))?;
-    let p = art::load(&picture(r).ok_or("no PNG of it")?).map_err(|e| format!("{}: {e}", r.name))?;
-    if b[0].saturating_add(b[2]) > p.w || b[1].saturating_add(b[3]) > p.h { return Err(bad(&format!("is larger than the picture, {}x{}", p.w, p.h))); }
-    let (q, f) = art::ready(&p, side, Some(b)).ok_or("nothing is drawn in it")?;
-    if f.across.is_none() || f.down.is_none() { return Err(bad(&format!("leaves nothing to stretch at {}x{}", q.w, q.h))); }
-    Ok(())
-}
 fn pixels(s: &str) -> Result<usize, String> { s.parse().ok().filter(|s| (1..=8192).contains(s)).ok_or(format!("--side {s}: pixels, 1 to 8192")) }
 fn side(a: &Args) -> Result<Option<usize>, String> { a.get("side").map(pixels).transpose() }
-/// An asset, the name it goes by, the longest side it is made ready at, and borders set by hand.
-type Todo = (Rec, String, Option<usize>, Option<[usize; 4]>);
+/// An asset, the name it goes by, and the longest side it is made ready at.
+type Todo = (Rec, String, Option<usize>);
 /// Sprites cut to what is drawn and made smaller, with sprites.json to say what each can be used as.
 fn get_ready(a: &Args, todo: &[Todo], dest: &Path, out: &mut String) -> Result<(), String> {
     let mut keys = std::collections::HashSet::new();
-    for (r, k, ..) in todo { if !keys.insert(k) { return Err(format!("two sprites would be called {k} ({}): give each a --key", r.name)); } }
+    for (r, k, ..) in todo { if !keys.insert(k) { return Err(format!("two sprites would be called {k} ({}): get them into different folders", r.name)); } }
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let list = dest.join("sprites.json");
     let mut have: BTreeMap<String, String> = BTreeMap::new();
     for l in std::fs::read_to_string(&list).unwrap_or_default().lines() {
         if let Some((k, v)) = l.trim().trim_end_matches(',').strip_prefix('"').and_then(|l| l.split_once("\": ")) { have.insert(k.into(), v.into()); }
     }
-    let mut got: Vec<Result<(String, String), String>> = todo.iter().map(|_| Err(String::new())).collect();
-    util::par(todo, util::threads().min(8), |(r, k, s, b): &Todo| {
+    let mut got: Vec<Result<String, String>> = todo.iter().map(|_| Err(String::new())).collect();
+    util::par(todo, util::threads().min(8), |(r, k, s): &Todo| {
         let to = dest.join(format!("{k}.png"));
         if to.exists() && !a.on("force") { return Err(format!("already there {}", to.display())); }
-        let go = || -> Result<(String, String), String> {
+        let go = || -> Result<String, String> {
             let p = art::load(&picture(r).ok_or("no PNG of it")?)?;
-            let (p, f) = art::ready(&p, s.unwrap_or(8192), *b).ok_or("nothing is drawn in it")?;
+            let (p, f) = art::ready(&p, s.unwrap_or(8192)).ok_or("nothing is drawn in it")?;
             std::fs::write(&to, art::encode(&p)).map_err(|e| e.to_string())?;
-            let lost = b.is_some() && (f.across.is_none() || f.down.is_none());
-            let say = if lost { format!("{k}: its borders leave nothing to stretch at {}x{}\n", p.w, p.h) } else { String::new() };
-            Ok((format!("{{\"id\":\"{:08x}\",\"of\":{},\"px\":[{},{}],{}}}", r.id, json_str(&r.name), p.w, p.h, f.json()), say))
+            Ok(format!("{{\"id\":\"{:08x}\",\"of\":{},\"px\":[{},{}],{}}}", r.id, json_str(&r.name), p.w, p.h, f.json()))
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())).map_err(|e| format!("{}: {e}", r.name))
     }, |i, g| got[i] = g);
     let mut n = 0;
     for ((r, k, ..), g) in todo.iter().zip(got) {
         match g {
-            Ok((j, say)) => { have.insert(k.clone(), j); n += 1; out.push_str(&say); credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; }
+            Ok(j) => { have.insert(k.clone(), j); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; }
             Err(e) => { let _ = writeln!(out, "{e}"); }
         }
     }
@@ -563,7 +493,7 @@ fn felt(r: &Rec, m: &facts::mat::Mat, c: &Cache) -> String {
 }
 /// A tile for a sheet, and what is said of it.
 /// `ppm`: a model's pixels a metre, when all are drawn to one scale.
-fn tile(r: &Rec, c: &Cache, side: usize, cut: bool, ppm: Option<f32>) -> Result<(art::Pic, String), String> {
+fn tile(r: &Rec, c: &Cache, side: usize, ppm: Option<f32>) -> Result<(art::Pic, String), String> {
     if r.kind == "anim" {
         if let Some(t) = built(r, "fbx").and_then(|p| std::fs::read(p).ok()).and_then(|b| facts::fbx::take(&b).ok()) {
             let m = facts::motion::measure(&t).map(|m| format!("{}; {}", m.tags().join(" "), m.text())).unwrap_or("nothing moves in it".into());
@@ -595,7 +525,7 @@ fn tile(r: &Rec, c: &Cache, side: usize, cut: bool, ppm: Option<f32>) -> Result<
     }
     let p = art::load(&picture(r).ok_or("no PNG or TGA of it to show")?)?;
     let t = told(r, &p);
-    Ok((match art::ready(&p, side, None) { Some((q, _)) if cut => q, _ => p.shrunk(side) }, t))
+    Ok((p.shrunk(side), t))
 }
 /// Where a sheet goes: `-o`, else a new file in the temp folder that nothing else has.
 /// `k` sheets: `-o FILE.png` gives FILE-1.png, FILE-2.png...
@@ -641,24 +571,24 @@ fn tile_size(r: &Rec) -> String {
 enum Legend { No, Names, Full }
 /// One result as an agent takes it: number, id, the file a game imports.
 fn path_line(i: usize, r: &Rec) -> String { format!("{}\t{:08x}\t{}\n", i + 1, r.id, full(r).into_iter().next().unwrap_or_default()) }
-/// `sides`: the size each is used at, so a board shows it no bigger than the game would. `groups`: the tile each question starts at, and the question.
+/// `groups`: the tile each question starts at, and the question.
 /// `say` leads the line that names the file.
 /// `lines`: what is said of each picture, besides where the sheets are.
 /// `cols`: rows of exactly that many, on one sheet.
-fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, String)], say: &str, lines: Legend, cols: Option<usize>, out: &mut String) -> Result<(), String> {
+fn draw(a: &Args, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &str, lines: Legend, cols: Option<usize>, out: &mut String) -> Result<(), String> {
     let (cell, pages) = match cols { Some(k) => art::rows(recs.len(), groups, cell(a)?, k), None => art::plan(recs.len(), groups, cell(a)?) };
     // to scale: one size of metre for every model, big enough for the largest and for a person
     let ppm = if a.on("to-scale") {
         let sizes: Vec<[f32; 3]> = recs.iter().filter(|r| r.kind == "model").map(|r| r.facts.size).chain(std::iter::once(PERSON)).collect();
         facts::solid::scale_for(&sizes, cell * 2)
     } else { None };
-    let back = art::back(a.get("on").unwrap_or(if sides.is_empty() { "auto" } else { "dark" }))?;
+    let back = art::back(a.get("on").unwrap_or("auto"))?;
     let files = sheet_files(a, pages.len())?;
     let c = textures(ix, recs);
     let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
     // reading large pictures takes memory, so only a few at a time
     util::par(recs, util::threads().min(8), |r: &Rec| {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tile(r, &c, cell * 2, !sides.is_empty(), ppm))).unwrap_or(Err("reader failed".into())) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tile(r, &c, cell * 2, ppm))).unwrap_or(Err("reader failed".into())) {
             Ok((p, t)) => (Some(p), t),
             Err(e) => (None, e),
         }
@@ -672,8 +602,7 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, S
         else if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some("engine scene only")).collect::<Vec<_>>().join(", ")); }
         else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
         if lines == Legend::Full && !a.on("paths") { if let Some(w) = ix.is_of(r) { let _ = writeln!(out, "       {}: {}", w.head(), w.text); } }
-        let used = sides.get(i).copied().unwrap_or(0);
-        tiles.push(art::Tile { name: short(r), size: tile_size(r), pic: if used > 0 { p.map(|p| p.shrunk(used)) } else { p }, as_is: used > 0 });
+        tiles.push(art::Tile { name: short(r), size: tile_size(r), pic: p });
     }
     // a person beside the first model of each sheet, for its size
     if let Some(k) = ppm {
@@ -761,7 +690,7 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
     let recs: Vec<Rec> = picked.iter().filter(|(_, r)| uniq.insert(r.id)).map(|(_, r)| r.clone()).collect();
     if recs.iter().any(|r| PICTURED.contains(&r.kind.as_str()) || r.kind == "scene") {
         let mut s = String::new();
-        draw(a, &ix, &recs, &[], &[], "sheet:", Legend::No, None, &mut s)?;
+        draw(a, &ix, &recs, &[], "sheet:", Legend::No, None, &mut s)?;
         eprint!("{s}");
     }
     Ok(0)
@@ -786,7 +715,7 @@ fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, sa
     let recs: Vec<Rec> = flat.iter().take(fit).map(|(_, r)| asked(a, ix.rec(*r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
     if left > 0 { let _ = writeln!(out, "{left} more than fit on {MOST_SHEETS} sheets: --from {} for the next", from(a)? + fit + 1); }
-    draw(a, ix, &recs, &[], &groups, say, lines, None, out)
+    draw(a, ix, &recs, &groups, say, lines, None, out)
 }
 /// A person's width, height and depth, drawn beside models to scale.
 const PERSON: [f32; 3] = [0.5, 1.8, 0.3];
@@ -851,7 +780,7 @@ fn todo(a: &Args, by: &str, out: &mut String) -> Result<(), String> {
     let picked: Vec<Rec> = main.into_iter().skip(from(a)?).take(n).map(|x| x.3).collect();
     if picked.is_empty() { out.push_str("done\n"); return Ok(()); }
     let (seen, blind): (Vec<Rec>, Vec<Rec>) = picked.into_iter().partition(|r| PICTURED.contains(&r.kind.as_str()));
-    if !seen.is_empty() { draw(a, &ix, &seen, &[], &[], "sheet:", Legend::No, None, out)?; }
+    if !seen.is_empty() { draw(a, &ix, &seen, &[], "sheet:", Legend::No, None, out)?; }
     for (i, r) in seen.iter().chain(&blind).enumerate() {
         let facts = measured(r, false);
         let _ = writeln!(out, "{}\t{:08x}\t{}\t{}\t{}\t{}{}", i + 1, r.id, r.name, r.kind, r.pack, facts.trim_start(), if i >= seen.len() { " (no picture)" } else { "" });
@@ -901,25 +830,6 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     }
     sheet_of(a, &ix, groups, "wrote", Legend::Full, out)
 }
-fn board(a: &Args, out: &mut String) -> Result<(), String> {
-    let p = project::picks(project::find().as_deref(), a.words.first().map(|s| s.as_str()));
-    if p.is_empty() { out.push_str("nothing picked yet: afk pick ID --look NAME\n"); return Ok(()); }
-    let ix = Index::open()?;
-    let mut by: BTreeMap<&str, Vec<&project::Pick>> = BTreeMap::new();
-    for x in &p { by.entry(&x.look).or_default().push(x); }
-    let (mut recs, mut sides) = (Vec::new(), Vec::new());
-    for (look, v) in by {
-        let _ = writeln!(out, "# {look}: {} picked, {} approved", v.len(), v.iter().filter(|x| x.approved).count());
-        for x in v {
-            let r = ix.by_id(&x.id).first().map(|n| ix.rec(*n));
-            let _ = writeln!(out, "{}{}{}", if x.approved { "yes  " } else { "     " }, r.as_ref().map(line).unwrap_or(format!("{}  {}  (gone from the index)", x.id, x.name)), if x.note.is_empty() { String::new() } else { format!("  -- {}", x.note) });
-            if let Some(r) = r { recs.push(r); sides.push(x.side); }
-        }
-    }
-    if a.on("out") { draw(a, &ix, &recs, &sides, &[], "wrote", Legend::Full, None, out)?; }
-    Ok(())
-}
-
 fn add(a: &Args, out: &mut String) -> Result<(), String> {
     let p = std::fs::canonicalize(&a.words[0]).map_err(|e| format!("{}: {e}", a.words[0]))?;
     if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("unitypackage")) { return add_packages(a, out); }
@@ -983,14 +893,6 @@ fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
     if let Some(s) = a.get("size") { f.size = Some(range(s)?); }
     if let Some(t) = a.get("tris") { f.tris = Some(t.parse().map_err(|_| format!("tris {t}: a number"))?); }
     if !a.on("all") { for id in project::rejected(project::find().as_deref()) { f.hide.extend(ix.by_id(&id)); } }
-    if let Some(l) = a.get("like") {
-        // the approved picks say which packs fit; until there are any, all of them do
-        let p = project::picks(project::find().as_deref(), Some(l));
-        if p.is_empty() { return Err(format!("nothing is picked in {l}; see afk board")); }
-        let yes = p.iter().any(|x| x.approved);
-        let packs: std::collections::HashSet<String> = p.iter().filter(|x| x.approved || !yes).filter_map(|x| ix.by_id(&x.id).first().map(|n| ix.rec(*n).pack)).collect();
-        for k in packs { f.like.extend(ix.in_pack(&k)); }
-    }
     Ok(f)
 }
 

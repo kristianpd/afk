@@ -272,10 +272,8 @@ pub fn sprite(p: &Pic) -> Option<Sprite> {
     Some(Sprite { drawn: [x0, y0, w, h], tint: grey * 100 >= a * 98 && colour.iter().all(|k| *k >= 190), colour, filled: a as f32 / 255.0 / (w * h) as f32, across, down, opaque, hole, about })
 }
 /// A sprite made ready for a game: cut to what is drawn, no side longer than `side`, and the borders it then has.
-/// `border`: left, top, right and bottom set by hand, in the pixels of `p`, instead of the guess.
-pub fn ready(p: &Pic, side: usize, border: Option<[usize; 4]>) -> Option<(Pic, Sprite)> {
+pub fn ready(p: &Pic, side: usize) -> Option<(Pic, Sprite)> {
     let mut s = sprite(p)?;
-    if let Some([l, t, r, b]) = border { (s.across, s.down, s.about) = (Some([l, r]), Some([t, b]), false); }
     let [x, y, w, h] = s.drawn;
     let mut c = Pic::new(w, h, [0; 4]);
     for j in 0..h { c.px[j * w..(j + 1) * w].copy_from_slice(&p.px[(y + j) * p.w + x..][..w]); }
@@ -417,8 +415,8 @@ const GAP: usize = 6;
 const TOP: usize = 18;
 const NAME: usize = 12;
 const BAND: usize = 20;
-/// One picture on a sheet. `as_is`: drawn no larger than it is.
-pub struct Tile { pub name: String, pub size: String, pub pic: Option<Pic>, pub as_is: bool }
+/// One picture on a sheet.
+pub struct Tile { pub name: String, pub size: String, pub pic: Option<Pic> }
 /// Where each tile and each question's label go, and how tall the sheet is. `groups`: the tile each question starts at, and the question.
 /// Where each tile goes, where each label goes (its top and its words), and how tall it all is.
 type Layout<'a> = (Vec<(usize, usize)>, Vec<(usize, &'a str)>, usize);
@@ -513,7 +511,7 @@ pub fn sheet(tiles: &[Tile], groups: &[(usize, String)], cell: usize, cols: usiz
         if let Some(p) = &t.pic {
             let room = cell - 12;
             // small things may be drawn twice as large, never more, so sizes can still be compared a little
-            let q = if !t.as_is && p.w * 2 <= room && p.h * 2 <= room { p.fit(p.w * 2, p.h * 2) } else { p.fit(room.min(p.w), room.min(p.h)) };
+            let q = if p.w * 2 <= room && p.h * 2 <= room { p.fit(p.w * 2, p.h * 2) } else { p.fit(room.min(p.w), room.min(p.h)) };
             o.over(&q, x + (cell - q.w) / 2, y + strip + (cell - q.h) / 2);
         }
     }
@@ -552,16 +550,6 @@ mod tests {
         let s = sprite(&dot).unwrap();
         assert!(!s.tint && s.colour == [200, 30, 30]);
         assert!(sprite(&Pic::new(8, 8, [255, 255, 255, 0])).is_none());
-    }
-    #[test]
-    fn borders_by_hand_are_scaled_like_the_guess() {
-        // in the file's pixels: the 2 of air are cut off first, then the rest is halved
-        let (q, r) = ready(&panel(), 30, Some([8, 6, 12, 1])).unwrap();
-        assert_eq!((q.w, q.h, r.across, r.down), (30, 18, Some([3, 5]), Some([2, 0])));
-        let (_, g) = ready(&panel(), 30, Some([8, 8, 2, 2])).unwrap();
-        assert_eq!((g.across, g.down), { let (_, g) = ready(&panel(), 30, None).unwrap(); (g.across, g.down) });
-        // nothing that is drawn lies between them
-        assert_eq!(ready(&panel(), 60, Some([62, 8, 0, 2])).unwrap().1.across, None);
     }
     #[test]
     fn pictures_round_trip_and_damage_is_an_error() {
@@ -616,7 +604,7 @@ mod tests {
     }
     #[test]
     fn sheets_hold_every_tile() {
-        let t: Vec<Tile> = (0..5).map(|i| Tile { name: format!("T{i}"), size: String::new(), pic: if i == 3 { None } else { Some(panel()) }, as_is: false }).collect();
+        let t: Vec<Tile> = (0..5).map(|i| Tile { name: format!("T{i}"), size: String::new(), pic: if i == 3 { None } else { Some(panel()) } }).collect();
         let s = sheet(&t, &[], 100, 3, 1, &Back::Plain([0, 0, 0, 255]));
         let row = 100 + TOP + NAME + GAP;
         assert_eq!((s.w, s.h), (3 * 106 + 6, 2 * row + 6));
@@ -627,7 +615,7 @@ mod tests {
     fn ink(p: &Pic, x: usize, y: usize, w: usize, h: usize) -> usize { (y..y + h).map(|j| (x..x + w).filter(|i| p.px[j * p.w + i] == [0, 0, 0, 255]).count()).sum() }
     #[test]
     fn tiles_say_their_name_and_size() {
-        let t = |name: &str, size: &str| Tile { name: name.into(), size: size.into(), pic: None, as_is: false };
+        let t = |name: &str, size: &str| Tile { name: name.into(), size: size.into(), pic: None };
         let s = sheet(&[t("Tent", "3.2m"), t("", "")], &[], 100, 2, 1, &Back::Plain([255, 255, 255, 255]));
         // the name under the picture, the size at the right above it; a tile with neither has only its number
         assert!(ink(&s, 6, 6 + TOP + 100, 100, NAME) > 20);
@@ -642,7 +630,7 @@ mod tests {
     }
     #[test]
     fn each_question_starts_a_row_under_its_label() {
-        let t = || Tile { name: "x".into(), size: String::new(), pic: None, as_is: false };
+        let t = || Tile { name: "x".into(), size: String::new(), pic: None };
         let g = vec![(0, "tent".to_string()), (2, "campfire".to_string())];
         let s = sheet(&(0..3).map(|_| t()).collect::<Vec<_>>(), &g, 100, 9, 1, &Back::Plain([0, 0, 0, 255]));
         let row = 100 + TOP + NAME + GAP;
@@ -663,7 +651,7 @@ mod tests {
             assert_eq!((pages[0].start, pages.last().unwrap().end), (0, n));
             assert!(pages.windows(2).all(|w| w[0].end == w[1].start && w[0].start < w[0].end));
             for p in &pages {
-                let s = sheet(&(p.start..p.end).map(|_| Tile { name: "x".into(), size: String::new(), pic: None, as_is: false }).collect::<Vec<_>>(), &p.groups, c, p.cols, p.start + 1, &Back::Auto);
+                let s = sheet(&(p.start..p.end).map(|_| Tile { name: "x".into(), size: String::new(), pic: None }).collect::<Vec<_>>(), &p.groups, c, p.cols, p.start + 1, &Back::Auto);
                 assert!(s.w <= LONG && s.h <= LONG && s.w * s.h <= SEEN, "{n} at {cell}: {}x{}", s.w, s.h);
                 if !groups.is_empty() { assert_eq!(p.groups[0].0, 0, "a sheet starts under a label"); }
             }
@@ -685,7 +673,7 @@ mod tests {
         let mut car = of([250, 250, 250, 255]);
         car.fill(10, 22, 20, 8, [20, 20, 20, 255]);
         assert_eq!(behind(&car), BACKS[1]);
-        let s = sheet(&[Tile { name: String::new(), size: String::new(), pic: Some(of([10, 10, 10, 255])), as_is: false }], &[], 100, 1, 1, &Back::Auto);
+        let s = sheet(&[Tile { name: String::new(), size: String::new(), pic: Some(of([10, 10, 10, 255])) }], &[], 100, 1, 1, &Back::Auto);
         assert_eq!((s.px[0], s.px[30 * s.w + 10]), ([255, 255, 255, 255], BACKS[2]));
     }
     #[test]
@@ -703,7 +691,7 @@ mod tests {
         // open on one side, it is no frame
         for y in 0..60 { for x in 60..80 { p.px[y * 80 + x] = [0; 4]; } }
         assert_eq!(sprite(&p).unwrap().hole, None, "open at a side");
-        let (q, r) = ready(&p, 30, None).unwrap();
+        let (q, r) = ready(&p, 30).unwrap();
         assert_eq!((q.w, q.h, r.drawn), (30, 30, [0, 0, 30, 30]));
     }
 }

@@ -362,7 +362,7 @@ fn colliders_are_fitted_and_written() {
 }
 
 #[test]
-fn sheets_show_sprites_and_boards_keep_picks() {
+fn sheets_show_sprites_and_get_makes_them_ready() {
     let b = Box_::new("sheet");
     b.library();
     for (p, s) in [("ui/hud-pack/Frames/SPR_Frame_Steel.png", fixture::frame_png(64, 32, 6)), ("ui/hud-pack/Frames/SPR_Frame_Rust.png", fixture::frame_png(48, 48, 4)), ("ui/zoo-pack/SPR_Frame_Zebra.png", fixture::frame_png(40, 40, 4))] { b.put(&format!("lib/{p}"), &s); }
@@ -378,55 +378,29 @@ fn sheets_show_sprites_and_boards_keep_picks() {
     assert_eq!(b.afk(&["sheet", "frame", "-o", "x.png", "--on", "purple"]).0, 2);
     let (steel, rust, zebra) = (b.id("steel frame"), b.id("rust frame"), b.id("zebra frame"));
     assert!(b.ok(&["show", &steel]).contains("borders left 6"));
-    // picks are kept in the game, by look
-    assert_eq!(b.afk(&["unpick", &steel]).0, 2, "which look is asked for");
-    b.ok(&["pick", &steel, &rust, "--look", "hud", "--note", "panels"]);
-    b.ok(&["pick", &zebra, "--look", "shop"]);
-    b.ok(&["approve", &steel, "--look", "hud"]);
-    b.ok(&["unpick", &rust, "--look", "hud"]);
-    let o = b.ok(&["board", "-o", "board.png"]);
-    assert!(o.contains("# hud: 1 picked, 1 approved") && o.contains("yes  ") && o.contains("-- panels") && o.contains("# shop: 1 picked, 0 approved"), "{o}");
-    assert!(!b.ok(&["board", "shop"]).contains("Steel"));
-    // a look's packs come first
-    let first = |l: &str| b.ok(&["find", "frame", "--like", l]).lines().nth(1).unwrap().to_string();
-    assert!(first("shop").contains("Zebra") && first("hud").contains("hud-pack"));
-    assert_eq!(b.afk(&["find", "frame", "--like", "nothing"]).0, 2);
-    // several at once, or a whole look
+    // several at once
     b.ok(&["get", &steel, &rust, "art"]);
     assert!(b.dir.join("game/art/SPR_Frame_Steel.png").is_file() && b.dir.join("game/art/SPR_Frame_Rust.png").is_file());
-    b.ok(&["get", "--look", "shop", "shop"]);
-    assert!(b.dir.join("game/shop/SPR_Frame_Zebra.png").is_file());
     assert_eq!(b.afk(&["get", &steel]).0, 2);
     // by name, and only by the whole name
     assert!(b.ok(&["show", "spr_frame_steel"]).contains(&steel));
     assert_eq!(b.afk(&["show", "SPR_Frame"]).0, 2);
     assert!(b.ok(&["show", &steel, "--json"]).contains("\"sprite\":{\"drawn\":[0,0,64,32],\"tint\":true"), "facts are in the json too");
-    // a whole look made ready: named, cut, made small, with its borders
-    b.ok(&["pick", "SPR_Frame_Steel", "--look", "hud", "--key", "panel", "--side", "32"]);
-    b.ok(&["pick", &rust, "--look", "hud"]);
-    b.ok(&["get", "--look", "hud", "ready", "--side", "24"]);
+    // made ready: cut, made small, with its borders
+    b.ok(&["get", &steel, &rust, "ready", "--side", "32"]);
     let j = std::fs::read_to_string(b.dir.join("game/ready/sprites.json")).unwrap();
-    assert!(j.contains("\"panel\": {") && j.contains("\"px\":[32,16]") && j.contains("\"across\":[3,3],\"down\":[3,3]"), "{j}");
-    assert!(j.contains("\"SPR_Frame_Rust\": {") && j.contains("\"px\":[24,24]"), "{j}");
-    let png = std::fs::read(b.dir.join("game/ready/panel.png")).unwrap();
+    assert!(j.contains("\"SPR_Frame_Steel\": {") && j.contains("\"px\":[32,16]") && j.contains("\"across\":[3,3],\"down\":[3,3]"), "{j}");
+    assert!(j.contains("\"SPR_Frame_Rust\": {") && j.contains("\"px\":[32,32]"), "{j}");
+    let png = std::fs::read(b.dir.join("game/ready/SPR_Frame_Steel.png")).unwrap();
     assert_eq!(&png[16..26], &[0, 0, 0, 32, 0, 0, 0, 16, 8, 6], "32 by 16, still see-through");
-    let o = b.ok(&["get", "--look", "hud", "ready", "--side", "24"]);
+    let o = b.ok(&["get", &steel, &rust, "ready", "--side", "32"]);
     assert!(o.contains("already there") && o.contains("made 0"), "{o}");
     b.ok(&["get", &zebra, "ready", "--side", "16"]);
     let j = std::fs::read_to_string(b.dir.join("game/ready/sprites.json")).unwrap();
     assert!(j.matches("\"id\"").count() == 3, "what was there is kept: {j}");
-    assert_eq!(b.afk(&["pick", &rust, "--look", "hud", "--key", "../up"]).0, 2);
-    // what is no longer picked is said; a key takes a pick out; credits go where they are wanted
-    b.ok(&["unpick", "panel", "--look", "hud"]);
-    let o = b.ok(&["get", "--look", "hud", "ready", "--side", "24", "--force", "--credits", "CREDITS.txt"]);
-    assert!(o.contains("no longer picked: ") && o.contains("panel"), "{o}");
+    // credits go where they are wanted
+    b.ok(&["get", &rust, "ready", "--side", "24", "--force", "--credits", "CREDITS.txt"]);
     assert!(std::fs::read_to_string(b.dir.join("game/CREDITS.txt")).unwrap().contains("SPR_Frame_Rust"));
-    // the log is only text: a key in it never leaves the folder
-    let log = b.dir.join("game/.afk/log.tsv");
-    let t = std::fs::read_to_string(&log).unwrap() + &format!("1\tpick\t{zebra}\tSPR_Frame_Zebra\tbad\t\t../../out\t16\n");
-    std::fs::write(&log, t).unwrap();
-    b.ok(&["get", "--look", "bad", "bad"]);
-    assert!(b.dir.join("game/bad/out.png").is_file() && !b.dir.join("out.png").exists());
 }
 #[test]
 fn still_things_get_one_shape_or_their_own_triangles() {
@@ -503,24 +477,6 @@ fn a_long_list_is_cut_and_goes_on() {
 }
 
 #[test]
-fn picks_come_in_lines() {
-    let b = Box_::new("lines");
-    b.library();
-    for n in ["Steel", "Rust", "Moss"] { b.put(&format!("lib/ui/hud-pack/Frames/SPR_Frame_{n}.png"), &fixture::frame_png(64, 32, n.len() as u32)); }
-    b.ok(&["index"]);
-    let id = b.id("moss frame");
-    let (c, o) = b.fed(&["pick", "--look", "hud", "--note", "panels", "-"], &format!("SPR_Frame_Steel\tpanel\t32\tthe main one\r\n\n{id}\nSPR_Frame_Nope\tx\nSPR_Frame_Rust\t../up\nSPR_Frame_Rust\trust\tbig\nSPR_Frame_Rust\t\t24\n"));
-    assert_eq!(c, 1, "some lines were bad: {o}");
-    assert!(o.contains("line 4: no asset SPR_Frame_Nope") && o.contains("line 5: ") && o.contains("line 6: ") && !o.contains("line 1:") && !o.contains("line 2:"), "{o}");
-    let log = std::fs::read_to_string(b.dir.join("game/.afk/log.tsv")).unwrap();
-    let kept: Vec<String> = log.lines().map(|l| l.split('\t').skip(3).collect::<Vec<_>>().join("|")).collect();
-    assert_eq!(kept, ["SPR_Frame_Steel|hud|the main one|panel|32", "SPR_Frame_Moss|hud|panels", "SPR_Frame_Rust|hud|panels||24"]);
-    assert_eq!(b.fed(&["pick", "--look", "hud", "-"], "SPR_Frame_Rust\trust\n").0, 0);
-    assert_eq!(b.fed(&["pick", "--look", "hud", "-"], "").0, 2, "nothing to pick is said");
-    assert_eq!(b.fed(&["pick", "--look", "hud", "--key", "one", "-"], "SPR_Frame_Rust\n").0, 2, "--key names one asset");
-}
-
-#[test]
 fn a_kind_alone_is_listed() {
     let b = Box_::new("kind");
     b.library();
@@ -542,47 +498,6 @@ fn a_kind_alone_is_listed() {
     let (c, o) = b.afk(&["find", "-k", "model", "-s", "900.."]);
     assert!(c == 1 && o.contains("nothing matches") && !o.contains("in the library"), "{o}");
     assert_eq!(b.afk(&["find"]).0, 2, "with no kind either, it asks for words");
-}
-
-#[test]
-fn borders_set_by_hand_are_kept() {
-    let b = Box_::new("border");
-    b.put("lib/ui/hud-pack/Frames/SPR_Frame_Steel.png", &fixture::frame_png(64, 32, 6));
-    b.put("lib/ui/hud-pack/Frames/SPR_Frame_Rust.png", &fixture::frame_png(64, 32, 4));
-    b.put("lib/ui/hud-pack/Frames/SPR_Broken.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x40\0\0\0\x40");
-    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
-    b.ok(&["index"]);
-    let bad = |v: &str, why: &str| { let (c, o) = b.afk(&["pick", "SPR_Frame_Steel", "--look", "hud", "--border", v]); assert!(c == 2 && o.contains(why), "{v}: {o}"); };
-    for v in ["8,8,8", "8,8,8,x", "8,8,8,8,8", "-1,8,8,8"] { bad(v, "left,top,right,bottom"); }
-    bad("40,4,30,4", "larger than the picture, 64x32");
-    bad("4,20,4,20", "larger than the picture, 64x32");
-    bad("18446744073709551615,1,1,1", "larger than the picture");
-    bad("32,4,32,4", "nothing to stretch");
-    let (c, o) = b.afk(&["pick", "SPR_Broken", "--look", "hud", "--border", "1,1,1,1"]);
-    assert!(c == 2 && o.contains("not a picture"), "{o}");
-    assert!(!b.dir.join("game/.afk/log.tsv").exists(), "nothing bad is picked");
-    b.ok(&["pick", "SPR_Frame_Steel", "--look", "hud", "--key", "panel", "--border", "20,10,8,4"]);
-    // a later word about it leaves them alone
-    b.ok(&["pick", "SPR_Frame_Steel", "--look", "hud", "--note", "wide"]);
-    b.ok(&["pick", "SPR_Frame_Rust", "--look", "hud"]);
-    let json = |d: &str| std::fs::read_to_string(b.dir.join(format!("game/{d}/sprites.json"))).unwrap();
-    b.ok(&["get", "--look", "hud", "small", "--side", "32"]);
-    let j = json("small");
-    let of = |j: &str, k: &str| j.lines().find(|l| l.starts_with(&format!("\"{k}\""))).unwrap().to_string();
-    assert!(of(&j, "panel").contains("\"px\":[32,16]") && of(&j, "panel").contains("\"across\":[10,4],\"down\":[5,2]"), "halved with the picture: {j}");
-    assert!(of(&j, "SPR_Frame_Rust").contains("\"across\":[2,2],\"down\":[2,2]"), "the guess, where nothing was said: {j}");
-    // with no side, only what has borders is made ready, at its own size
-    b.ok(&["get", "--look", "hud", "full"]);
-    assert!(json("full").contains("\"across\":[20,8],\"down\":[10,4]") && !json("full").contains("Rust"), "{}", json("full"));
-    // so small that nothing is left between them: said, not hidden
-    let o = b.ok(&["get", "--look", "hud", "tiny", "--side", "2"]);
-    assert!(o.contains("panel: its borders leave nothing to stretch at 2x1"), "{o}");
-    // the log is only text
-    let log = b.dir.join("game/.afk/log.tsv");
-    let t = std::fs::read_to_string(&log).unwrap() + &format!("1\tpick\t{}\tx\tbad\t\tk\t16\t18446744073709551615,9,9,9\n", b.id("rust frame"));
-    std::fs::write(&log, t).unwrap();
-    b.ok(&["get", "--look", "bad", "bad"]);
-    assert!(json("bad").contains("\"across\":[1,1]"), "{}", json("bad"));
 }
 
 #[test]

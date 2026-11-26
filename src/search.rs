@@ -11,7 +11,7 @@ pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); PAR
 pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u32 }
 
 #[derive(Default)]
-pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub like: HashSet<u32>, pub with: Option<HashSet<u32>> }
+pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>> }
 /// `lacks`: the question's words it has nothing for. `near`: those it has only a word like, and that word.
 #[derive(Default)]
 /// `said`: the field of its description a word of the question was found in only there.
@@ -336,7 +336,7 @@ impl Index {
             // a flat card is seldom what is meant by the name of a thing
             let long = row.size.iter().copied().fold(0.0, f32::max);
             let card = row.tris > 0 && row.tris <= 16 && long > 0.0 && row.size.iter().any(|x| *x < long * 0.002);
-            let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if f.like.contains(&r) { 0.08 } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
+            let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
             // what has every word comes first, then what has something like each, then what lacks one
             let step = if whole(r) { 0 } else if held[r as usize] & need == need && mine[r as usize] & hb == hb { 1 } else if mine[r as usize] & hb == hb || held[r as usize] & hb == 0 { 2 } else { 3 } + minor as u32 + if named.is_some_and(|n| n != k as usize) { 4 } else { 0 };
             let e = best.entry(row.design).or_insert((u32::MAX, f32::MIN, 0.0, 0));
@@ -473,7 +473,6 @@ impl Index {
         let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32);
         let mut seen = HashSet::new();
         let mut v: Vec<u32> = (0..self.n as u32).filter(|r| { let row = self.row(*r); keep(&row, f, kind) && pack.is_none_or(|p| p.contains(r)) && !f.hide.contains(r) && f.with.as_ref().is_none_or(|w| w.contains(r)) && seen.insert(row.design) }).collect();
-        v.sort_by_key(|r| !f.like.contains(r));
         let designs = v.len();
         v.truncate(want);
         Answer { hits: v.into_iter().map(|rec| Hit { rec, score: 1.0, ..Default::default() }).collect(), verdict: if designs > 0 { "all" } else { "none" }, designs, ..Default::default() }
