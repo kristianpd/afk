@@ -110,7 +110,28 @@ type Pics = Vec<Option<std::sync::Arc<crate::art::Pic>>>;
 /// A small copy of the picture each material is drawn with.
 pub fn pics(path: &Path, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Pics {
     s.mats.iter().map(|m| {
-        let t = m.base_tex.as_deref()?;
+        let p = pic(path, m.base_tex.as_deref()?, pack, c)?;
+        let masks: Vec<_> = m.masks.iter().filter_map(|(t, k)| Some((pic(path, t, pack, c)?, *k))).collect();
+        Some(if masks.is_empty() { p } else { std::sync::Arc::new(masked(&p, &masks)) })
+    }).collect()
+}
+/// A picture with the parts a shader colours from masks coloured in: each mask's red says how much.
+pub fn masked(p: &crate::art::Pic, masks: &[(std::sync::Arc<crate::art::Pic>, [f32; 4])]) -> crate::art::Pic {
+    let mut o = p.clone();
+    for (mk, k) in masks.iter().filter(|m| m.0.w > 0 && m.0.h > 0) {
+        for y in 0..o.h {
+            for x in 0..o.w {
+                let v = mk.px[(y * mk.h / o.h) * mk.w + x * mk.w / o.w][0] as f32 / 255.0 * k[3];
+                let c = &mut o.px[y * o.w + x];
+                for i in 0..3 { c[i] = (c[i] as f32 * (1.0 - v + v * k[i].clamp(0.0, 1.0))).clamp(0.0, 255.0) as u8; }
+            }
+        }
+    }
+    o
+}
+/// A picture a model's material names.
+fn pic(path: &Path, t: &str, pack: &str, c: &godot::Cache) -> Option<std::sync::Arc<crate::art::Pic>> {
+    {
         if let Some(i) = t.strip_prefix("image:") { return c.inside(path, i.parse().ok()?); }
         if let Some(g) = t.strip_prefix("guid:") { return c.pic(&c.guid(path, g)?); }
         if let Some(r) = t.strip_prefix("res://") {
@@ -121,7 +142,7 @@ pub fn pics(path: &Path, s: &solid::Solid, pack: &str, c: &godot::Cache) -> Pics
         // a glTF file says where its pictures are
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf")) && !t.contains("..") && !t.starts_with('/') && beside.is_file() { return c.pic(&beside); }
         c.pic(&c.texture(pack, t)?)
-    }).collect()
+    }
 }
 fn shaped(path: &Path, f: Facts, s: &mut solid::Solid, pack: &str, c: &godot::Cache) -> Facts {
     worn::dress(s, path, pack, c);
@@ -294,5 +315,38 @@ impl Bounds {
     pub fn size(&self, unit: f64) -> [f32; 3] {
         if self.is_empty() { return [0.0; 3]; }
         [0, 1, 2].map(|i| ((self.hi[i] - self.lo[i]) * unit) as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A shader that colours skin from a mask: the picture leaves the skin white, the material says its colour.
+    #[test]
+    fn skin_a_mask_colours_is_drawn_in_its_colour() {
+        let d = crate::fixture::tmp("masked");
+        let put = |rel: &str, b: &[u8], g: char| { let p = d.join("Assets").join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, b).unwrap(); std::fs::write(format!("{}.meta", p.display()), format!("fileFormatVersion: 2\nguid: {}\n", g.to_string().repeat(32))).unwrap(); p };
+        std::fs::create_dir_all(d.join("Assets")).unwrap();
+        std::fs::write(d.join("Assets.meta"), "guid: ffffffffffffffffffffffffffffffff\n").unwrap();
+        // white on the left, red on the right; the masks cover the left
+        put("T/Atlas.png", &crate::fixture::png(8, 8, |x, _| if x < 4 { [255; 4] } else { [255, 0, 0, 255] }), 'a');
+        let left = crate::fixture::png(8, 8, |x, _| if x < 4 { [255, 255, 255, 255] } else { [0, 0, 0, 255] });
+        put("T/Skin.png", &left, 'b');
+        put("T/Glow.png", &left, 'c');
+        let tex = |k: &str, g: char| format!("    - {k}:\n        m_Texture: {{fileID: 2800000, guid: {}, type: 3}}\n        m_Scale: {{x: 1, y: 1}}\n        m_Offset: {{x: 0, y: 0}}\n", g.to_string().repeat(32));
+        let mat = format!("%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Skin\n  m_Shader: {{fileID: -6, guid: {}, type: 3}}\n  m_SavedProperties:\n    m_TexEnvs:\n{}{}{}{}    m_Floats:\n    - _Metallic: 0\n    m_Colors:\n    - _BaseColor: {{r: 1, g: 1, b: 1, a: 1}}\n    - _Skin_Color: {{r: 1, g: 0.5, b: 0.25, a: 0}}\n    - _Emissive_Color: {{r: 0, g: 0, b: 1, a: 0}}\n",
+            "9".repeat(32), tex("_Albedo_Map", 'a'), tex("_Skin_Mask", 'b'), tex("_Hair_Mask", 'b'), tex("_Emissive_Mask", 'c'));
+        let f = put("M/Skin.mat", mat.as_bytes(), 'd');
+        let m = material(&f).unwrap();
+        assert_eq!(m.masks.iter().map(|x| (x.0.as_str(), x.1)).collect::<Vec<_>>(), [(format!("guid:{}", "b".repeat(32)).as_str(), [1.0, 0.5, 0.25, 1.0])], "a mask with no colour of its own, or one that glows, paints nothing");
+        let s = solid::Solid { mats: vec![m], ..Default::default() };
+        let c = godot::Cache::default();
+        let p = pics(&f, &s, "pack", &c)[0].clone().unwrap();
+        let at = |x: usize| p.px[p.h / 2 * p.w + x * p.w / 8];
+        assert_eq!((at(1), at(6)), ([255, 127, 63, 255], [255, 0, 0, 255]));
+        // an amount of none paints nothing
+        let none = format!("{mat}    m_Floats:\n    - _SkinAmount: 0\n").replace("_Skin_Color", "_SkinColor").replace("_Skin_Mask", "_SkinMaskTexture").replace("    m_Floats:\n    - _Metallic: 0\n", "");
+        assert!(mat::from_unity(&none).unwrap().masks.is_empty());
+        assert_eq!(mat::from_unity(&none.replace("_SkinAmount: 0", "_SkinAmount: 0.5")).unwrap().masks.len(), 1);
     }
 }

@@ -25,6 +25,8 @@ pub struct Mat {
     pub shader: Option<String>,
     /// Other pictures of a custom shader that could be its colour: the first may be one the project no longer has.
     pub others: Vec<(String, [f32; 4])>,
+    /// Parts of its picture a custom shader colours over: a mask picture (red, 0 to 1), the colour it is multiplied by, and how much.
+    pub masks: Vec<(String, [f32; 4])>,
     /// Its colour was chosen, even if it is plain white.
     pub sure: bool,
     /// What the file says that this record has no place for.
@@ -33,7 +35,7 @@ pub struct Mat {
 impl Default for Mat {
     fn default() -> Mat {
         Mat { name: String::new(), base: [1.0; 4], base_tex: None, normal: None, bump: 1.0, metal: 0.0, metal_tex: None, rough: 1.0, rough_tex: None, occ_tex: None,
-            emit: [0.0; 3], power: 1.0, emit_tex: None, alpha: Alpha::Solid, two: false, unlit: false, uv: [1.0, 1.0, 0.0, 0.0], shader: None, others: vec![], sure: false, left: vec![] }
+            emit: [0.0; 3], power: 1.0, emit_tex: None, alpha: Alpha::Solid, two: false, unlit: false, uv: [1.0, 1.0, 0.0, 0.0], shader: None, others: vec![], masks: vec![], sure: false, left: vec![] }
     }
 }
 fn nums(s: &str) -> Vec<f32> { s.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e' | '+'))).filter_map(|x| x.parse::<f32>().ok()).filter(|x| x.is_finite()).collect() }
@@ -258,6 +260,17 @@ pub fn from_unity(text: &str) -> Result<Mat, String> {
     };
     // a tint no one could see is a setting left over, unless a known shader blends with it
     if m.base[3] <= 0.0 && (!known || !matches!(m.alpha, Alpha::Blend | Alpha::Add)) { m.base[3] = 1.0; }
+    // a shader that colours skin or hair from a mask leaves those parts of the picture white
+    if !known {
+        let bare = |k: &str| k.to_ascii_lowercase().replace('_', "");
+        for x in tex.iter().filter(|x| !x.1.is_empty()) {
+            let k = bare(&x.0);
+            let Some(w) = k.strip_suffix("masktexture").or_else(|| k.strip_suffix("mask")).filter(|w| !w.is_empty() && !["emis", "emit", "glow", "light", "alpha", "detail", "clip", "coat", "stencil"].iter().any(|n| w.contains(n))) else { continue };
+            let Some(c) = co.iter().find(|c| c.1.len() >= 3 && ["color", "colour", "tint"].iter().any(|e| bare(&c.0) == format!("{w}{e}"))) else { continue };
+            let much = fl.iter().find(|f| bare(&f.0) == format!("{w}amount")).map_or(1.0, |f| f.1.clamp(0.0, 1.0));
+            if much > 0.0 { m.masks.push((name(x), [c.1[0], c.1[1], c.1[2], much])); }
+        }
+    }
     for x in &tex { if !x.1.is_empty() && !matches!(x.0.as_str(), "_MainTex" | "_BaseMap" | "_BumpMap" | "_MetallicGlossMap" | "_OcclusionMap" | "_EmissionMap") && ![&m.base_tex, &m.normal, &m.emit_tex].iter().any(|u| u.as_deref() == Some(&name(x))) { m.left.push(x.0.clone()); } }
     Ok(m)
 }

@@ -41,7 +41,9 @@ impl Cache {
         let mut v: Vec<(&String, &PathBuf)> = if stem.len() >= 6 && !odd(stem) { all.iter().filter(|(k, _)| k.ends_with(stem.as_str()) && !odd(k)).collect() } else { vec![] };
         if v.is_empty() && stem.len() >= 6 && !odd(stem) { v = all.iter().filter(|(k, _)| { let h = words(k); !odd(k) && w.iter().all(|x| h.contains(x)) }).collect(); }
         v.sort_by_key(|(k, _)| (k.len(), k.to_string()));
-        let p = v.first().map(|x| x.1.clone());
+        // or a working copy of it, named with words after the shipped one's: `Pack_01_A_Skin_Test`
+        let cut = || std::iter::successors(Some(stem.as_str()), |s| Some(s.rsplit_once(['_', '-', ' '])?.0)).skip(1).take_while(|s| s.len() >= 6 && !odd(s)).find_map(at);
+        let p = v.first().map(|x| x.1.clone()).or_else(|| if odd(stem) { None } else { cut() });
         self.meant.lock().unwrap_or_else(|e| e.into_inner()).insert(key, p.clone());
         p
     }
@@ -555,6 +557,18 @@ fn xform(v: &str) -> Option<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A model names the working copy of a picture; the pack ships it under the start of that name.
+    #[test]
+    fn a_working_copy_finds_the_picture_shipped() {
+        let mut c = Cache::default();
+        for n in ["Pack_01_A.png", "Pack_01_A_Normal.png", "Rock_01.png"] { c.add("p", PathBuf::from("/x").join(n)); }
+        let t = |n: &str| c.texture("p", n).map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(t("Pack_01_A_Skin_Test.psd").as_deref(), Some("Pack_01_A.png"));
+        assert_eq!(t("Rock_01_old.tga").as_deref(), Some("Rock_01.png"));
+        // never a normal map for a colour, never a picture for a part of a name too short to say
+        assert_eq!(t("Pack_01_A_Normal_Test.psd"), None);
+        assert_eq!(t("Tree_X_Bark"), None);
+    }
     fn mesh_bytes() -> Vec<u8> {
         let mut b = b"RSRC....aabb\0\0\0\0".to_vec();
         b.extend(16u32.to_le_bytes());
