@@ -20,6 +20,8 @@ const EVERY: f32 = 1.1;
 const SAID: [&str; 6] = ["model", "scene", "vfx", "sound", "ui", "anim"];
 /// The kinds an `also:` line is for: they never rank packs.
 const ALSO: [&str; 3] = ["sound", "ui", "anim"];
+/// Packs a `goes with:` line names.
+const GOES: usize = 4;
 /// Fewer things than this to draw and a pack gets no row.
 const ROW_MIN: usize = 3;
 /// Pictures a pack's row of the sheet, and of them at most this many that have a word of the theme.
@@ -95,6 +97,7 @@ pub fn run(a: &Args, out: &mut String) -> Result<i32, String> {
     let names: Vec<HashSet<String>> = table.iter().map(pack_words).collect();
     let groups = crate::search::groups();
     let plain = a.on("plain");
+    let styles = crate::style::Styles::open();
     // as find reads them: quoted parts and commas split themes, a bare `theme pirate tavern` is one
     let themes = crate::questions(&if a.words.len() > 1 && !a.words.iter().any(|w| w.contains(' ')) { vec![a.words.join(" ")] } else { a.words.clone() });
     let mut rows: Vec<(String, Vec<u32>)> = Vec::new();
@@ -168,6 +171,9 @@ pub fn run(a: &Args, out: &mut String) -> Result<i32, String> {
             let folders = folders(&items, kind.as_deref());
             let held = if folders.is_empty() { leading(&items, kind.as_deref()) } else { folders.iter().map(|(n, v)| (n.clone(), v.len())).collect() };
             if !held.is_empty() { let _ = writeln!(out, "   holds: {}", held.iter().take(FOLDERS).map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(", ")); }
+            // the packs of its look not already shown
+            let above: Vec<&str> = fits[..=rank].iter().map(|f| table[f.pack][0].as_str()).collect();
+            if let Some(g) = styles.as_ref().map(|s| s.near(&p[0], GOES, &above)).filter(|v| !v.is_empty()) { let _ = writeln!(out, "   goes with: {}", g.join(", ")); }
             if !a.on("no-sheet") {
                 let themed: Vec<Vec<u32>> = f.has.iter().map(|m| { let mut v: Vec<(u32, bool)> = m.values().copied().collect(); v.sort_by_key(|x| (!x.1, x.0)); v.into_iter().map(|x| x.0).collect() }).collect();
                 let row = choose(&items, &folders, &themed, kind.as_deref());
@@ -224,8 +230,8 @@ fn items_of(ix: &Index, pack: &str, kind: Option<&str>) -> Vec<Item> {
         let c: Vec<&str> = line.split('\t').collect();
         let col = |i: usize| c.get(i).copied().unwrap_or("");
         let path = col(19).split('|').next().unwrap_or("");
-        // the nearest folder that says more than a file format or the pack's own name
-        let folder = path.split('/').rev().skip(1).find(|d| {
+        // the nearest folder inside the pack's own that says more than a file format or the pack's own name
+        let folder = path.split('/').rev().skip(1).take_while(|d| *d != pack).find(|d| {
             let l = d.to_ascii_lowercase();
             let ws: Vec<String> = util::words(d).into_iter().map(|w| singular(&w)).collect();
             !d.is_empty() && *d != pack && !words::FOLDERS.contains(&l.as_str()) && !words::KIND_DIRS.contains(&l.as_str()) && !ws.iter().all(|w| own.contains(w) || words::version(w))

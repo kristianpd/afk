@@ -858,6 +858,8 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
     let looks = looks(recs);
     let pt: String = counts.iter().map(|(p, k)| format!("{p}\t{}\t{}\t{}\n", k.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "), labels.get(*p).map(|s| s.as_str()).unwrap_or(""), looks.get(*p).map(|s| s.as_str()).unwrap_or(""))).collect();
     write_atomic(&home().join("packs.tsv"), pt.as_bytes()).map_err(e)?;
+    // each pack's style, made here where every record is at hand, so asking which packs go together reads one small file
+    write_atomic(&home().join(crate::style::FILE), crate::style::table(recs).as_bytes()).map_err(e)?;
     Ok(recs.len())
 }
 

@@ -2057,3 +2057,65 @@ fn a_theme_row_is_biggest_first_and_needs_three_things() {
     assert_eq!(names.len(), 8, "{names:?}");
     assert!(!names.iter().any(|n| n.starts_with("Mug") || n.starts_with("Bottle")), "{names:?}");
 }
+/// An index of made-up cubes, a pack at a time: (pack, models, triangles, tags, packs it shares its files with), rebuilt
+/// into a library; then labels.
+fn styled_library(b: &Box_, packs: &[(&str, usize, u32, &str, &str)], labels: &[(&str, &str)]) {
+    let head = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint\tparts\tbeside\tkin";
+    let mut t = format!("#{head}\n");
+    let mut id = 0x1000u32;
+    for (pack, n, tris, tags, also) in packs {
+        for i in 0..*n {
+            id += 1;
+            let kind = if tris == &0 { "sound" } else { "model" };
+            let name = format!("{}_{i:02}", if kind == "sound" { "Hit" } else { "Cube" });
+            let size = if kind == "sound" { "\t\t".to_string() } else { "3.00\t3.00\t3.00".into() };
+            t.push_str(&format!("{id:08x}\t{kind}\t{name}\t{pack}\t{size}\t{}\t\t\t\t\t\t{}\t\t\t{}\tlib\t\tlib/{pack}/{name}.fbx\t{}\t\t\t\t\n", if *tris > 0 { tris.to_string() } else { String::new() }, if kind == "sound" { "wav" } else { "fbx" }, if i < 10 { *also } else { "" }, if kind == "sound" { "" } else { *tags }));
+        }
+    }
+    std::fs::create_dir_all(b.dir.join("home")).unwrap();
+    std::fs::write(b.dir.join("home/index.tsv"), t).unwrap();
+    b.ok(&["rebuild"]);
+    for (p, w) in labels { let mut a = vec!["label", p]; a.extend(w.split(' ')); b.ok(&a); }
+}
+fn goes(o: &str) -> Vec<String> { o.lines().find_map(|l| l.trim().strip_prefix("goes with: ")).map(|l| l.split(", ").map(String::from).collect()).unwrap_or_default() }
+#[test]
+fn packs_of_one_look_go_together() {
+    let b = Box_::new("style");
+    // a town and its look-alike; a grim, detailed keep; two pairs, the second of each a little further from the town
+    styled_library(&b, &[
+        ("town", 40, 300, "flat-coloured vivid", ""), ("shops", 40, 310, "flat-coloured vivid", ""), ("keep", 40, 6000, "detailed muted dark", ""),
+        ("a-yard", 40, 550, "flat-coloured vivid", ""), ("b-yard", 40, 150, "flat-coloured vivid", ""),
+        ("c-yard", 40, 2400, "flat-coloured vivid", ""), ("d-yard", 40, 33, "flat-coloured vivid", "town"),
+        ("tiny", 10, 300, "flat-coloured vivid", ""), ("noise", 5, 0, "", ""),
+    ], &[]);
+    let o = b.ok(&["packs", "town"]);
+    let g = goes(&o);
+    assert_eq!(g.len(), 6, "eight at most, only packs with a style: {o}");
+    assert_eq!(g[0], "shops", "{o}");
+    assert_eq!(g.last().map(|s| s.as_str()), Some("keep"), "{o}");
+    assert!(!g.iter().any(|p| p == "tiny" || p == "noise" || p == "town"), "{o}");
+    // a little further in look, a pack that ships the town's files is nearer
+    let at = |g: &[String], p: &str| g.iter().position(|x| x == p).unwrap();
+    assert!(at(&g, "d-yard") < at(&g, "c-yard"), "{o}");
+    assert!(at(&g, "a-yard") < at(&g, "b-yard"), "{o}");
+    // a word of the town's world on its label pulls a pack in
+    b.ok(&["label", "town", "modern", "suburb"]);
+    b.ok(&["label", "b-yard", "modern", "roadworks"]);
+    let g = goes(&b.ok(&["packs", "town"]));
+    assert!(at(&g, "b-yard") < at(&g, "a-yard"), "{g:?}");
+    // no style, no line, no error
+    for p in ["tiny", "noise"] { assert!(goes(&b.ok(&["packs", p])).is_empty()); }
+}
+#[test]
+fn a_theme_says_which_packs_go_with_each() {
+    let b = Box_::new("themegoes");
+    styled_library(&b, &[
+        ("town", 40, 300, "flat-coloured vivid", ""), ("shops", 40, 310, "flat-coloured vivid", ""), ("keep", 40, 6000, "detailed muted dark", ""),
+        ("a-yard", 40, 550, "flat-coloured vivid", ""), ("b-yard", 40, 150, "flat-coloured vivid", ""), ("c-yard", 40, 2400, "flat-coloured vivid", ""),
+    ], &[("town", "brick street"), ("shops", "brick")]);
+    let o = b.ok(&["theme", "brick street", "--no-sheet"]);
+    assert_eq!(ranked(&o), ["town", "shops"], "{o}");
+    let g = |p: &str| goes(&under(&o, p).join("\n"));
+    assert_eq!(g("town"), ["shops", "a-yard", "b-yard", "c-yard"], "the four nearest: {o}");
+    assert_eq!(g("shops"), ["a-yard", "b-yard", "c-yard", "keep"], "not the packs shown above it: {o}");
+}

@@ -16,6 +16,7 @@ mod kin;
 mod learn;
 mod project;
 mod same;
+mod style;
 mod theme;
 mod search;
 mod util;
@@ -1382,6 +1383,7 @@ fn list(a: &Args, pack: &str, out: &mut String) -> Result<(), String> {
     }
     let total: usize = by.values().map(|v| v.len()).sum();
     let _ = writeln!(out, "# {pack}: {total} designs");
+    if let Some(g) = style::Styles::open().map(|s| s.near(pack, 8, &[])).filter(|v| !v.is_empty()) { let _ = writeln!(out, "goes with: {}", g.join(", ")); }
     // a long one is cut to its folders; a folder's words give the rest
     let short = a.words.len() == 1 && by.values().flatten().map(|x| x.1.name.len()).sum::<usize>() > 6000;
     if short { let _ = writeln!(out, "too many to name; afk packs {pack} FOLDER for one of these"); }
