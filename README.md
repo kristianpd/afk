@@ -51,8 +51,8 @@ a955ac5d  tent  props  1.8x1.2x3.0m  784 tri  [glb]
 b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m  6.4k tri  [glb]
 b7137d01  pickup_truck_armored  vehicles  2.7x2.0x5.5m  13.2k tri  [glb]
 ...
-  1  a955ac5d  tent  symmetric olive grey; 38% flat faces, halves 93% alike, 19 loose parts, ...
-sheet: /tmp/afk-sheet-39919-0.png
+  1  a955ac5d  tent
+sheet: /tmp/afk-sheets/afk-sheet-39919-0.png
 ```
 
 Each line: id (stable across re-indexing), name, pack, width x height x depth, triangles, and what else is
@@ -69,7 +69,7 @@ b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m  6.4k tri  [glb]
 $ afk like b5c46cc9 -n 3
 # like b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m  6.4k tri  [glb]
  89%  b7137d01  pickup_truck_armored  vehicles  2.7x2.0x5.5m  13.2k tri  [glb]
- 88%  259b8d7c  broken_car  vehicles  2.6x1.8x5.5m  5.4k tri  broken twin  [glb]  has: plain
+ 88%  259b8d7c  broken_car  vehicles  2.6x1.8x5.5m  5.4k tri  broken  [glb]  has: plain
  88%  a1a3971e  stationwagon  vehicles  2.1x1.9x4.8m  1.2k tri  [glb]  has: 1 parts
 
 $ afk sheet a955ac5d 4ea54fa7 0a47b60a b5c46cc9 -o set.png               # the picks side by side
@@ -98,11 +98,12 @@ mkdir -p ~/.claude/skills && cp -r skill/afk ~/.claude/skills/afk
 
 (or into a project's `.claude/skills/`). The loop it teaches:
 
-1. **Ask all roles at once** in one `find --sheet`, two or three words a role.
-2. **Cut by size.** Compare each line's metres with the real thing; `-s 1..4` keeps only that longest side.
-3. **Find the pack** that comes up for most roles, and search inside it with `-p PACK`.
+1. **Start with the theme**: `afk theme WORDS` names the packs that hold it, with one sheet of their look.
+2. **Ask all roles at once** inside those packs, in one `find -p PACK --sheet`, two or three words a role.
+3. **Cut by size.** Compare each line's metres with the real thing; `-s 1..4` keeps only that longest side.
 4. **Look at the sheet** and choose by number. Never pick what has not been seen.
-5. **Check the set side by side** with `afk sheet ID ID ID`, and swap the odd one out.
+5. **Answer with `afk pick ROLE=ID...`**: real paths and one sheet of the set; swap the odd one out and pick again.
+6. **Copy them in** with `afk get ID... DEST --for ENGINE`.
 
 **Sheets.** Pictures are numbered, with the name under each and the longest side above. One sheet of up to
 36 assets costs about as much as two single pictures, so looking at candidates is cheap. Too many for one
@@ -124,12 +125,12 @@ The words are searched just below names, and an `is:` line under a result says t
 ```
 $ afk find "shelter" -n 2
 # shelter: 1 match
-a955ac5d  tent  props  1.8x1.2x3.0m  784 tri  [glb]  (described: also: camp, shelter, bivouac)
-  is: what: canvas ridge tent; also: camp, shelter, bivouac; use: prop; style: modern outdoor; ...
+a955ac5d  tent  props  1.8x1.2x3.0m  784 tri  [glb]
+  is: what: canvas ridge tent; use: prop; style: modern outdoor; ...
 ```
 
-Several describers are kept side by side; `--words NAME` or `AFK_WORDS=NAME` chooses whose words are
-searched, `AFK_WORDS=none` searches none.
+Several describers are kept side by side; `AFK_WORDS=NAME` chooses whose words are searched,
+`AFK_WORDS=none` searches none. A result line leaves out the `also:` words and a mood of `-`; `afk show ID` says them all.
 
 ## Benchmarks
 
@@ -190,19 +191,19 @@ mattered little; afk took fewer calls than file tools.
 | `afk add FOLDER [--game]` | search a folder too (`--game`: a project that uses assets); also takes `.unitypackage` files |
 | `afk index [--names]` | read what changed; `--names` skips measuring |
 | `afk theme "pirate tavern"` | start a scene here: the packs that hold a theme (by name or labels, else by how many of their things have its words), what each has and holds, what else has the words, and one sheet a row a pack of their look; `-n`, `-k KIND`, `--no-sheet` |
-| `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles, `-p PACK`, `-c` collider, `--with broken`, `-n`, `--sheet`, `--to-scale`, `--paths`, `--json` |
+| `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles, `-p PACK`, `-c` collider, `--with broken`, `-n`, `--sheet`, `--to-scale`, `--json` |
 | `afk score GOLD.tsv [--accept]` | a search benchmark: queries with the right answers, hit@5, recall@10 and MRR; against the kept base it says better or worse and exits 1 if it fell |
 | `afk like ID` | what looks, sounds or is shaped most like it |
-| `afk show ID...` | everything known, with full paths |
+| `afk show ID...` | everything known, with full paths; `--paths` one line each |
 | `afk pick ROLE=ID...` | the answer: role, id, kind, pack and real path of each, one sheet of the set; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
-| `afk packs [WORDS]` / `afk list PACK` | the packs; what one holds, variants folded |
+| `afk packs [WORDS]` / `afk packs PACK` | the packs; what one named in full holds, variants folded |
 | `afk sheet ID\|"QUESTION"...` | numbered pictures: `--on dark\|light\|check`, `--cell`, `--variants`, `--to-scale`, `-p PACK` |
-| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for ENGINE` (experimental) |
+| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for godot` (other engines experimental) |
 | `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |
 | `afk learn FILE.unitypackage` | which picture each model of a pack wears |
 | `afk collider ID` | fit simple collision shapes; `--json` or `--godot FILE.tscn` |
 | `afk describe todo\|add\|help` | words from a describer of your choice |
-| `afk reject`, `want`, `pick`, `approve`, `board`, `log` | per game: what was turned down, wanted and picked, in `.afk/log.tsv` |
+| `afk reject`, `unreject`, `want`, `log` | per game: what was turned down and wanted, in `.afk/log.tsv` |
 | `afk remove`, `sources`, `label`, `where` | manage folders, label packs, print the index path |
 
 ## Formats it reads
@@ -222,6 +223,7 @@ mattered little; afk took fewer calls than file tools.
 
 Everything lives in `$AFK_HOME`, else `~/.afk`. `index.tsv` is one asset a line with every fact, made for
 grep (`afk where` prints its path); `index.bin` is the word index a search maps into memory.
+A sheet with no `-o` goes in `afk-sheets` in the temp folder; afk deletes its own sheets there a day later.
 
 ## License
 

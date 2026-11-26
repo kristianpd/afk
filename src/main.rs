@@ -57,7 +57,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --plain      no synonyms              --json
       folder, material and picture names and pack labels are searched too, below names: (folder: kitchen),
       (material: rust), (pack: pirate) say a word was only there; models' style tags: flat-coloured detailed vivid muted dark light
-      --sheet, -S  also draw the results, numbered, a question to a row (-o FILE.png, else a new file in the temp folder)
+      --sheet, -S  also draw the results, numbered, a question to a row (-o FILE.png, else a new file in afk-sheets in the temp folder,
+                   deleted a day later); the list under the results says which number is which id
       is: lines    what a describer wrote it is (afk show says all of it); AFK_WORDS=NAME whose words are searched and
                    said, none for nobody's, else the only describer there is; \"is (like NAME):\" words lent by a described
                    family member or look-alike in its pack, weaker than its own: check the sheet
@@ -77,7 +78,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk score GOLD.tsv      a search benchmark: lines QUERY TAB FLAGS TAB ID ID... (the right answers); prints hit@5, recall@10 and MRR a query and in all,
                           and against GOLD.base.tsv what got better or worse (exit 1 if it fell); --accept keeps this run as the base; -n 20 depth
   afk sheet ID|\"QUESTION\"...   numbered pictures of sprites, textures, materials, models and sounds, and what each is like
-      -o FILE.png  where (else new files in the temp folder); too many to see at once go on more sheets, each saying its numbers
+      -o FILE.png  where (else new files in afk-sheets in the temp folder, deleted a day later); too many to see at once go on more sheets, each saying its numbers
       -p PACK     everything in a pack (--from N, as its last line says, for the next page)     --variants  every variant of what is found
       --on auto|dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question     --to-scale  models at one size of metre, a 1.8 m person beside the first
