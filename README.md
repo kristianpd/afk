@@ -92,3 +92,7 @@ In a game, `.afk/log.tsv` holds what it rejected, wanted and picked. Commit it. 
 Two million assets: a search takes 13 to 20 ms from start to exit (87 ms when a word is on nearly every
 asset). SQLite FTS5 on the same records can be faster when every word must match exactly (0 to 33 ms, 87 worst,
 query alone) and is slower at worst for the looser matching used here (5 to 59 ms, 425 worst), with a larger file.
+
+## For agents
+
+`skill/afk/SKILL.md` is a skill that teaches an agent to pick assets with afk: small questions, sizes first, one pack, and always a sheet before a pick. Copy the `skill/afk` folder into an agent's skills folder (for Claude Code, `~/.claude/skills/` or a project's `.claude/skills/`).

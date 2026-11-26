@@ -1,0 +1,52 @@
+---
+name: afk
+description: Finding game assets (models, sprites, UI, textures, sounds, animations) in a library with the afk command-line tool. Use before picking any asset.
+---
+
+# Picking assets with afk
+
+afk knows each asset's name, pack, size in metres, triangles, colours and shape, and can draw it.
+It cannot know style or mood. You judge those, and only pictures show them.
+
+## The loop
+
+1. **Ask all the roles at once, in two or three words each.**
+   `afk find "tent" "campfire" "bedroll" "lantern" -k model`
+   Synonyms are already covered. Try another word only when a role finds nothing or only near misses
+   (the lines after "-- these do not").
+2. **Throw out wrong sizes from the text.** Each line gives width x height x depth in metres. Compare with
+   the real thing (a tent 2-4 m long, a campfire about 1 m, a lantern 0.3 m, a door 2 m high). `-s 1..4`
+   keeps only that longest side. A model several times too big or too small is wrong, however good its name.
+3. **Find the pack that holds the set.** A set must look like one style: one pack, or packs from one
+   family. Note which packs come up for most roles, then search inside one with `-p PACK`
+   (`afk packs WORDS` and `afk list PACK WORDS` show what a pack holds).
+4. **Look before you pick. Always.** A name does not show the style, the colours or whether the thing is
+   what it says (a "Bar" may be a cable, a "Frame" a decoration, an "Axe" a hammer).
+   `afk sheet "tent" "campfire" -k model -p PACK -n 8 -o /tmp/afk-1.png`, then Read the PNG.
+   One sheet shows up to 36 numbered pictures: one sheet is cheaper than any amount of guessing.
+   Never pick a model, sprite, texture, material or UI piece you have not seen on a sheet.
+5. **Check the set side by side.** Before answering, draw your picks together:
+   `afk sheet ID ID ID ... -o /tmp/afk-set.png`. Do they match in colour, detail and scale? Swap the odd one out.
+6. **Answer with full paths** from `afk show ID`. `afk like ID` finds more in the same look.
+   Say "none" when nothing fits rather than forcing a weak pick.
+
+## By kind
+
+- **Models**: steps 1-5 in full. Prefer one pack; borrow from a sibling pack only after seeing it beside the rest.
+- **UI and sprites**: look at every pick (`--on dark` or `--on light` to match the game's background). Check the
+  role: a panel frame is an empty box with a border, a fill is a plain bar, an item slot is a small empty frame,
+  a cursor is an arrow (a crosshair is a reticle). Give each role its own piece; do not reuse one for two roles.
+- **States** (pressed, hover, lit, open, broken): draw the family with `--variants` and pick a pair that visibly
+  differs, from the same family (Button_04 with Button_04_Glow, not Button_01 with another's glow). If no pair
+  differs, choose a family that has one before you answer "none".
+- **Sounds**: the line gives length, loop, loudness and character (punchy, muffled, rapid). That is usually enough;
+  check the length against the use (a footstep under 0.5 s, an ambience a long loop), prefer a file marked as a
+  loop for anything that must loop, and state the length and loop in your answer.
+- **Animations**: the line gives length, looping and how the body moves. Take a set from one pack so the
+  skeleton matches.
+
+## Cheap habits
+
+- Put several questions in one `find` or one `sheet`; each call can take many.
+- Use `-n` to keep lists short (`-n 6` per role is plenty once you know the pack).
+- Read the facts line before drawing; draw only what survived the size and pack checks.
