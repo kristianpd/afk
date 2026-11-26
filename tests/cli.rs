@@ -1897,3 +1897,19 @@ fn score_says_a_question_with_no_right_answer_and_leaves_it_out() {
     assert!(o.contains("mossy unicorn [-k model]  not scored: no right answer"), "{o}");
     assert!(o.contains("1 queries: hit@5 100.0%  recall@10 100.0%  MRR 1.000 (1 with no right answer not scored)"), "{o}");
 }
+#[test]
+fn score_runs_like_questions_and_says_what_was_found_not_judged() {
+    let b = Box_::new("scorelike");
+    b.library();
+    let (tower, skull) = (b.id("guard tower"), b.id("skull icon"));
+    let like = b.ok(&["like", &tower, "-n", "20"]);
+    let lid = like.lines().nth(1).and_then(|l| l.split_whitespace().nth(1)).unwrap_or_else(|| panic!("{like}")).to_string();
+    let g = gold(&b, &format!("like {tower}\t\t{lid}\nguard tower\t\t{skull}\t\nguard tower\t\t{tower}\n"));
+    let (c, o) = b.afk(&["score", &g]);
+    assert_eq!(c, 0, "{o}");
+    assert!(!o.contains("line 1:") && o.contains(&format!("like {tower}  1 ")), "a like question is scored: {o}");
+    // a fourth column, even empty, says what is judged: what else was found is said
+    let l2 = o.lines().nth(1).unwrap_or_default();
+    assert!(l2.contains("(not judged in the first 10: ") && l2.contains(&tower), "{o}");
+    assert!(o.contains("found not judged"), "{o}");
+}

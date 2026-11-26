@@ -147,6 +147,8 @@ Libraries: a commercial library of about 170 low-poly packs (~100k assets), and 
 `QUERY<TAB>FLAGS<TAB>ID ID...`, the ids being the right answers, judged once by a person or by a model looking at
 sheets. A project keeps its own gold file outside this repository and runs `afk score` after each change; `--accept`
 keeps the run as `GOLD.base.tsv`, and later runs say which queries got better or worse and exit 1 if the summary fell.
+A query `like ID` is run as `afk like`. An optional fourth column holds the answers judged wrong; a result in
+neither column has not been judged and is listed, so new answers are judged instead of counted wrong.
 
 **Describing.** 36 mixed assets described, then scored by a blind judge (out of 180) and counted for
 invented details:

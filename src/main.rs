@@ -1093,6 +1093,11 @@ fn split_flags(s: &str) -> Vec<String> {
 /// The ids of what a query finds, in rank order, as `find` would show them (at most `depth`).
 fn ranked(a: &Args, ix: &Index, q: &str, depth: usize) -> Result<Vec<u32>, String> {
     let f = filter(a, ix)?;
+    // "like ID" asks what is like it, as afk like does
+    if let Some(w) = q.strip_prefix("like ") {
+        let r = named(a, ix, w.trim())?;
+        return Ok(ix.like(r, &f, depth).unwrap_or_default().into_iter().map(|(o, _)| ix.rec(o).id).collect());
+    }
     let mut r = if q.is_empty() { ix.every(&f, depth * 2) } else { ix.find(q, &f, depth * 2) };
     once(ix, &mut r, depth);
     Ok(r.hits.iter().map(|h| ix.rec(h.rec).id).collect())
@@ -1131,6 +1136,7 @@ fn score(a: &Args, out: &mut String) -> Result<i32, String> {
     let (mut gone, mut rows, mut lost): (Vec<String>, Vec<(String, String, f64, f64, f64)>, bool) = (Vec::new(), Vec::new(), false);
     let mut worse = false;
     let mut unscored = 0;
+    let mut unjudged = 0;
     for (n, l) in text.lines().enumerate().map(|(i, l)| (i + 1, l)) {
         if l.trim().is_empty() || l.starts_with('#') { continue; }
         let c: Vec<&str> = l.split('\t').collect();
@@ -1157,6 +1163,12 @@ fn score(a: &Args, out: &mut String) -> Result<i32, String> {
         let label = if flags.is_empty() { q.to_string() } else { format!("{q} [{flags}]") };
         let at = first.map(|p| format!("first right at {p}")).unwrap_or_else(|| format!("none in the first {depth}"));
         let mut line = format!("{label}  {h:.0} {r:.2} {rr:.2}  ({at})");
+        // a fourth column holds the answers judged wrong; what is in neither has not been judged, and says so
+        if let Some(w) = c.get(3) {
+            let wrong: Vec<u32> = w.split_whitespace().filter_map(|x| u32::from_str_radix(x, 16).ok()).collect();
+            let new: Vec<String> = found.iter().take(10).filter(|i| !right.contains(i) && !wrong.contains(i)).map(|i| format!("{i:08x}")).collect();
+            if !new.is_empty() { let _ = write!(line, "  (not judged in the first 10: {})", new.join(" ")); unjudged += new.len(); }
+        }
         if let Some(&(oh, or, orr)) = base.get(&(q.to_string(), flags.to_string())) {
             let moved = |a: f64, b: f64| (a - b).abs() > 1e-4;
             if moved(h, oh) || moved(r, or) || moved(rr, orr) {
@@ -1175,6 +1187,7 @@ fn score(a: &Args, out: &mut String) -> Result<i32, String> {
     let (h, r, m) = (mean(|x| x.2) * 100.0, mean(|x| x.3) * 100.0, mean(|x| x.4));
     let mut sum = format!("{} queries: hit@5 {h:.1}%  recall@10 {r:.1}%  MRR {m:.3}", rows.len());
     if unscored > 0 { let _ = write!(sum, " ({unscored} with no right answer not scored)"); }
+    if unjudged > 0 { let _ = write!(sum, " ({unjudged} found not judged: judge them and add them to the gold file)"); }
     if have_base {
         let old: Vec<&(f64, f64, f64)> = rows.iter().filter_map(|x| base.get(&(x.0.clone(), x.1.clone()))).collect();
         if !old.is_empty() {
