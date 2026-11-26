@@ -309,20 +309,43 @@ impl Shape {
     }
 }
 
-/// A picture of it from the front, above and to one side, lit from over the left shoulder.
-pub fn draw(s: &Solid, pics: &[Option<Arc<Pic>>], side: usize) -> Pic {
+/// How a picture looks at a model: turned about the upright, then tipped towards the viewer.
+fn turn(p: [f32; 3]) -> [f32; 3] {
+    let (sy, cy) = 0.65f32.sin_cos();
+    let (sx, cx) = 0.42f32.sin_cos();
+    let (x, z) = (p[0] * cy + p[2] * sy, p[2] * cy - p[0] * sy);
+    [x, p[1] * cx - z * sx, p[1] * sx + z * cx]
+}
+/// How far up from the bottom of a picture drawn to scale the ground is, in its pixels.
+const GROUND: usize = 2;
+/// The longest a box of this size (width, height, depth in metres) is across or up in the picture.
+pub fn reach(size: [f32; 3]) -> f32 {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for i in 0..8 {
+        let q = turn([0, 1, 2].map(|k| if i >> k & 1 == 1 { size[k] } else { 0.0 }));
+        for k in 0..2 { lo[k] = lo[k].min(q[k]); hi[k] = hi[k].max(q[k]); }
+    }
+    (hi[0] - lo[0]).max(hi[1] - lo[1])
+}
+/// The pixels a metre takes so that boxes of all these sizes fit a picture `side` across; none if none has a size.
+pub fn scale_for(sizes: &[[f32; 3]], side: usize) -> Option<f32> {
+    let most = sizes.iter().map(|s| reach(*s)).filter(|r| r.is_finite()).fold(0f32, f32::max);
+    (most > 0.0).then(|| (side as f32 - 2.0 * GROUND as f32 - 1.0) / most)
+}
+/// A picture of it from the front, above and to one side, lit from over the left shoulder. `ppm`: pixels a metre in the picture, the same for every model drawn with it, standing on the ground line;
+/// else as large as it fits.
+pub fn draw_at(s: &Solid, pics: &[Option<Arc<Pic>>], side: usize, ppm: Option<f32>) -> Pic {
     let n = side * 2;
     let mut out = Pic::new(n, n, [0; 4]);
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-    let (sy, cy) = 0.65f32.sin_cos();
-    let (sx, cx) = 0.42f32.sin_cos();
-    let turn = |p: [f32; 3]| { let (x, z) = (p[0] * cy + p[2] * sy, p[2] * cy - p[0] * sy); [x, p[1] * cx - z * sx, p[1] * sx + z * cx] };
     let mut tris: Vec<(&Tri, [[f32; 3]; 3])> = s.tris.iter().map(|t| (t, t.p.map(turn))).collect();
     for (_, p) in &tris { for q in p { for k in 0..3 { lo[k] = lo[k].min(q[k]); hi[k] = hi[k].max(q[k]); } } }
     let most = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    if ppm.is_some() { ground(&mut out); }
     if tris.is_empty() || !most.is_finite() || most <= 0.0 { return out.shrunk(side); }
-    let scale = (n as f32 - 4.0) / most;
-    let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+    let scale = match ppm { Some(k) if k.is_finite() && k > 0.0 => k * 2.0, _ => (n as f32 - 4.0) / most };
+    // drawn to scale, its lowest point is on the ground line
+    let mid = [(lo[0] + hi[0]) / 2.0, if ppm.is_some() { lo[1] + (n as f32 / 2.0 - (2 * GROUND) as f32) / scale } else { (lo[1] + hi[1]) / 2.0 }];
     let mut depth = vec![f32::MIN; n * n];
     // what is see-through is drawn last, over the rest
     let clear = |t: &Tri| s.mats.get(t.mat).is_some_and(|m| matches!(m.alpha, Alpha::Blend | Alpha::Add));
@@ -361,6 +384,38 @@ pub fn draw(s: &Solid, pics: &[Option<Arc<Pic>>], side: usize) -> Pic {
         } }
     }
     out.shrunk(side)
+}
+
+/// The ground line of a picture drawn to scale.
+fn ground(p: &mut Pic) {
+    let y = p.h.saturating_sub(2 * GROUND);
+    for x in 0..p.w { for t in 0..2 { if let Some(c) = p.px.get_mut((y + t).min(p.h.saturating_sub(1)) * p.w + x) { *c = [150, 150, 150, 255]; } } }
+}
+/// A person 1.8 m tall, as an outline at the left of a picture drawn to scale, standing on its ground line. `ppm`: the picture's pixels a metre.
+pub fn person(p: &mut Pic, ppm: f32) {
+    if !(ppm.is_finite() && ppm > 0.0) || p.h < 8 { return; }
+    // upright lengths look shorter by the tilt of the view
+    let up = 0.42f32.cos() * ppm;
+    let foot = (p.h - GROUND) as f32;
+    let (x0, k) = (2.0 + 0.3 * ppm, (p.w as f32 / 200.0).max(1.0));
+    let mut dot = |x: f32, y: f32| {
+        if x < 0.0 || y < 0.0 { return; }
+        let (x, y) = (x as usize, y as usize);
+        for j in 0..k as usize { for i in 0..k as usize { if let Some(c) = (x + i < p.w && y + j < p.h).then(|| y + j).and_then(|r| p.px.get_mut(r * p.w + x + i)) { *c = [255, 210, 40, 255]; } } }
+    };
+    let mut line = |a: [f32; 2], b: [f32; 2]| {
+        let steps = ((b[0] - a[0]).abs().max((b[1] - a[1]).abs()) / (k * 0.5)).ceil().max(1.0) as usize;
+        for i in 0..=steps { let t = i as f32 / steps as f32; dot(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t); }
+    };
+    let at = |x: f32, h: f32| [x0 + x * ppm, foot - h * up];
+    // legs, body, arms, then the head as a ring
+    for (a, b) in [((-0.15, 0.0), (0.0, 0.9)), ((0.15, 0.0), (0.0, 0.9)), ((0.0, 0.9), (0.0, 1.5)), ((-0.25, 0.85), (0.0, 1.45)), ((0.25, 0.85), (0.0, 1.45))] { line(at(a.0, a.1), at(b.0, b.1)); }
+    let (r, c) = (0.15f32, 1.65f32);
+    for i in 0..24 {
+        let (s0, c0) = (i as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
+        let (s1, c1) = ((i + 1) as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
+        line(at(r * c0, c + r * s0), at(r * c1, c + r * s1));
+    }
 }
 
 /// A ball of a material.
@@ -405,6 +460,27 @@ pub mod tests {
         let at = |i: usize, j: usize| { let (a, b) = (i as f32 / 16.0 * std::f32::consts::TAU, j as f32 / 8.0 * std::f32::consts::PI); [b.sin() * a.cos(), b.cos(), b.sin() * a.sin()] };
         for i in 0..16 { for j in 0..8 { let q = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]; for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] { s.tris.push(Tri { p: t, uv: [[0.0; 2]; 3], mat: 9 }); } } }
         s
+    }
+    #[test]
+    fn to_scale_a_model_twice_as_tall_is_drawn_twice_as_tall() {
+        // the rows a red thing covers, top and bottom
+        let rows = |p: &Pic| { let v: Vec<usize> = (0..p.h).filter(|y| (0..p.w).any(|x| { let c = p.px[y * p.w + x]; c[3] > 0 && c[0] > c[1].saturating_add(40) })).collect(); (v[0], *v.last().unwrap()) };
+        let (one, two) = (block(0.3, 1.0, 0.3), block(0.6, 2.0, 0.6));
+        let k = scale_for(&[[0.6, 2.0, 0.6]], 200).unwrap();
+        let (a, b) = (rows(&draw_at(&one, &[], 200, Some(k))), rows(&draw_at(&two, &[], 200, Some(k))));
+        let (ha, hb) = ((a.1 - a.0 + 1) as i32, (b.1 - b.0 + 1) as i32);
+        assert!((hb - 2 * ha).abs() <= 3, "{ha} {hb}");
+        assert!(a.1.abs_diff(b.1) <= 1, "both stand on the ground line: {a:?} {b:?}");
+        // each drawn on its own, both fill the picture
+        let (c, d) = (rows(&draw_at(&one, &[], 200, None)), rows(&draw_at(&two, &[], 200, None)));
+        assert!((c.1 - c.0).abs_diff(d.1 - d.0) <= 3, "{c:?} {d:?}");
+        // a person of 1.8 m is as tall as a column of 1.8 m
+        let mut p = Pic::new(200, 200, [0; 4]);
+        person(&mut p, k);
+        let y: Vec<usize> = (0..p.h).filter(|y| (0..p.w).any(|x| p.px[y * p.w + x][3] > 0)).collect();
+        let man = (y.last().unwrap() - y[0] + 1) as f32;
+        let col = rows(&draw_at(&block(0.1, 1.8, 0.1), &[], 200, Some(k)));
+        assert!((man - (col.1 - col.0 + 1) as f32).abs() <= 4.0, "{man} {col:?}");
     }
     #[test]
     fn shapes_have_words() {
@@ -511,7 +587,7 @@ pub mod tests {
         for k in 0..10 { p.px[20 + k] = [0, 0, 220, 255]; p.px[10 + k] = [0, 0, 220, 255]; }
         let pics = [Some(Arc::new(p))];
         assert_eq!(shape(&s, &pics).unwrap().colours[0].0, "blue");
-        let d = draw(&s, &pics, 40);
+        let d = draw_at(&s, &pics, 40, None);
         let c = d.px[20 * 40 + 20];
         assert!(d.w == 40 && c[2] > 90 && c[0] < 20 && c[3] == 255 && d.px[0][3] == 0, "{c:?}");
     }

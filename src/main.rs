@@ -2,6 +2,7 @@
 mod art;
 mod collider;
 mod convert;
+mod describe;
 mod migrate;
 mod dir;
 #[cfg(test)]
@@ -29,19 +30,21 @@ use util::{home, json_str, singular};
 const HELP: &str = "afk, the asset finder kit: game assets in the folders you have, by name and by what is measured
 
   afk packs [WORDS]        the packs: what they are about, what is in them
-  afk find \"guard tower\" \"sandbag wall\"    each quoted part is its own question; two or three words do best
+  afk find \"guard tower, sandbag wall\"    each part between commas (or quotes) is its own question; two or three words do best
       -k KIND  model anim sound ui texture material font scene vfx      -p PACK  one pack by its full name, or all with these words
       -s 8..14  longest side in metres     -t 5000  at most that many triangles     -n 10  results per question
       \"N match\": they have every word. After \"-- these do not\", the brackets say what is missing: (no skull), (cave for dungeon)
       --sheet (-S)  and a sheet of the results: one call, text and picture     --paths  only: number, id, file
+      \"is:\" lines say what a describer wrote it is; its words are searched too    --to-scale  models drawn at one scale
   afk sheet ID|\"QUESTION\"...   numbered pictures with name and size, a question to a row: look before you choose
   afk show ID...           everything known about it, with full paths (--paths: one line each)
   afk like ID              what looks, sounds or is shaped most like it
   afk get ID... DEST       copy it and what it needs, with a credit line
+  afk describe help        have any model write what things are, for searching and is: lines
 
 afk help all: the rest (browsing, boards of picks, making ready for an engine, colliders, sources)
 ";
-const REST: &str = "  afk find \"guard tower\" \"sandbag wall\"   search; each quoted part is its own question
+const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part between commas (or each quoted part) is its own question
       -k KIND      model anim sound ui texture material font scene vfx (with no words: what there is of it)
       -s 8..14     longest side in metres (8.. and ..14 work too)
       -t 5000      at most this many triangles
@@ -52,6 +55,9 @@ const REST: &str = "  afk find \"guard tower\" \"sandbag wall\"   search; each q
       --plain      no synonyms              --json
       --sheet, -S  also draw the results, numbered, a question to a row (-o FILE.png, else a new file in the temp folder)
       --paths      one line a result: number TAB id TAB the file a game imports
+      --words NAME whose descriptions are searched and said (is: lines); AFK_WORDS=NAME too, none for nobody's;
+                   else the only describer there is
+      --to-scale   with --sheet: models at one size of metre on one ground line, a 1.8 m person in the first
   afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)
   afk show ID|NAME...     everything known about an asset, with full paths   (--paths: number TAB id TAB the main file)
   afk packs [WORDS]       the packs, what is in them, their labels
@@ -61,7 +67,7 @@ const REST: &str = "  afk find \"guard tower\" \"sandbag wall\"   search; each q
       --paths  as find --paths
       -p PACK     everything in a pack (--from N, as its last line says, for the next page)     --variants  every variant of what is found
       --on auto|dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
-      -n 12       pictures per question
+      -n 12       pictures per question     --to-scale  models at one size of metre, a 1.8 m person beside the first
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --look L for all its picks, --credits FILE)
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
@@ -88,6 +94,11 @@ const REST: &str = "  afk find \"guard tower\" \"sandbag wall\"   search; each q
   afk want \"TEXT\"         note something no pack has
   afk log                 what this game rejected and wanted
 
+  afk describe todo [-p PACK] [-k KIND] [-n 36] [--by NAME] [--from N]   a sheet of what has no words yet, one a design,
+                          and a line each: number TAB id TAB name TAB kind TAB pack TAB what is measured; done when none is left
+  afk describe add FILE.tsv|- [--by NAME]   keep a describer's words, a line an asset: id TAB words (the same id again: replaced)
+  afk describe help       the format and the loop, to hand to the model that describes
+
   afk add FOLDER [--name N] [--game]   search this folder too (--game: a project that uses assets)
   afk add FILE.unitypackage...     unpack and search it: what it holds is shown as Unity would build it, and made another engine's
       when you get it   (--into DIR: where; its own folder otherwise  --force: again)
@@ -102,8 +113,8 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to", "with", "into"];
-        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to", "with", "into", "by", "words"];
+        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -139,7 +150,10 @@ fn main() {
 
 fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
     let need = |n: usize, what: &str| if a.words.len() < n { Err(format!("usage: afk {what}")) } else { Ok(()) };
+    // whose words are searched, for this run
+    if let Some(w) = a.get("words") { std::env::set_var("AFK_WORDS", w); }
     match cmd {
+        "describe" => return describe_cmd(a, out),
         "help" | "--help" | "-h" => out.push_str(if a.words.first().is_some_and(|w| w == "all") { REST } else { HELP }),
         "version" | "--version" | "-V" => { let _ = writeln!(out, "afk {}", env!("CARGO_PKG_VERSION")); }
         "add" => { need(1, "add FOLDER|FILE.unitypackage... [--name N] [--game]")?; add(a, out)?; }
@@ -163,7 +177,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let _ = writeln!(out, "# like {}", line(&ix.rec(r)));
             let v = ix.like(r, &f, n).ok_or("nothing is known of what it is like; afk index measures files it can read")?;
             if v.is_empty() { out.push_str("nothing is like it\n"); return Ok(1); }
-            for (o, d) in v { let _ = writeln!(out, "{:>3.0}%  {}", 100.0 - d * 400.0, line(&ix.rec(o))); }
+            for (o, d) in v { let _ = writeln!(out, "{:>3.0}%  {}", 100.0 - d * 400.0, line(&ix.rec(o))); if let Some(t) = ix.is(o) { let _ = writeln!(out, "  is: {t}"); } }
         }
         "find" => { if !a.on("kind") { need(1, "find \"what you need\"")?; } return find(a, out); }
         "show" => {
@@ -521,7 +535,8 @@ fn felt(r: &Rec, m: &facts::mat::Mat, c: &Cache) -> String {
     [r.facts.tags.clone(), f.text(), m.text()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ")
 }
 /// A tile for a sheet, and what is said of it.
-fn tile(r: &Rec, c: &Cache, side: usize, cut: bool) -> Result<(art::Pic, String), String> {
+/// `ppm`: a model's pixels a metre, when all are drawn to one scale.
+fn tile(r: &Rec, c: &Cache, side: usize, cut: bool, ppm: Option<f32>) -> Result<(art::Pic, String), String> {
     if r.kind == "anim" {
         if let Some(t) = built(r, "fbx").and_then(|p| std::fs::read(p).ok()).and_then(|b| facts::fbx::take(&b).ok()) {
             let m = facts::motion::measure(&t).map(|m| format!("{}; {}", m.tags().join(" "), m.text())).unwrap_or("nothing moves in it".into());
@@ -531,7 +546,7 @@ fn tile(r: &Rec, c: &Cache, side: usize, cut: bool) -> Result<(art::Pic, String)
     if matches!(r.kind.as_str(), "model" | "anim") {
         let (s, p) = solid(r, c)?;
         let t = facts::solid::shape(&s, &p).map(|s| format!("{}; {}", s.tags().join(" "), s.text())).unwrap_or("nothing drawn in it".into());
-        return Ok((facts::solid::draw(&s, &p, side), t));
+        return Ok((facts::solid::draw_at(&s, &p, side, ppm.filter(|_| r.kind == "model")), t));
     }
     if r.kind == "material" {
         let (m, p) = material(r, c)?;
@@ -589,26 +604,38 @@ fn tile_size(r: &Rec) -> String {
 fn path_line(i: usize, r: &Rec) -> String { format!("{}\t{:08x}\t{}\n", i + 1, r.id, full(r).into_iter().next().unwrap_or_default()) }
 /// `sides`: the size each is used at, so a board shows it no bigger than the game would. `groups`: the tile each question starts at, and the question.
 /// `say` leads the line that names the file.
-fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, String)], say: &str, out: &mut String) -> Result<(), String> {
+/// `lines`: a line for each picture, else only where the sheets are.
+fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, String)], say: &str, lines: bool, out: &mut String) -> Result<(), String> {
     let (cell, pages) = art::plan(recs.len(), groups, cell(a)?);
+    // to scale: one size of metre for every model, big enough for the largest and for a person
+    let ppm = if a.on("to-scale") {
+        let sizes: Vec<[f32; 3]> = recs.iter().filter(|r| r.kind == "model").map(|r| r.facts.size).chain(std::iter::once(PERSON)).collect();
+        facts::solid::scale_for(&sizes, cell * 2)
+    } else { None };
     let back = art::back(a.get("on").unwrap_or(if sides.is_empty() { "auto" } else { "dark" }))?;
     let files = sheet_files(a, pages.len())?;
     let c = textures(ix, recs);
     let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
     // reading large pictures takes memory, so only a few at a time
     util::par(recs, util::threads().min(8), |r: &Rec| {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tile(r, &c, cell * 2, !sides.is_empty()))).unwrap_or(Err("reader failed".into())) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tile(r, &c, cell * 2, !sides.is_empty(), ppm))).unwrap_or(Err("reader failed".into())) {
             Ok((p, t)) => (Some(p), t),
             Err(e) => (None, e),
         }
     }, |i, g| got[i] = g);
     let mut tiles = Vec::new();
     for (i, (r, (p, t))) in recs.iter().zip(got).enumerate() {
-        if a.on("paths") { out.push_str(&path_line(i, r)); }
+        if !lines {}
+        else if a.on("paths") { out.push_str(&path_line(i, r)); }
         else if a.on("brief") || say != "wrote" { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some("engine scene only")).collect::<Vec<_>>().join(", ")); }
         else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
+        if lines && !a.on("paths") { if let Some(w) = ix.is_of(r) { let _ = writeln!(out, "       is: {w}"); } }
         let used = sides.get(i).copied().unwrap_or(0);
         tiles.push(art::Tile { name: short(r), size: tile_size(r), pic: if used > 0 { p.map(|p| p.shrunk(used)) } else { p }, as_is: used > 0 });
+    }
+    // a person beside the first model of each sheet, for its size
+    if let Some(k) = ppm {
+        for p in &pages { if let Some(t) = (p.start..p.end).find(|i| recs[*i].kind == "model" && tiles[*i].pic.is_some()) { if let Some(pic) = tiles[t].pic.as_mut() { facts::solid::person(pic, k); } } }
     }
     // every one is on a sheet, and each sheet says which numbers it holds
     if pages.len() > 1 { let _ = writeln!(out, "{} pictures on {} sheets:", recs.len(), pages.len()); }
@@ -638,7 +665,76 @@ fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, sa
     let recs: Vec<Rec> = flat.iter().take(fit).map(|(_, r)| asked(a, ix.rec(*r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
     if left > 0 { let _ = writeln!(out, "{left} more than fit on {MOST_SHEETS} sheets: --from {} for the next", from(a)? + fit + 1); }
-    draw(a, ix, &recs, &[], &groups, say, out)
+    draw(a, ix, &recs, &[], &groups, say, true, out)
+}
+/// A person's width, height and depth, drawn beside models to scale.
+const PERSON: [f32; 3] = [0.5, 1.8, 0.3];
+/// The kinds a describer is shown a picture of.
+const PICTURED: [&str; 4] = ["model", "ui", "texture", "material"];
+fn describe_cmd(a: &Args, out: &mut String) -> Result<i32, String> {
+    let by = a.get("by").unwrap_or("default");
+    match a.words.first().map(|s| s.as_str()).unwrap_or("help") {
+        "help" => out.push_str(describe::HELP),
+        "todo" => { describe::check(by)?; todo(a, by, out)?; }
+        "add" => {
+            describe::check(by)?;
+            let src = a.words.get(1).ok_or("usage: afk describe add FILE.tsv|- --by NAME")?;
+            let t = if src == "-" { let mut b = Vec::new(); std::io::Read::read_to_end(&mut std::io::stdin(), &mut b).map_err(|e| e.to_string())?; b } else { std::fs::read(src).map_err(|e| format!("{src}: {e}"))? };
+            let t = String::from_utf8_lossy(&t);
+            let ix = Index::open()?;
+            let mut all = describe::read(&String::from_utf8_lossy(&std::fs::read(describe::file(by)).unwrap_or_default()));
+            let (mut stored, mut bad) = (0, 0);
+            for (n, l) in t.lines().enumerate() {
+                if l.trim().is_empty() { continue; }
+                let why = match l.split_once('\t') {
+                    None => Err("no tab between the id and the words".to_string()),
+                    Some((id, w)) => match describe::hex(id.trim()) {
+                        None => Err(format!("{}: not an id (eight hex digits)", art::cut(id.trim(), 20))),
+                        Some(x) if ix.by_id(&format!("{x:08x}")).is_empty() => Err(format!("no asset {}", id.trim())),
+                        Some(_) if describe::tidy(w).is_empty() => Err("no words".to_string()),
+                        Some(x) => Ok((x, describe::tidy(w))),
+                    },
+                };
+                match why {
+                    Ok((x, w)) => { all.insert(x, w); stored += 1; }
+                    Err(e) => { bad += 1; let _ = writeln!(out, "line {}: {e}; skipped", n + 1); }
+                }
+            }
+            if stored > 0 { describe::save(&ix, by, &all)?; }
+            let _ = writeln!(out, "stored {stored} by {by} ({} in all){}", all.len(), if bad > 0 { format!(", {bad} bad lines skipped") } else { String::new() });
+            if bad > 0 { return Ok(1); }
+        }
+        o => return Err(format!("no describe {o}: describe todo, add or help")),
+    }
+    Ok(0)
+}
+/// The next assets with no words by `by`, one a design, by pack and name: a sheet of those with a picture, a line each.
+fn todo(a: &Args, by: &str, out: &mut String) -> Result<(), String> {
+    let ix = Index::open()?;
+    let said = describe::open(&ix, by)?;
+    let k = kind(a)?.and_then(|k| KINDS.iter().position(|x| *x == k)).map(|k| k as u32);
+    let pack = in_packs(a, &ix)?.map(|x| x.0);
+    let n: usize = a.get("n").map(|s| s.parse().ok().filter(|n| *n > 0).ok_or(format!("-n {s}: a number from 1"))).transpose()?.unwrap_or(36);
+    // the words of one of a design stand for all of it; a design left is shown by its first in pack and name order
+    let mut left: HashMap<u32, Vec<u32>> = HashMap::new();
+    for r in 0..ix.n as u32 {
+        let row = ix.row(r);
+        if k.is_some_and(|k| row.bits & 15 != k) || pack.as_ref().is_some_and(|p| !p.contains(&r)) || said.as_ref().is_some_and(|s| s.of_row(r).is_some()) { continue; }
+        left.entry(row.design).or_default().push(r);
+    }
+    let mut main: Vec<(String, String, u32, Rec)> = left.into_values().filter_map(|v| {
+        v.into_iter().map(|r| { let x = ix.rec(r); (x.pack.clone(), x.name.clone(), r, x) }).min_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)))
+    }).collect();
+    main.sort_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)));
+    let picked: Vec<Rec> = main.into_iter().skip(from(a)?).take(n).map(|x| x.3).collect();
+    if picked.is_empty() { out.push_str("done\n"); return Ok(()); }
+    let (seen, blind): (Vec<Rec>, Vec<Rec>) = picked.into_iter().partition(|r| PICTURED.contains(&r.kind.as_str()));
+    if !seen.is_empty() { draw(a, &ix, &seen, &[], &[], "sheet:", false, out)?; }
+    for (i, r) in seen.iter().chain(&blind).enumerate() {
+        let facts = measured(r, false);
+        let _ = writeln!(out, "{}\t{:08x}\t{}\t{}\t{}\t{}{}", i + 1, r.id, r.name, r.kind, r.pack, facts.trim_start(), if i >= seen.len() { " (no picture)" } else { "" });
+    }
+    Ok(())
 }
 /// How many `--from` skips.
 fn from(a: &Args) -> Result<usize, String> { Ok(a.get("from").map(|s| s.parse::<usize>().ok().filter(|n| *n > 0).ok_or("--from takes a number from 1")).transpose()?.unwrap_or(1) - 1) }
@@ -650,7 +746,7 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
     let n: usize = a.get("n").map(|s| s.parse().map_err(|_| format!("-n {s}: a number"))).transpose()?.unwrap_or(12);
     // a question to a group; ids one after another are one group
     let mut groups: Vec<(Option<String>, Vec<u32>)> = Vec::new();
-    for w in &a.words {
+    for w in &questions(&a.words) {
         let id = if w.len() == 8 && w.bytes().all(|b| b.is_ascii_hexdigit()) { ix.by_id(w) } else { vec![] };
         if !id.is_empty() {
             match groups.last_mut() { Some((None, v)) => v.extend(id), _ => groups.push((None, id)) }
@@ -698,7 +794,7 @@ fn board(a: &Args, out: &mut String) -> Result<(), String> {
             if let Some(r) = r { recs.push(r); sides.push(x.side); }
         }
     }
-    if a.on("out") { draw(a, &ix, &recs, &sides, &[], "wrote", out)?; }
+    if a.on("out") { draw(a, &ix, &recs, &sides, &[], "wrote", true, out)?; }
     Ok(())
 }
 
@@ -795,6 +891,8 @@ fn no_pack(words: &[String]) -> String {
     near.truncate(8);
     format!("no pack's name or label has: {}{}", words.join(" "), if near.is_empty() { "; afk packs lists them all".into() } else { format!("; some of it: {}{}", near.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }) })
 }
+/// Questions split at commas: `"tent, campfire"` is two.
+fn questions(v: &[String]) -> Vec<String> { v.iter().flat_map(|w| w.split(',')).map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).collect() }
 fn none_of(ix: &Index, kind: &str) -> bool { (0..ix.n as u32).all(|r| KINDS[(ix.row(r).bits & 15) as usize] != kind) }
 fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     let ix = Index::open()?;
@@ -802,7 +900,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     let n: usize = a.get("n").map(|s| s.parse().map_err(|_| format!("-n {s}: a number"))).transpose()?.unwrap_or(5);
     // quoted parts are separate questions; a bare `find guard tower` is one
     let split = a.words.iter().any(|w| w.contains(' ')) || a.words.len() == 1;
-    let qs: Vec<String> = if split { a.words.clone() } else { vec![a.words.join(" ")] };
+    let qs: Vec<String> = if a.words.is_empty() { vec![String::new()] } else { questions(&if split { a.words.clone() } else { vec![a.words.join(" ")] }) };
     let mut any = false;
     let paths = a.on("paths");
     if a.on("json") && (paths || a.on("sheet")) { return Err("--json, --paths and --sheet: one at a time, --paths with --sheet".into()); }
@@ -826,6 +924,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             for (k, h) in r.hits.iter().enumerate() {
                 let mut j = json(&ix.rec(h.rec), Some(h.score));
                 j.pop();
+                if let Some(t) = ix.is(h.rec) { let _ = write!(j, ",\"is\":{}", json_str(t)); }
                 let _ = write!(out, "{}{j},\"lacks\":[{}],\"near\":{{{}}}}}", if k > 0 { "," } else { "" }, l(&h.lacks), h.near.iter().map(|(w, t)| format!("{}:{}", json_str(w), json_str(t))).collect::<Vec<_>>().join(","));
             }
             out.push_str("]}");
@@ -852,7 +951,9 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             let _ = write!(out, "{}", line(&asked(a, ix.rec(h.rec))));
             for (w, t) in &h.near { let _ = if w == t { write!(out, "  (only in it: {w})") } else { write!(out, "  ({t} for {w})") }; }
             if !h.lacks.is_empty() { let _ = write!(out, "  (no {})", h.lacks.join(", no ")); }
+            if let Some(f) = &h.said { let _ = write!(out, "  (described: {f})"); }
             out.push('\n');
+            if let Some(t) = ix.is(h.rec) { let _ = writeln!(out, "  is: {t}"); }
         }
         if r.verdict != "strong" && !r.without.is_empty() { let _ = writeln!(out, "not shown: {}", r.without.iter().map(|(k, w, n)| format!("{n} {k} without \"{w}\"")).collect::<Vec<_>>().join(", ")); }
     }
@@ -897,11 +998,13 @@ fn metres(f: &facts::Facts) -> Option<String> {
 }
 fn scene_only(r: &Rec) -> bool { matches!(r.kind.as_str(), "model" | "scene" | "vfx") && r.builds.split(' ').all(|b| matches!(b.to_ascii_lowercase().as_str(), "tscn" | "prefab" | "unity" | "uasset")) }
 /// What an agent needs to choose, and no more. Width x height x depth.
-fn line(r: &Rec) -> String {
+fn line(r: &Rec) -> String { format!("{:08x}  {}  {}{}", r.id, r.name, r.pack, measured(r, true)) }
+/// What is measured of it, each fact after two spaces; `kind`: with its kind if it is not a model.
+fn measured(r: &Rec, kind: bool) -> String {
     let f = &r.facts;
-    let mut s = format!("{:08x}  {}  {}", r.id, r.name, r.pack);
+    let mut s = String::new();
     let mut put = |t: String| { s.push_str("  "); s.push_str(&t); };
-    if r.kind != "model" { put(r.kind.clone()); }
+    if kind && r.kind != "model" { put(r.kind.clone()); }
     if let Some(m) = metres(f) { put(m); }
     if f.tris > 0 { put(if f.tris >= 1000 { format!("{:.1}k tri", f.tris as f32 / 1000.0) } else { format!("{} tri", f.tris) }); }
     if !f.colliders.is_empty() { put(format!("col: {}", f.colliders)); }
@@ -981,6 +1084,7 @@ fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
 fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if as_json { 
         let mut j = json(r, None);
+        if let Some(t) = ix.is_of(r) { j.pop(); j += &format!(",\"is\":{}}}", json_str(t)); }
         if matches!(r.kind.as_str(), "ui" | "texture") { if let Some(s) = picture(r).and_then(|p| art::load(&p).ok()).and_then(|p| art::sprite(&p)) { j.pop(); j += &format!(",\"sprite\":{{{}}}}}", s.json()); } }
         if r.kind == "material" { if let Ok((m, _)) = material(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"material\":{}}}", m.json()); } }
         if r.kind == "model" { if let Ok((s, _)) = solid(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"materials\":[{}]}}", s.mats.iter().map(|m| m.json()).collect::<Vec<_>>().join(",")); } }
@@ -988,6 +1092,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
         return;
     }
     let _ = writeln!(out, "{}", line(r));
+    if let Some(t) = ix.is_of(r) { let _ = writeln!(out, "  is: {t}"); }
     if r.has("x100?") { out.push_str("  x100?  far smaller than such things are in other packs: scale it by 100
 "); }
     if r.has("x0.01?") { out.push_str("  x0.01?  far bigger than such things are in other packs: scale it by 0.01

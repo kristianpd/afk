@@ -6,17 +6,16 @@ description: Finding game assets (models, sprites, UI, textures, sounds, animati
 # Picking assets with afk
 
 afk knows each asset's name, pack, size in metres, triangles, colours and shape, and can draw it.
-It cannot know style or mood. You judge those, and only pictures show them.
+It cannot know style or mood unless a describer wrote them (`is:` lines). You judge those, and pictures show them best.
 
 ## The loop
 
-1. **Ask all the roles at once and look at once.** Two or three words a role, each in quotes:
-   `afk find "army tent" "camp fire" "bed roll" "oil lantern" -k model -n 6 --sheet`
+1. **Ask all the roles at once and look at once.** Two or three words a role, split by commas:
+   `afk find "army tent, camp fire, bed roll, oil lantern" -k model -n 6 --sheet`
    One call prints the text results and draws them on one sheet, a role to a row, each picture numbered
    with its name and size; the `sheet: PATH` line at the end is the picture. Read it. Too many for one
    picture go on several, each `sheet:` line saying which numbers it holds; read them all.
-   Single words in a row (`"tent" "lantern"`) are read as one question; give each role two words, or use
-   `afk sheet "tent" "lantern"`, which takes every word as its own question.
+   Each part between commas is its own question, one word or several (`"tent, lantern"` is two).
    Synonyms are already covered. Try other words only when a role finds nothing or only near misses
    (the lines after "-- these do not").
 2. **Throw out wrong sizes.** The text gives width x height x depth, the sheet the longest side. Compare with
@@ -52,6 +51,9 @@ Sheets pick their own new file and print where; give `-o FILE.png` only to keep 
   skeleton matches.
 
 ## Cheap habits
+
+- Words a describer wrote for what a thing is are searched too, and an `is:` line under a result says them
+  (what it is, its use, style, mood and look); `(described: ...)` marks a result found only through them.
 
 - Put every role in one `find --sheet`; each call can take many.
 - Use `-n` to keep lists short (`-n 6` per role is plenty once you know the pack).

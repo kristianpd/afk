@@ -12,7 +12,7 @@ afk add ~/dev/mygame --game          # a game: what it already uses is marked
 afk add Downloads/*.unitypackage     # packages unpacked into afk's own folder, a pack each; shared files kept once
 afk index                            # searchable by name at once, then measured; safe to stop and rerun
 
-afk find "guard tower" "sandbag wall" "burnt truck"
+afk find "guard tower, sandbag wall, burnt truck"   # a question between commas
 afk find "warehouse" -k model -s 15..40 -c        # 15 to 40 m, with a collider
 afk find "tiling bumpy brick" -k texture          # what files look and sound like is measured, so it can be asked for
 afk find "truck" --with broken       # only those that also come burnt, wrecked, destroyed...
@@ -29,7 +29,9 @@ afk migrate ~/OldUnityGame ~/new --to godot       # a whole project or .unitypac
 afk learn packs/castle/castle.unitypackage        # what its models wear, for a library that has only the models
 
 afk sheet "panel frame" "warning icon" -o s.png      # numbered pictures, and what each sprite can be used as
-afk find "army tent" "camp fire" --sheet          # the results and a sheet of them, a question to a row
+afk find "army tent, camp fire" --sheet          # the results and a sheet of them, a question to a row
+afk sheet 32859b9c 4f0b81aa --to-scale           # models at one scale on one ground line, a 1.8 m person beside them
+afk describe help                                 # any model writes what things are (todo, look, add); find searches it, is: says it
 afk show 32859b9c 4f0b81aa --paths                # number, id and the file to import, one line each
 afk pick 2725cac9 a6e71ee6 --look hud --note panels   # this game's board for a look; afk board hud -o hud.png
 afk pick a6e71ee6 --look hud --border 12,8,12,8        # left,top,right,bottom in the original's pixels, where the guess is wrong

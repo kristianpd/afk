@@ -1,0 +1,269 @@
+//! Words for what a thing is, written by a describer: any model looks at afk's sheets and says what each thing is,
+//! its use, style, mood and look; afk keeps the words and searches them beside the names.
+//! `words/NAME.tsv` in the afk folder holds one describer's words, a line an asset: `id TAB words`. Beside it
+//! `.NAME.cache` is made from it and the index, so a search reads only the lists its words need.
+use crate::search::{Index, Terms};
+use crate::util::{home, is_num, singular, write_atomic, Map};
+use crate::words;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+
+pub const HELP: &str = "Describing assets for afk: you look at numbered pictures and write a few words for what each thing is.
+
+The loop:
+  1. afk describe todo [-p PACK] [-k KIND] [-n 36] --by NAME
+     prints the sheet's path (sheet: PATH; several sheets each say which numbers they hold), then a line a number:
+     number TAB id TAB name TAB kind TAB pack TAB what is measured. Look at the sheet; a line marked (no picture)
+     is written from its name and what is measured. It prints done when nothing is left.
+  2. Write one line an asset, id TAB words, into a file (or stdin), in this format:
+     what: <plain noun phrase, the thing as a player would name it>; also: <2-4 other words people search for>; use: <its role: wall piece, floor tile, door, prop, hero weapon, enemy, decoration, effect...>; style: <genre/era: medieval fantasy, pirate, gothic horror, sci-fi...>; mood: <1-2 words, or ->; look: <material and condition: mossy stone, rusty iron, clean wood>
+  3. afk describe add FILE.tsv --by NAME   (or - for stdin): stores them; a bad line is said and skipped.
+  4. Run todo again, until it says done.
+
+Rules:
+  - Describe what is drawn, not the file name.
+  - If the picture is unclear, say what: unclear rather than guess.
+  - Never more than ~25 words per asset.
+  - One line for each number; the words of a group's main asset also stand for its variants.
+
+Example:
+  0a1b2c3d\twhat: wooden barrel; also: cask, keg, container; use: prop; style: medieval fantasy; mood: -; look: clean wood, iron bands
+
+NAME is the describer (default: default); several can be kept side by side. find, show, sheet and like search the
+words of the only one there is, or of AFK_WORDS=NAME (--words NAME); AFK_WORDS=none searches none.
+";
+
+pub fn dir() -> PathBuf { home().join("words") }
+pub fn file(name: &str) -> PathBuf { dir().join(format!("{name}.tsv")) }
+fn cache_file(name: &str) -> PathBuf { dir().join(format!(".{name}.cache")) }
+/// A describer's name: letters, digits, - and _, and not `none`.
+pub fn check(name: &str) -> Result<(), String> {
+    if name.is_empty() || name == "none" || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) { return Err(format!("describer {name:?}: letters, digits, - and _ (and not none)")); }
+    Ok(())
+}
+/// The describers there are, by name.
+pub fn all() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir()).into_iter().flatten().flatten().filter_map(|e| {
+        let n = e.file_name().to_string_lossy().into_owned();
+        n.strip_suffix(".tsv").filter(|s| check(s).is_ok() && e.path().is_file()).map(String::from)
+    }).collect();
+    v.sort();
+    v
+}
+/// Whose words are searched: `AFK_WORDS` (or `--words`), else the only describer there is; `none`: nobody's.
+pub fn chosen() -> Result<Option<String>, String> {
+    match std::env::var("AFK_WORDS") {
+        Ok(v) if v == "none" => Ok(None),
+        Ok(v) if !v.is_empty() => {
+            check(&v)?;
+            if !file(&v).is_file() { let a = all(); return Err(format!("no words by {v}; there are {}", if a.is_empty() { "none yet: afk describe help".into() } else { a.join(", ") })); }
+            Ok(Some(v))
+        }
+        _ => { let mut a = all(); Ok(if a.len() == 1 { a.pop() } else { None }) }
+    }
+}
+/// An id as afk prints it: eight hex digits.
+pub fn hex(s: &str) -> Option<u32> { if s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()) { u32::from_str_radix(s, 16).ok() } else { None } }
+/// Words on one short line: no tabs or line breaks, single spaces, trimmed.
+pub fn tidy(s: &str) -> String { s.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ") }
+/// The lines of a words file, the last for an id kept; lines that are not `id TAB words` are passed over.
+pub fn read(t: &str) -> BTreeMap<u32, String> {
+    t.lines().filter_map(|l| { let (id, w) = l.split_once('\t')?; let w = tidy(w); Some((hex(id.trim())?, w)).filter(|x| !x.1.is_empty()) }).collect()
+}
+/// The search words of a description, each with the field (counted from 0, split at `;`) it came from first.
+/// A field's label (`what:`) is not one of them.
+pub fn terms(text: &str) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    let mut seen = HashSet::new();
+    for (f, part) in text.split(';').enumerate() {
+        let part = match part.split_once(':') { Some((l, rest)) if !l.trim().is_empty() && l.trim().chars().all(|c| c.is_alphabetic()) => rest, _ => part };
+        let ws: Vec<String> = crate::util::words(part).into_iter().filter(|w| !words::STOP.contains(&w.as_str())).collect();
+        let mut put = |t: String| { if !t.is_empty() && seen.insert(t.clone()) { out.push((t, f as u32)); } };
+        for (i, w) in ws.iter().enumerate() {
+            if is_num(w) && w.starts_with('0') { continue; }
+            put(singular(w));
+            for (_, long) in words::SHORT.iter().filter(|(s, _)| s == w) { for l in long.split(' ') { put(l.to_string()); } }
+            if let Some(n) = ws.get(i + 1) { put(singular(&format!("{w}{n}"))); }
+        }
+    }
+    out
+}
+
+fn stamp(p: &std::path::Path) -> [u64; 2] {
+    let Ok(m) = std::fs::metadata(p) else { return [0; 2] };
+    [m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0)]
+}
+const MAGIC: &[u8; 8] = b"AFKWRD01";
+const HEAD: usize = 8 + 4 * 8 + 7 * 8;
+
+enum Bytes { Map(Map), Own(Vec<u8>) }
+/// One describer's words, ready to search: which rows each word is in, and the words of each row.
+/// Read only through `get`, so a damaged cache gives wrong answers at worst, never a crash.
+pub struct Said { b: Bytes, n: [usize; 7], at: [usize; 7] }
+// the parts: ids (id, text at, text len, fan at, fan n), fan (rows), back (row, which), terms (name at, name len, post at, post n), post (which, field), text, names
+const SIZE: [usize; 7] = [20, 4, 8, 16, 8, 1, 1];
+
+impl Said {
+    fn bytes(&self) -> &[u8] { match &self.b { Bytes::Map(m) => m.bytes(), Bytes::Own(v) => v } }
+    fn u(&self, part: usize, i: usize, k: usize) -> u32 {
+        let o = self.at[part] + i * SIZE[part] + k * 4;
+        self.bytes().get(o..o + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    fn blob(&self, part: usize, at: u32, len: u32) -> &[u8] {
+        let (a, n) = (at as usize, len as usize);
+        if a.saturating_add(n) > self.n[part] { return &[]; }
+        self.bytes().get(self.at[part] + a..self.at[part] + a + n).unwrap_or(&[])
+    }
+    /// The words of the `k`th described asset.
+    pub fn text(&self, k: usize) -> &str { std::str::from_utf8(self.blob(5, self.u(0, k, 1), self.u(0, k, 2))).unwrap_or("") }
+    /// One field of them, trimmed.
+    pub fn field(&self, k: usize, f: u32) -> String { self.text(k).split(';').nth(f as usize).unwrap_or("").trim().to_string() }
+    /// The rows the `k`th description stands for: its own, and its variants that have none of their own.
+    pub fn fan(&self, k: usize) -> impl Iterator<Item = u32> + '_ {
+        let (at, n) = (self.u(0, k, 3) as usize, self.u(0, k, 4) as usize);
+        let n = if at.saturating_add(n) > self.n[1] { 0 } else { n };
+        (at..at + n).map(move |i| self.u(1, i, 0))
+    }
+    /// Which description a row has, its own or its group's.
+    pub fn of_row(&self, row: u32) -> Option<usize> {
+        let (mut a, mut z) = (0, self.n[2]);
+        while a < z { let m = (a + z) / 2; if self.u(2, m, 0) < row { a = m + 1 } else { z = m } }
+        (a < self.n[2] && self.u(2, a, 0) == row).then(|| self.u(2, a, 1) as usize).filter(|k| *k < self.n[0])
+    }
+    pub fn is(&self, row: u32) -> Option<&str> { self.of_row(row).map(|k| self.text(k)).filter(|t| !t.is_empty()) }
+    /// The descriptions a word is in, and the field it is in.
+    pub fn posts(&self, term: usize) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let (at, n) = (self.u(3, term, 2) as usize, self.u(3, term, 3) as usize);
+        let n = if at.saturating_add(n) > self.n[4] { 0 } else { n };
+        (at..at + n).map(move |i| (self.u(4, i, 0) as usize, self.u(4, i, 1))).filter(|x| x.0 < self.n[0])
+    }
+    pub fn count(&self, term: usize) -> usize { self.posts(term).count() }
+    fn from(b: Bytes, want: &[u64; 4]) -> Option<Said> {
+        let mut s = Said { b, n: [0; 7], at: [0; 7] };
+        let h = s.bytes();
+        if h.len() < HEAD || &h[..8] != MAGIC { return None; }
+        let w = |i: usize| u64::from_le_bytes(h[8 + i * 8..16 + i * 8].try_into().unwrap_or([0; 8]));
+        if (0..4).any(|i| w(i) != want[i]) { return None; }
+        let mut at = HEAD;
+        let mut n = [0usize; 7];
+        let mut ats = [0usize; 7];
+        for p in 0..7 {
+            n[p] = usize::try_from(w(4 + p)).ok()?;
+            ats[p] = at;
+            at = at.checked_add(n[p].checked_mul(SIZE[p])?)?;
+        }
+        if at != h.len() { return None; }
+        s.n = n;
+        s.at = ats;
+        Some(s)
+    }
+}
+impl Terms for Said {
+    fn count(&self) -> usize { self.n[3] }
+    fn name(&self, i: usize) -> &[u8] { self.blob(6, self.u(3, i, 0), self.u(3, i, 1)) }
+}
+
+/// One describer's words for this index: from the cache when it was made from the same words and index, else made again.
+pub fn open(ix: &Index, name: &str) -> Result<Option<Said>, String> {
+    let f = file(name);
+    if !f.is_file() { return Ok(None); }
+    let (t, i) = (stamp(&f), stamp(&home().join("index.bin")));
+    let want = [t[0], t[1], i[0], i[1]];
+    if let Some(s) = Map::open(&cache_file(name)).ok().and_then(|m| Said::from(Bytes::Map(m), &want)) { return Ok(Some(s)); }
+    let text = String::from_utf8_lossy(&std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?).into_owned();
+    let b = build(ix, &read(&text), &want);
+    // a folder that cannot be written to still gets its answer, made again each time
+    let _ = write_atomic(&cache_file(name), &b);
+    Ok(Said::from(Bytes::Own(b), &want))
+}
+/// Keep one describer's words, a line an id in id order, and make its cache.
+pub fn save(ix: &Index, name: &str, all: &BTreeMap<u32, String>) -> Result<(), String> {
+    std::fs::create_dir_all(dir()).map_err(|e| format!("{}: {e}", dir().display()))?;
+    let t: String = all.iter().map(|(id, w)| format!("{id:08x}\t{w}\n")).collect();
+    let f = file(name);
+    write_atomic(&f, t.as_bytes()).map_err(|e| format!("{}: {e}", f.display()))?;
+    open(ix, name).map(|_| ())
+}
+
+fn build(ix: &Index, all: &BTreeMap<u32, String>, want: &[u64; 4]) -> Vec<u8> {
+    let list: Vec<(u32, &String)> = all.iter().map(|(a, b)| (*a, b)).collect();
+    // each description's own rows, and the variants in their designs that have none of their own
+    let own: Vec<Vec<u32>> = list.iter().map(|(id, _)| ix.by_id(&format!("{id:08x}"))).collect();
+    let described: HashSet<u32> = own.iter().flatten().copied().collect();
+    let designs: HashSet<u32> = described.iter().map(|r| ix.row(*r).design).collect();
+    let mut members: HashMap<u32, Vec<u32>> = HashMap::new();
+    if !designs.is_empty() {
+        for r in 0..ix.n as u32 { let d = ix.row(r).design; if designs.contains(&d) && !described.contains(&r) { members.entry(d).or_default().push(r); } }
+    }
+    let (mut ids, mut fan, mut back, mut text) = (Vec::new(), Vec::new(), Vec::<(u32, u32, bool)>::new(), Vec::<u8>::new());
+    let mut post: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
+    for (k, ((id, w), rows)) in list.iter().zip(&own).enumerate() {
+        let at = fan.len() as u32;
+        let mut mine: Vec<u32> = rows.clone();
+        for r in rows { mine.extend(members.get(&ix.row(*r).design).into_iter().flatten().copied()); }
+        mine.sort();
+        mine.dedup();
+        for r in &mine { back.push((*r, k as u32, rows.contains(r))); }
+        fan.extend(mine.iter().copied());
+        for x in [*id, text.len() as u32, w.len() as u32, at, mine.len() as u32] { ids.extend(x.to_le_bytes()); }
+        text.extend(w.as_bytes());
+        for (t, f) in terms(w) { post.entry(t).or_default().push((k as u32, f)); }
+    }
+    // a row's own words come before its group's
+    back.sort_by_key(|(r, k, mine)| (*r, !*mine, *k));
+    back.dedup_by_key(|x| x.0);
+    let (mut dict, mut names, mut lists) = (Vec::<u8>::new(), Vec::<u8>::new(), Vec::<u8>::new());
+    let mut n_post = 0u32;
+    for (t, v) in &post {
+        for x in [names.len() as u32, t.len() as u32, n_post, v.len() as u32] { dict.extend(x.to_le_bytes()); }
+        names.extend(t.as_bytes());
+        for (k, f) in v { lists.extend(k.to_le_bytes()); lists.extend(f.to_le_bytes()); }
+        n_post += v.len() as u32;
+    }
+    let mut b = MAGIC.to_vec();
+    for x in want { b.extend(x.to_le_bytes()); }
+    for n in [list.len(), fan.len(), back.len(), post.len(), n_post as usize, text.len(), names.len()] { b.extend((n as u64).to_le_bytes()); }
+    b.extend(ids);
+    for r in fan { b.extend(r.to_le_bytes()); }
+    for (r, k, _) in back { b.extend(r.to_le_bytes()); b.extend(k.to_le_bytes()); }
+    b.extend(dict);
+    b.extend(lists);
+    b.extend(text);
+    b.extend(names);
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fields_give_words_without_their_labels() {
+        let t = terms("what: oak barrel; also: cask, keg; use: prop; style: medieval fantasy; mood: -; look: mossy stone");
+        let f = |w: &str| t.iter().find(|x| x.0 == w).map(|x| x.1);
+        assert_eq!((f("oak"), f("barrel"), f("cask"), f("prop"), f("medieval"), f("stone")), (Some(0), Some(0), Some(1), Some(2), Some(3), Some(5)));
+        assert_eq!(f("oakbarrel"), Some(0));
+        assert!(f("what").is_none() && f("look").is_none() && f("mood").is_none(), "{t:?}");
+        assert_eq!(tidy("  a\tb\n c  "), "a b c");
+        assert_eq!(read("0000000a\tx y\nbad line\n0000000g\tz\n0000000a\t  w  \n0000000b\t \n").into_iter().collect::<Vec<_>>(), vec![(10, "w".to_string())]);
+    }
+    #[test]
+    fn a_damaged_cache_is_refused_or_read_safely() {
+        let want = [1, 2, 3, 4];
+        assert!(Said::from(Bytes::Own(b"AFKWRD01".to_vec()), &want).is_none());
+        let mut b = MAGIC.to_vec();
+        for x in want { b.extend(x.to_le_bytes()); }
+        // counts far larger than the file
+        for _ in 0..7 { b.extend(u64::MAX.to_le_bytes()); }
+        assert!(Said::from(Bytes::Own(b.clone()), &want).is_none());
+        // one id whose places point outside the file
+        let mut c = b[..HEAD - 56].to_vec();
+        for n in [1u64, 0, 1, 1, 1, 0, 0] { c.extend(n.to_le_bytes()); }
+        for x in [5u32, 900, 900, 77, 99] { c.extend(x.to_le_bytes()); }
+        c.extend(9u32.to_le_bytes()); c.extend(5u32.to_le_bytes());
+        for x in [400u32, 9, 3, 50] { c.extend(x.to_le_bytes()); }
+        c.extend(7u32.to_le_bytes()); c.extend(1u32.to_le_bytes());
+        let s = Said::from(Bytes::Own(c), &want).unwrap();
+        assert_eq!((s.text(0), s.fan(0).count(), s.of_row(9), s.posts(0).count(), s.name(0)), ("", 0, None, 0, &b""[..]));
+        assert!(Said::from(Bytes::Own(b), &[0; 4]).is_none(), "made from other words or another index");
+    }
+}

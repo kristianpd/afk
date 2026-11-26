@@ -5,7 +5,8 @@ use crate::util::*;
 use crate::words;
 use std::collections::{HashMap, HashSet};
 
-pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); PARTS] }
+/// `said`: the words a describer wrote for what things are, when there are any to search.
+pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); PARTS], pub said: Option<crate::describe::Said> }
 #[derive(Clone, Copy)]
 pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u32 }
 
@@ -13,13 +14,16 @@ pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u
 pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub like: HashSet<u32>, pub with: Option<HashSet<u32>> }
 /// `lacks`: the question's words it has nothing for. `near`: those it has only a word like, and that word.
 #[derive(Default)]
-pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)> }
+/// `said`: the field of its description a word of the question was found in only there.
+pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub said: Option<String> }
 /// `kinds`: how many designs of each kind have every word, most first. `without`: how many designs of each kind lack only that word.
 #[derive(Default)]
 pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<(String, Option<String>)>, pub slips: Vec<(String, String)>, pub designs: usize, pub kinds: Vec<(&'static str, usize)>, pub without: Vec<(&'static str, String, usize)> }
 /// Set with the words a record has itself when one of them is the thing's own and not only its pack's.
 const HERE: u32 = 1 << 31;
 const ITSELF: f32 = 8.0;
+/// Where a describer's word counts: a little below a name.
+const SAID: f32 = 0.9;
 /// What an index word is to a word of a question: the word itself or a form of it, or only something like it.
 #[derive(Clone, Copy)]
 struct Mean { term: usize, close: f32, like: bool }
@@ -39,8 +43,14 @@ impl Index {
             if p.0.checked_add(p.1).is_none_or(|e| e > b.len()) { return Err(stale()); }
         }
         if w(2) != tsv.bytes().len() { return Err(stale()); }
-        Ok(Index { n: w(1), tsv, bin, parts })
+        let mut ix = Index { n: w(1), tsv, bin, parts, said: None };
+        if let Some(name) = crate::describe::chosen()? { ix.said = crate::describe::open(&ix, &name)?; }
+        Ok(ix)
     }
+    /// The words its describer wrote for a row, its own or its group's.
+    pub fn is(&self, r: u32) -> Option<&str> { self.said.as_ref()?.is(r) }
+    /// The same for a record.
+    pub fn is_of(&self, r: &Rec) -> Option<&str> { self.by_id(&format!("{:08x}", r.id)).first().and_then(|n| self.is(*n)) }
     fn part(&self, i: usize) -> &[u8] { let (o, n) = self.parts[i]; &self.bin.bytes()[o..o + n] }
     pub fn row(&self, r: u32) -> Row {
         let b = &self.part(0)[r as usize * ROW..][..ROW];
@@ -138,33 +148,8 @@ impl Index {
     }
     /// The index words a question word can mean, each with how close it is.
     fn meanings(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Vec<Mean> {
-        let mut m: HashMap<usize, (f32, bool)> = HashMap::new();
+        let mut m = alike(self, w, groups, plain);
         let mut put = |i: usize, v: f32, like: bool| { let e = m.entry(i).or_insert((0.0, true)); if v > e.0 { e.0 = v; } e.1 &= like; };
-        if let Some(i) = self.exact(w) { put(i, 1.0, false); }
-        if !plain {
-            for s in groups.get(w).into_iter().flatten() { if let Some(i) = self.exact(s) { put(i, 0.8, true); } }
-            for (s, long) in words::SHORT { if *s == w { for l in long.split(' ') { if let Some(i) = self.exact(l) { put(i, 0.8, long.contains(' ')); } } } }
-        }
-        // other forms of the word: only terms that start the same can be one, and they stand together
-        if w.len() >= 4 && w.is_ascii() {
-            let mine = words::forms(w);
-            let mut i = self.lower(&w.as_bytes()[..3]);
-            while i < self.terms() && self.term(i).0.starts_with(&w.as_bytes()[..3]) {
-                if let Ok(t) = std::str::from_utf8(self.term(i).0) {
-                    if t != w { if let Some(bends) = words::meet(&mine, &words::forms(t)) { put(i, if bends { 0.85 } else { 0.7 }, false); } }
-                }
-                i += 1;
-            }
-            if !plain { for f in mine.0.iter().skip(1) { for s in groups.get(f).into_iter().flatten() { if let Some(i) = self.exact(s) { put(i, 0.65, true); } } } }
-        }
-        if w.len() >= 3 {
-            let mut i = self.lower(w.as_bytes());
-            while i < self.terms() && self.term(i).0.starts_with(w.as_bytes()) {
-                let extra = self.term(i).0.len() - w.len();
-                if extra > 0 { put(i, if extra <= 3 { 0.75 } else { 0.6 }, true); }
-                i += 1;
-            }
-        }
         if w.len() >= 4 {
             // one pass over the word list: endings, and then the middle of words
             let (names, dict) = (self.part(2), self.part(1));
@@ -213,13 +198,18 @@ impl Index {
         let (mut held, mut own) = (vec![0u32; self.n], vec![0u32; self.n]);
         let mut means: Vec<Vec<Mean>> = Vec::new();
         let mut need = 0u32;
+        let said = self.said.as_ref();
+        let mut from_said: HashMap<u32, (usize, u32)> = HashMap::new();
         // a pair that names one thing ("guard tower" for guardtower) answers both of its words
         for (i, w) in q.iter().enumerate() {
             let mut list = self.meanings(w, &groups, f.plain);
-            let direct: usize = list.iter().filter(|m| m.close == 1.0).map(|m| self.term(m.term).2).sum();
+            // the same in what the describer wrote
+            let mut told: Vec<Mean> = said.map(|s| alike(s, w, &groups, f.plain).into_iter().map(|(term, (close, like))| Mean { term, close, like }).collect()).unwrap_or_default();
+            let direct: usize = list.iter().filter(|m| m.close == 1.0).map(|m| self.term(m.term).2).sum::<usize>() + said.map_or(0, |s| told.iter().filter(|m| m.close == 1.0).map(|m| s.count(m.term)).sum());
             for pair in [i.checked_sub(1).map(|p| format!("{}{w}", q[p])), q.get(i + 1).map(|n| format!("{w}{n}"))].into_iter().flatten() {
                 if let Some(t) = self.exact(&pair) { list.push(Mean { term: t, close: 1.0, like: false }); }
                 if !f.plain { for s in groups.get(&pair).into_iter().flatten() { if let Some(t) = self.exact(s) { list.push(Mean { term: t, close: 0.8, like: true }); } } }
+                if let Some(t) = said.and_then(|s| s.find(&pair)) { told.push(Mean { term: t, close: 1.0, like: false }); }
             }
             // rarer words say more, within limits; a word nothing carries counts as a rare one
             let rare = ((self.n as f32 + 1.0) / (direct as f32 + 1.0)).ln().clamp(1.0, 9.0);
@@ -227,7 +217,7 @@ impl Index {
             let last = i == head;
             if last && q.len() > 1 { weight *= 1.15; }
             if words::kind_word(w) && q.len() > 1 { weight *= 0.35; }
-            if list.is_empty() { unknown.push((w.clone(), self.spelt(w, 0))); }
+            if list.is_empty() && told.is_empty() { unknown.push((w.clone(), self.spelt(w, 0))); }
             else if direct < 4 && w.len() > 5 { if let Some(s) = self.spelt(w, direct) { slips.push((w.clone(), s)); } }
             let bit = if i < 31 { 1u32 << i } else { 0 };
             // a word for a kind of asset is seldom in a name
@@ -246,6 +236,24 @@ impl Index {
                     if *c == 0.0 { touched.push(r); }
                     if v > *c { *c = v; }
                     if last && bits & HEAD != 0 && close >= 0.75 { headed.insert(r); }
+                }
+            }
+            if let Some(s) = said {
+                for &Mean { term, close, like } in &told {
+                    for (k, field) in s.posts(term) {
+                        for r in s.fan(k).filter(|r| (*r as usize) < self.n) {
+                            let v = close * SAID + if like { 0.0 } else { ITSELF };
+                            if close >= 0.6 {
+                                // a word found only in what was written of it is said with the field it is in
+                                if held[r as usize] & bit == 0 { from_said.entry(r).or_insert((k, field)); }
+                                held[r as usize] |= bit;
+                                if !like { own[r as usize] |= bit | HERE; }
+                            }
+                            let c = &mut now[r as usize];
+                            if *c == 0.0 { touched.push(r); }
+                            if v > *c { *c = v; }
+                        }
+                    }
                 }
             }
             for r in touched {
@@ -318,7 +326,8 @@ impl Index {
                 by.sort_by(|a, b| b.close.total_cmp(&a.close).then(a.term.cmp(&b.term)));
                 if let Some(m) = by.first() { near.push((w.clone(), String::from_utf8_lossy(self.term(m.term).0).into_owned())); }
             }
-            Hit { rec, score, lacks, near }
+            let said = from_said.get(&rec).and_then(|(k, f)| Some(said?.field(*k, *f))).filter(|s| !s.is_empty());
+            Hit { rec, score, lacks, near, said }
         }).collect();
         // kinds to say were left out, when the question may have asked for too much
         let mut without: Vec<(&'static str, String, usize)> = without.into_iter().filter(|((k, _), _)| kind.is_none() && !matches!(*k, "texture" | "material" | "scene" | "font")).map(|((k, b), n)| (k, q[b as usize].clone(), n)).collect();
@@ -366,6 +375,54 @@ impl Index {
         v.truncate(want);
         Answer { hits: v.into_iter().map(|rec| Hit { rec, score: 1.0, ..Default::default() }).collect(), verdict: if designs > 0 { "all" } else { "none" }, designs, ..Default::default() }
     }
+}
+
+/// A sorted list of words: the index's, or a describer's.
+pub trait Terms {
+    fn count(&self) -> usize;
+    fn name(&self, i: usize) -> &[u8];
+    fn first_at(&self, w: &[u8]) -> usize {
+        let (mut a, mut b) = (0, self.count());
+        while a < b { let m = (a + b) / 2; if self.name(m) < w { a = m + 1 } else { b = m } }
+        a
+    }
+    fn find(&self, w: &str) -> Option<usize> { let i = self.first_at(w.as_bytes()); (i < self.count() && self.name(i) == w.as_bytes()).then_some(i) }
+}
+impl Terms for Index {
+    fn count(&self) -> usize { self.terms() }
+    fn name(&self, i: usize) -> &[u8] { self.term(i).0 }
+}
+/// The words of a list a question word can mean, and how close each is: itself, its group, its long form, its other
+/// forms, and longer words it starts. `like`: only something like it.
+fn alike<T: Terms>(t: &T, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> HashMap<usize, (f32, bool)> {
+    let mut m: HashMap<usize, (f32, bool)> = HashMap::new();
+    let mut put = |i: usize, v: f32, like: bool| { let e = m.entry(i).or_insert((0.0, true)); if v > e.0 { e.0 = v; } e.1 &= like; };
+    if let Some(i) = t.find(w) { put(i, 1.0, false); }
+    if !plain {
+        for s in groups.get(w).into_iter().flatten() { if let Some(i) = t.find(s) { put(i, 0.8, true); } }
+        for (s, long) in words::SHORT { if *s == w { for l in long.split(' ') { if let Some(i) = t.find(l) { put(i, 0.8, long.contains(' ')); } } } }
+    }
+    // other forms of the word: only terms that start the same can be one, and they stand together
+    if w.len() >= 4 && w.is_ascii() {
+        let mine = words::forms(w);
+        let mut i = t.first_at(&w.as_bytes()[..3]);
+        while i < t.count() && t.name(i).starts_with(&w.as_bytes()[..3]) {
+            if let Ok(x) = std::str::from_utf8(t.name(i)) {
+                if x != w { if let Some(bends) = words::meet(&mine, &words::forms(x)) { put(i, if bends { 0.85 } else { 0.7 }, false); } }
+            }
+            i += 1;
+        }
+        if !plain { for f in mine.0.iter().skip(1) { for s in groups.get(f).into_iter().flatten() { if let Some(i) = t.find(s) { put(i, 0.65, true); } } } }
+    }
+    if w.len() >= 3 {
+        let mut i = t.first_at(w.as_bytes());
+        while i < t.count() && t.name(i).starts_with(w.as_bytes()) {
+            let extra = t.name(i).len() - w.len();
+            if extra > 0 { put(i, if extra <= 3 { 0.75 } else { 0.6 }, true); }
+            i += 1;
+        }
+    }
+    m
 }
 
 pub fn keep(row: &Row, f: &Filter, kind: Option<u32>) -> bool {

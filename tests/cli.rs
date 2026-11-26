@@ -28,6 +28,13 @@ impl Box_ {
         let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(args).env("AFK_HOME", self.dir.join("home")).env("TMPDIR", self.tmp()).current_dir(self.dir.join("game")).output().unwrap();
         (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
     }
+    fn with_env(&self, args: &[&str], env: &[(&str, &str)]) -> (i32, String) {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
+        c.args(args).env("AFK_HOME", self.dir.join("home")).env("TMPDIR", self.tmp()).current_dir(self.dir.join("game"));
+        for (k, v) in env { c.env(k, v); }
+        let o = c.output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    }
     fn fed(&self, args: &[&str], input: &str) -> (i32, String) {
         use std::{io::Write, process::Stdio};
         let mut c = Command::new(env!("CARGO_BIN_EXE_afk")).args(args).env("AFK_HOME", self.dir.join("home")).env("TMPDIR", self.tmp()).current_dir(self.dir.join("game"))
@@ -1239,4 +1246,157 @@ fn every_numbered_picture_is_on_a_sheet() {
     // too many to shrink: more sheets, and -o numbers them
     let (n, files) = run(of(&["sheet", "--brief", "-o", "many.png"], 60));
     assert!(n == 60 && files.len() > 1 && files[0].ends_with("game/many-1.png"), "{files:?}");
+}
+
+/// The lines `describe todo` gives: number, id, name, kind, pack, facts.
+fn todo_lines(o: &str) -> Vec<Vec<String>> { o.lines().filter(|l| l.contains('\t')).map(|l| l.split('\t').map(String::from).collect()).collect() }
+
+#[test]
+fn describe_todo_shows_one_of_each_design_until_done() {
+    let b = Box_::new("todo");
+    b.library();
+    let o = b.ok(&["describe", "todo"]);
+    // the sheet first, then a line a number
+    assert!(o.starts_with("sheet: "), "{o}");
+    let sheet = named_png(&o, "sheet: ");
+    assert!(sheet.starts_with(b.tmp()), "{o}");
+    let l = todo_lines(&o);
+    assert!(l.iter().enumerate().all(|(i, l)| l.len() == 6 && l[0] == (i + 1).to_string() && l[1].len() == 8), "{o}");
+    let names: Vec<&str> = l.iter().map(|l| l[2].as_str()).collect();
+    assert!(names.contains(&"SM_Bld_GuardTower_01") && !names.contains(&"SM_Bld_GuardTower_02"), "one of a design, its first: {o}");
+    let tower = l.iter().find(|l| l[2] == "SM_Bld_GuardTower_01").unwrap();
+    assert_eq!((tower[3].as_str(), tower[4].as_str()), ("model", "fort-pack"));
+    assert!(tower[5].starts_with("1.0x9.0x1.0m") && !tower[5].contains("fort-pack"), "{o}");
+    // in pack and name order, what has a picture numbered first; a sound is a line only
+    let shot = l.iter().position(|l| l[2] == "rifle_shot_far").unwrap();
+    assert!(l[shot][5].ends_with("(no picture)") && l[..shot].iter().all(|l| !l[5].contains("(no picture)")), "{o}");
+    let pictured: Vec<(&str, &str)> = l[..shot].iter().map(|l| (l[4].as_str(), l[2].as_str())).collect();
+    let mut sorted = pictured.clone();
+    sorted.sort();
+    assert_eq!(pictured, sorted, "{o}");
+    // the same asked again is the same
+    assert_eq!(todo_lines(&b.ok(&["describe", "todo"])), l);
+    // -k with no picture: lines only; -n and --from page
+    let s = b.ok(&["describe", "todo", "-k", "sound"]);
+    assert!(!s.contains("sheet:") && todo_lines(&s).len() == 1, "{s}");
+    let two = todo_lines(&b.ok(&["describe", "todo", "-n", "2", "--from", "2"]));
+    assert_eq!((two.len(), two[0][1].as_str()), (2, l[1][1].as_str()));
+    // what is described, and its variants, are not asked for again
+    let (c, a) = b.fed(&["describe", "add", "-"], &format!("{}\twhat: stone watchtower; use: building\n", tower[1]));
+    assert_eq!(c, 0, "{a}");
+    let after = todo_lines(&b.ok(&["describe", "todo"]));
+    assert!(after.len() == l.len() - 1 && after.iter().all(|x| !x[2].contains("GuardTower_0")), "{after:?}");
+    // a describer of another name has its own list
+    assert_eq!(todo_lines(&b.ok(&["describe", "todo", "--by", "other"])).len(), l.len());
+    let all: String = after.iter().map(|x| format!("{}\twhat: thing\n", x[1])).collect();
+    assert_eq!(b.fed(&["describe", "add", "-"], &all).0, 0);
+    assert_eq!(b.ok(&["describe", "todo"]), "done\n");
+}
+
+#[test]
+fn describe_add_keeps_good_lines_and_says_the_bad() {
+    let b = Box_::new("addwords");
+    b.library();
+    let (tower, crate_) = (b.id("guard tower"), b.id("crate"));
+    let input = format!("{tower}\twhat: stone\twatchtower;  also: keep\nno tab here\nzzzzzzzz\tword\n00000000\tword\n{crate_}\t   \n\n{crate_}\twhat: crate\n");
+    let (c, o) = b.fed(&["describe", "add", "-", "--by", "mine"], &input);
+    assert_eq!(c, 1, "{o}");
+    assert!(o.contains("stored 2 by mine (2 in all), 4 bad lines skipped"), "{o}");
+    for n in ["line 2: no tab", "line 3: zzzzzzzz: not an id", "line 4: no asset 00000000", "line 5: no words"] { assert!(o.contains(n), "{n}: {o}"); }
+    let f = b.dir.join("home/words/mine.tsv");
+    let t = std::fs::read_to_string(&f).unwrap();
+    assert!(t.contains(&format!("{tower}\twhat: stone watchtower; also: keep\n")), "one line, tidied: {t}");
+    // the same id again is replaced, from a file
+    b.put("new.tsv", format!("{tower}\twhat: wooden lookout\n").as_bytes());
+    let o = b.ok(&["describe", "add", b.dir.join("new.tsv").to_str().unwrap(), "--by", "mine"]);
+    assert!(o.contains("stored 1 by mine (2 in all)"), "{o}");
+    let t = std::fs::read_to_string(&f).unwrap();
+    assert!(t.contains("wooden lookout") && !t.contains("stone") && t.lines().count() == 2, "{t}");
+    assert!(b.ok(&["show", &tower]).contains("  is: what: wooden lookout"));
+    // a name that could leave the folder is refused
+    assert_eq!(b.fed(&["describe", "add", "-", "--by", "../x"], "").0, 2);
+    assert!(b.ok(&["describe", "help"]).contains("what: <plain noun phrase, the thing as a player would name it>; also: <2-4 other words people search for>; use: <its role: wall piece, floor tile, door, prop, hero weapon, enemy, decoration, effect...>; style: <genre/era: medieval fantasy, pirate, gothic horror, sci-fi...>; mood: <1-2 words, or ->; look: <material and condition: mossy stone, rusty iron, clean wood>"));
+}
+
+#[test]
+fn described_words_are_found_below_names_and_said() {
+    let b = Box_::new("saidfind");
+    b.library();
+    let (tower, crate_) = (b.id("guard tower"), b.id("crate"));
+    assert_eq!(b.afk(&["find", "pirate"]).0, 1);
+    b.fed(&["describe", "add", "-"], &format!("{crate_}\twhat: treasure chest; also: loot; use: prop; style: pirate; mood: -; look: old wood\n{tower}\twhat: tower of crates; use: building; style: pirate; look: mossy stone\n"));
+    let o = b.ok(&["find", "pirate chest"]);
+    assert!(first(&o).starts_with(&crate_) && first(&o).ends_with("(described: style: pirate)"), "{o}");
+    assert!(o.lines().nth(2).unwrap() == "  is: what: treasure chest; also: loot; use: prop; style: pirate; mood: -; look: old wood", "{o}");
+    assert!(first(&b.ok(&["find", "treasure"])).ends_with("(described: what: treasure chest)"));
+    // through the same word groups and other forms as names
+    assert!(first(&b.ok(&["find", "mossy rock"])).starts_with(&tower), "rock and stone stand for each other");
+    // a name match comes before a described one
+    let o = b.ok(&["find", "crate"]);
+    let (c, t) = (o.find(&format!("{crate_}  SM_Prop_Crate_01")).unwrap(), o.find(&format!("{tower}  ")).expect(&o));
+    assert!(c < t, "{o}");
+    assert!(!o[c..].lines().next().unwrap().contains("described"), "found by its name: {o}");
+    // the variants have their group's words, in show and in find
+    let v = b.ok(&["find", "guard tower", "-s", "7..8.5"]);
+    let var = first(&v)[..8].to_string();
+    assert!(first(&v).contains("GuardTower_02"), "{v}");
+    assert!(b.ok(&["show", &var]).lines().nth(1) == Some("  is: what: tower of crates; use: building; style: pirate; look: mossy stone"));
+    assert!(first(&b.ok(&["find", "mossy", "-s", "7..8.5"])).starts_with(&var));
+    // sheets, like and json say it too
+    assert!(b.ok(&["sheet", &crate_, "-o", "c.png"]).contains("\n       is: what: treasure chest"));
+    assert!(b.ok(&["show", &crate_, "--json"]).contains("\"is\":\"what: treasure chest"));
+    assert!(b.ok(&["find", "pirate chest", "--json"]).contains("\"is\":\"what: treasure chest"));
+}
+
+#[test]
+fn which_describer_is_searched() {
+    let b = Box_::new("whose");
+    b.library();
+    let crate_ = b.id("crate");
+    b.fed(&["describe", "add", "-", "--by", "one"], &format!("{crate_}\twhat: pirate chest\n"));
+    // the only one there is
+    assert!(b.ok(&["find", "pirate"]).contains(&crate_));
+    b.fed(&["describe", "add", "-", "--by", "two"], &format!("{crate_}\twhat: alien pod\n"));
+    // two, and none chosen: neither
+    assert_eq!(b.afk(&["find", "pirate"]).0, 1);
+    assert_eq!(b.afk(&["find", "alien"]).0, 1);
+    let (c, o) = b.with_env(&["find", "pirate"], &[("AFK_WORDS", "one")]);
+    assert!(c == 0 && o.contains("is: what: pirate chest"), "{o}");
+    assert!(b.ok(&["find", "alien", "--words", "two"]).contains("is: what: alien pod"));
+    assert!(b.ok(&["show", &crate_, "--words", "two"]).contains("is: what: alien pod"));
+    let (c, o) = b.with_env(&["find", "pirate"], &[("AFK_WORDS", "none")]);
+    assert!(c == 1 && !o.contains("is:"), "{o}");
+    let (c, o) = b.with_env(&["show", &crate_], &[("AFK_WORDS", "none")]);
+    assert!(c == 0 && !o.contains("is:"), "{o}");
+    let (c, o) = b.with_env(&["find", "pirate"], &[("AFK_WORDS", "three")]);
+    assert!(c == 2 && o.contains("no words by three; there are one, two"), "{o}");
+    // a damaged cache is made again
+    for f in ["one", "two"] { std::fs::write(b.dir.join(format!("home/words/.{f}.cache")), b"AFKWRD01 broken").unwrap(); }
+    assert!(b.ok(&["find", "alien", "--words", "two"]).contains("is: what: alien pod"));
+}
+
+#[test]
+fn commas_split_questions() {
+    let b = Box_::new("commas");
+    b.library();
+    let apart = b.ok(&["find", "guard tower", "crate", "skull"]);
+    assert_eq!(b.ok(&["find", "guard tower, crate, skull"]), apart);
+    assert_eq!(b.ok(&["find", "guard", "tower,", "crate,skull"]), apart);
+    // a bare pair is still one question
+    assert_eq!(b.ok(&["find", "guard", "tower"]), b.ok(&["find", "guard tower"]));
+    let (s, t) = (b.ok(&["sheet", "guard tower, crate", "-k", "model", "-o", "a.png"]), b.ok(&["sheet", "guard tower", "crate", "-k", "model", "-o", "a.png"]));
+    assert_eq!(s, t);
+}
+
+#[test]
+fn sheets_to_scale() {
+    let b = Box_::new("toscale");
+    b.library();
+    let (tower, crate_) = (b.id("guard tower"), b.id("crate"));
+    let px = |o: &str| { let f = named_png(o, "wrote "); std::fs::read(f).unwrap() };
+    let plain = px(&b.ok(&["sheet", &tower, &crate_, "-o", "p.png"]));
+    let scaled = px(&b.ok(&["sheet", &tower, &crate_, "--to-scale", "-o", "s.png"]));
+    assert_ne!(plain, scaled);
+    let o = b.ok(&["find", "guard tower, crate", "-k", "model", "--sheet", "--to-scale"]);
+    named_png(&o, "sheet: ");
 }
