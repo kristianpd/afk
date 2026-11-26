@@ -307,6 +307,11 @@ fn catalogue_and_labels() {
     let o = b.ok(&["packs", "fort-pack"]);
     assert!(o.starts_with("# fort-pack: ") && o.contains("Bld_GuardTower x2 1.0x9.0x1.0,") && o.contains("Prop_Crate 1.0x1.0x1.0"), "{o}");
     assert!(b.ok(&["packs", "fort"]).starts_with("fort-pack  "), "words: the packs that have them");
+    // words after a pack's name: what has them all, or, when nothing does, what has any
+    let o = b.ok(&["packs", "fort-pack", "guard", "tower"]);
+    assert!(o.starts_with("# fort-pack: 2 designs\n") && o.contains("GuardTower") && !o.contains("Crate"), "{o}");
+    let o = b.ok(&["packs", "fort-pack", "crate", "tower"]);
+    assert!(o.contains("with any of: crate tower") && o.contains("GuardTower") && o.contains("Crate"), "{o}");
     for gone in ["ls", "list"] { assert_eq!(b.afk(&[gone, "fort-pack"]).0, 2, "one name a command"); }
     b.ok(&["label", "fort-pack", "medieval", "low", "poly"]);
     b.ok(&["index", "--names"]);
@@ -1711,6 +1716,9 @@ fn pick_refuses_what_was_not_looked_at() {
     assert!(e.contains("sheet: "), "{e}");
     // no role
     assert!(split(&b, &["pick", &id], &[]).1.starts_with("-\t"));
+    // a role nothing fits
+    let (c, o, e) = split(&b, &["pick", &w, "gate=none"], &[]);
+    assert!(c == 0 && o.lines().nth(1) == Some("gate\tnone"), "{o}{e}");
     // the log's window
     let (c, o, _) = split(&b, &["pick", &w], &[("AFK_SEEN_HOURS", "0")]);
     assert_eq!((c, o.as_str()), (1, ""));

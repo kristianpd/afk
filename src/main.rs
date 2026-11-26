@@ -705,10 +705,13 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
     let ix = Index::open()?;
     let seen = seen_recent();
     let (mut bad, mut picks): (Vec<String>, Vec<(String, Rec)>) = (Vec::new(), Vec::new());
+    let mut nones: Vec<String> = Vec::new();
     // a shell that does not split a variable hands every pair over as one word: split it here
     let words: Vec<String> = a.words.iter().flat_map(|w| if w.contains(char::is_whitespace) && w.split_whitespace().all(|t| t.contains('=')) { w.split_whitespace().map(String::from).collect() } else { vec![w.clone()] }).collect();
     for w in &words {
         let (role, name) = match w.split_once('=') { Some((r, n)) if !r.is_empty() && !n.is_empty() && !r.contains(char::is_whitespace) => (r.to_string(), n), _ => ("-".to_string(), w.as_str()) };
+        // a role nothing fits is answered "none" and said so
+        if name.eq_ignore_ascii_case("none") && role != "-" { nones.push(role); continue; }
         match named(a, &ix, name) { Ok(r) => picks.push((role, ix.rec(r))), Err(e) => bad.push(format!("{w}: {e}")) }
     }
     if !bad.is_empty() { for e in bad { eprintln!("afk: {e}"); } return Ok(1); }
@@ -731,10 +734,12 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
     }
     let path = |r: &Rec| full(r).into_iter().next().unwrap_or_default();
     if a.on("json") {
-        let v: Vec<String> = picked.iter().map(|(role, r)| format!("{{\"role\":{},\"id\":\"{:08x}\",\"kind\":{},\"pack\":{},\"path\":{}}}", json_str(role), r.id, json_str(&r.kind), json_str(&r.pack), json_str(&path(r)))).collect();
+        let v: Vec<String> = picked.iter().map(|(role, r)| format!("{{\"role\":{},\"id\":\"{:08x}\",\"kind\":{},\"pack\":{},\"path\":{}}}", json_str(role), r.id, json_str(&r.kind), json_str(&r.pack), json_str(&path(r))))
+            .chain(nones.iter().map(|role| format!("{{\"role\":{},\"id\":null}}", json_str(role)))).collect();
         let _ = writeln!(out, "[{}]", v.join(","));
     } else {
         for (role, r) in &picked { let _ = writeln!(out, "{role}\t{:08x}\t{}\t{}\t{}", r.id, r.kind, r.pack, path(r)); }
+        for role in &nones { let _ = writeln!(out, "{role}\tnone"); }
     }
     let mut uniq = std::collections::HashSet::new();
     let recs: Vec<Rec> = picked.iter().filter(|(_, r)| uniq.insert(r.id)).map(|(_, r)| r.clone()).collect();
@@ -1481,20 +1486,25 @@ fn list(a: &Args, pack: &str, out: &mut String) -> Result<(), String> {
     let mut rows: Vec<u32> = ix.in_pack(pack).into_iter().collect();
     rows.sort();
     let mut by: BTreeMap<String, Vec<(u32, Rec, u32)>> = BTreeMap::new(); // folder -> design, first, count
-    for n in rows {
+    // what has every word; when nothing has, what has any of them (a list of things to look for)
+    let mut any = false;
+    for pass in [false, true] {
+    if pass { if !by.is_empty() || want.len() < 2 { break; } any = true; }
+    for &n in &rows {
         let r = ix.rec(n);
         if r.pack != pack && !r.also.split(',').any(|p| p == pack) { continue; }
         match &k { Some(k) => if *k != r.kind { continue; }, None => if matches!(r.kind.as_str(), "texture" | "material") { continue; } }
         let have: Vec<String> = util::words(&format!("{} {}", r.name, r.paths[0].split_once(&format!("{}/", r.pack)).map_or(r.paths[0].as_str(), |x| x.1))).into_iter().map(|w| singular(&w)).collect();
-        if !want.iter().all(|w| have.contains(w)) { continue; }
+        if !(if any { want.iter().any(|w| have.contains(w)) } else { want.iter().all(|w| have.contains(w)) }) { continue; }
         let dirs: Vec<&str> = r.paths[0].split('/').rev().skip(1).filter(|d| !words::FOLDERS.contains(&d.to_ascii_lowercase().as_str()) && *d != pack).take(1).collect();
         let place = format!("{}{}", if r.kind == "model" { String::new() } else { format!("{}: ", r.kind) }, dirs.first().unwrap_or(&"top"));
         let d = ix.row(n).design;
         let v = by.entry(place).or_default();
         match v.iter_mut().find(|x| x.0 == d) { Some(x) => x.2 += 1, None => v.push((d, r, 1)) }
     }
+    }
     let total: usize = by.values().map(|v| v.len()).sum();
-    let _ = writeln!(out, "# {pack}: {total} designs");
+    let _ = writeln!(out, "# {pack}: {total} designs{}", if any { format!(" with any of: {} (none has them all; to look for each: afk find \"{}\" -p {pack})", want.join(" "), want.join(", ")) } else { String::new() });
     if let Some(g) = style::Styles::open().map(|s| s.near(pack, 8, &[])).filter(|v| !v.is_empty()) { let _ = writeln!(out, "goes with: {}", g.join(", ")); }
     // a long one is cut to its folders; a folder's words give the rest
     let short = a.words.len() == 1 && by.values().flatten().map(|x| x.1.name.len()).sum::<usize>() > 6000;

@@ -27,8 +27,8 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    cable). Never pick what you have not seen. `afk like ID`: more in the same look; `afk packs PACK WORDS`: what it holds.
 5. **Answer with `afk pick ROLE=ID ROLE=ID ...`** (`wall=d7037c0e`): role, id, kind, pack and the real path of
    each, and one sheet of the set side by side: look at it, swap the odd one out (colour, detail, scale) and pick
-   again. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy. Say
-   "none" when nothing fits rather than forcing a weak pick.
+   again. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy. `ROLE=none`
+   when nothing fits, rather than forcing a weak pick.
 6. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs.
 
 A line says what choosing needs; `afk show ID` all of it. `-t`, `-c`, `--with broken|open|lit|...` filter and print
