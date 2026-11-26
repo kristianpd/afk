@@ -111,6 +111,10 @@ fn kind_of(rel: &str, e: &str) -> &'static str {
         "model" if e == "fbx" && (has(&["animation", "animations", "anims"]) || base.starts_with("a_") || base.contains('@')) => "anim",
         "model" if e == "unity" => "scene",
         "model" if matches!(e, "tscn" | "prefab") && (has(&["vfx", "particles", "fx"]) || base.starts_with("fx_")) => "vfx",
+        // a mesh a particle system sends out or an effect lays over a thing is no thing of its own
+        "model" if matches!(e, "fbx" | "glb" | "gltf" | "obj") && (has(&["vfx", "particles", "fx"]) || base.starts_with("fx_") || {
+            let s = base.rsplit_once('.').map_or(base, |x| x.0).trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '_');
+            s.ends_with("_particle") || s.ends_with("_particles") }) => "vfx",
         "model" if matches!(e, "tscn" | "prefab") && has(&["scenes", "demo", "demos", "maps", "levels"]) => "scene",
         "model" if e == "uasset" => match base.split('_').next() { Some("t") => "texture", Some("s" | "sc") => "sound", Some("a" | "am" | "bs") => "anim", Some("m" | "mi" | "mf") => "material", _ => "model" },
         k => k,
@@ -894,7 +898,10 @@ mod tests {
     #[test]
     fn kinds() {
         for (p, k) in [("models/p/FBX/a.fbx", "model"), ("animation/p/a.fbx", "anim"), ("ui/p/b.png", "ui"), ("models/p/Textures/b.png", "texture"),
-            ("x/Prefabs/FX/FX_Fire.tscn", "vfx"), ("x/T_Wood.uasset", "texture"), ("x/y.ogg", "sound")] {
+            ("x/Prefabs/FX/FX_Fire.tscn", "vfx"), ("x/T_Wood.uasset", "texture"), ("x/y.ogg", "sound"),
+            // meshes of effects, which measure as specks
+            ("x/Models/FX/SM_LightRay 1.fbx", "vfx"), ("x/Models/FX_Ring_Mesh_01.fbx", "vfx"), ("x/Models/SM_Prop_Lamp_01_Particle.fbx", "vfx"), ("x/Models/SM_Prop_Lamp_01_Particles_02.glb", "vfx"),
+            ("x/Models/SM_Prop_Fx_Box_01.fbx", "model"), ("x/Models/SM_Particle_Accelerator.fbx", "model")] {
             assert_eq!(kind_of(p, p.rsplit('.').next().unwrap()), k, "{p}");
         }
     }

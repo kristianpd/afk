@@ -54,7 +54,7 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 4, "fbx" | "glb" | "gltf" | "obj" => 5, "tscn" => 7, "prefab" => 3, "unity" => 2, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 4, "glb" | "gltf" | "obj" => 5, "fbx" => 6, "tscn" => 7, "prefab" => 3, "unity" => 2, _ => 0 } }
 /// A print as it is kept in a line.
 pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<[u8; 32]> {
@@ -98,13 +98,23 @@ fn bytes(path: &Path) -> Result<Vec<u8>, String> {
 /// The triangles and materials of a model file.
 pub fn solid(path: &Path, c: &godot::Cache) -> Result<solid::Solid, String> {
     match path.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str() {
-        "fbx" => fbx::solid(&bytes(path)?).map_err(|e| e.into()),
+        "fbx" => fbx::all(&bytes(path)?).map(|(f, mut s, unit)| { imported(path, unit, f, &mut s); s }).map_err(|e| e.into()),
         "glb" | "gltf" => gltf::solid(path),
         "tscn" => godot::solid(path, c),
         "prefab" => unity::solid(path, c),
         "obj" => Ok(solid::Solid { tris: media::obj_mesh(path)?.into_iter().flat_map(|g| g.1).map(|t| solid::Tri { p: t.map(|p| p.map(|x| x as f32)), uv: [[0.0; 2]; 3], mat: usize::MAX }).collect(), ..Default::default() }),
         _ => Err("no triangles can be read from it".into()),
     }
+}
+/// A model file as Unity brings it in, when its import settings beside it make it larger or smaller than its unit says.
+fn imported(path: &Path, unit: f64, f: Facts, s: &mut solid::Solid) -> Facts {
+    let mut meta = path.as_os_str().to_owned();
+    meta.push(".meta");
+    let Some(t) = std::fs::metadata(&meta).ok().filter(|m| m.len() < 4 << 20).and_then(|_| std::fs::read(&meta).ok()) else { return f };
+    let k = unity::Note::new(&String::from_utf8_lossy(&t)).scale(unit) as f32;
+    if k == 1.0 || !k.is_finite() { return f; }
+    for p in s.tris.iter_mut().flat_map(|t| t.p.iter_mut()) { for x in p.iter_mut() { *x *= k; } }
+    Facts { size: f.size.map(|x| x * k), ..f }
 }
 type Pics = Vec<Option<std::sync::Arc<crate::art::Pic>>>;
 /// A small copy of the picture each material is drawn with.
@@ -217,7 +227,7 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
     let go = || match ext {
         "fbx" => {
             let b = bytes(path)?;
-            let o = fbx::both(&b).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)).map_err(|e| e.to_string());
+            let o = fbx::all(&b).map(|(f, mut s, unit)| { let f = imported(path, unit, f, &mut s); shaped(path, f, &mut s, pack, cache) }).map_err(|e| e.to_string());
             if what != "anim" { return o; }
             let f = o.unwrap_or_default();
             match fbx::motion(&b) {
@@ -321,6 +331,28 @@ impl Bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A model file is measured as Unity brings it in when the settings beside it say how: a hundred times larger, or in its own units as metres.
+    #[test]
+    fn a_model_file_is_as_large_as_its_import_settings_make_it() {
+        let d = crate::fixture::tmp("imported");
+        std::fs::create_dir_all(&d).unwrap();
+        let c = godot::Cache::default();
+        // 3 x 4 x 5 file units, a centimetre each
+        let one = |name: &str, meta: Option<&str>| {
+            let f = d.join(name);
+            std::fs::write(&f, crate::fixture::cube(1.5, 4.0, 5.0, 1.0, true, false)).unwrap();
+            if let Some(m) = meta { std::fs::write(d.join(format!("{name}.meta")), format!("fileFormatVersion: 2\nguid: {}\nModelImporter:\n  meshes:\n{m}", "a".repeat(32))).unwrap(); }
+            let r = read(&f, "fbx", "p", "model", &c);
+            let s = solid(&f, &c).unwrap();
+            let top = s.tris.iter().flat_map(|t| t.p).map(|p| p[1]).fold(0.0f32, f32::max);
+            (r.size.map(|x| (x * 100.0).round() / 100.0), (top * 100.0).round() / 100.0)
+        };
+        assert_eq!(one("plain.fbx", None), ([0.05, 0.04, 0.03], 0.04));
+        assert_eq!(one("same.fbx", Some("    globalScale: 1\n    useFileScale: 1\n")), ([0.05, 0.04, 0.03], 0.04));
+        assert_eq!(one("large.fbx", Some("    globalScale: 100\n    useFileScale: 1\n")), ([5.0, 4.0, 3.0], 4.0));
+        assert_eq!(one("units.fbx", Some("    globalScale: 1\n    useFileScale: 0\n")), ([5.0, 4.0, 3.0], 4.0));
+        assert_eq!(one("bad.fbx", Some("    globalScale: 0\n")), ([0.05, 0.04, 0.03], 0.04));
+    }
     /// A shader that colours skin from a mask: the picture leaves the skin white, the material says its colour.
     #[test]
     fn skin_a_mask_colours_is_drawn_in_its_colour() {

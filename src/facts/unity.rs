@@ -182,6 +182,12 @@ pub struct Note { doc: Doc }
 impl Note {
     pub fn new(meta: &str) -> Note { Note { doc: docs(&format!("--- !u!0 &0\n{meta}")).pop().unwrap_or(Doc { class: 0, id: 0, stripped: false, text: vec![] }) } }
     pub fn has(&self, k: &str) -> bool { self.doc.text.iter().any(|l| l.trim() == k) }
+    /// How much larger Unity makes a model file than its own unit says: `unit` is that unit in metres.
+    pub fn scale(&self, unit: f64) -> f64 {
+        let scale: f64 = self.doc.num("globalScale", 1.0);
+        let k = if !self.has("useFileScale: 0") { scale } else { scale / unit.max(1e-9) };
+        if k.is_finite() && k > 0.0 { k } else { 1.0 }
+    }
     /// Which of the project's materials each of the file's stands for.
     pub fn ties(&self) -> Vec<(String, Key)> {
         self.doc.text.windows(5).filter_map(|w| Some((w[2].trim().strip_prefix("name: ")?.trim_matches(['\'', '"']).to_string(), rf(w.iter().find_map(|l| l.trim().strip_prefix("second: "))?).guid))).collect()
@@ -229,8 +235,7 @@ impl Model {
             if class == 43 { meshes.entry(i).or_insert(k); } else if matches!(class, 1 | 4 | 23 | 33 | 137) { parts.entry(i).or_insert(Part::Piece(k)); }
         }
         for i in 0..pieces.len() { meshes.entry(4300000 + 2 * i as i64).or_insert(i); }
-        let scale: f64 = note.doc.num("globalScale", 1.0);
-        let k = if meta.is_empty() || !note.has("useFileScale: 0") { scale } else { scale / unit.max(1e-9) };
+        let k = note.scale(unit);
         Model { file: file.into(), pieces, meshes, parts, k, z_up: z_up && !note.has("bakeAxisConversion: 1"), ties: note.ties(), mats: fbx::solid(b).map(|s| s.mats).unwrap_or_default() }
     }
     /// Which piece a mesh's number means.

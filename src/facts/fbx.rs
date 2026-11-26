@@ -566,11 +566,12 @@ pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool, f64), &'static str> {
 }
 /// Facts, and the triangles they were read from.
 #[cfg(test)]
-pub fn read(b: &[u8]) -> Result<Facts, &'static str> { both(b).map(|x| x.0) }
-pub fn both(b: &[u8]) -> Result<(Facts, Solid), &'static str> {
+pub fn read(b: &[u8]) -> Result<Facts, &'static str> { all(b).map(|x| x.0) }
+/// Facts, the triangles they were read from, and the file's unit in metres.
+pub fn all(b: &[u8]) -> Result<(Facts, Solid, f64), &'static str> {
     let s = scene(b)?;
     if s.inst.is_empty() {
-        return if s.ms > 0 { Ok((Facts { ms: s.ms, textures: s.textures, ..Default::default() }, Solid::default())) } else { Err("no mesh in file") };
+        return if s.ms > 0 { Ok((Facts { ms: s.ms, textures: s.textures, ..Default::default() }, Solid::default(), s.unit)) } else { Err("no mesh in file") };
     }
     let cols: Vec<String> = s.inst.iter().filter(|(_, m)| is_collision(s.nm(m))).map(|_| "mesh".to_string()).collect();
     let lods = s.inst.iter().filter(|(_, m)| !is_collision(s.nm(m))).filter_map(|(_, m)| lod(s.nm(m))).collect::<HashSet<_>>().len() as u32;
@@ -584,7 +585,7 @@ pub fn both(b: &[u8]) -> Result<(Facts, Solid), &'static str> {
     if s.z_up { size = [size[0], size[2], size[1]]; }
     if size.iter().any(|x| !x.is_finite()) { return Err("size is not a number"); }
     let o = whole(&s);
-    Ok((Facts { size, tris, colliders: counted(&cols), lods, ms: s.ms, textures: s.textures, ..Default::default() }, o))
+    Ok((Facts { size, tris, colliders: counted(&cols), lods, ms: s.ms, textures: s.textures, ..Default::default() }, o, s.unit))
 }
 
 #[cfg(test)]
