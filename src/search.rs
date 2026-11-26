@@ -394,7 +394,7 @@ impl Index {
             // a flat card is seldom what is meant by the name of a thing
             let long = row.size.iter().copied().fold(0.0, f32::max);
             let card = row.tris > 0 && row.tris <= 16 && long > 0.0 && row.size.iter().any(|x| *x < long * 0.002);
-            let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } - if row.bits >> 19 & 1 != 0 { 0.3 } else { 0.0 } - if row.bits >> 20 & 1 != 0 && !worn { 0.1 } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
+            let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } - if row.bits >> 19 & 1 != 0 { 0.3 } else { 0.0 } - if row.bits >> 20 & 1 != 0 && !worn { 0.1 } else { 0.0 } - if row.bits >> 21 & 1 != 0 { 0.08 } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
             // what has every word comes first, then what has something like each, then what lacks one
             let step = if whole(r) { 0 } else if held[r as usize] & need == need && mine[r as usize] & hb == hb { 1 } else if mine[r as usize] & hb == hb || held[r as usize] & hb == 0 { 2 } else { 3 } + minor as u32 + if named.is_some_and(|n| n != k as usize) { 4 } else { 0 };
             let e = best.entry(row.design).or_insert((u32::MAX, f32::MIN, 0.0, 0));

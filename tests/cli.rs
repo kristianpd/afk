@@ -2365,3 +2365,24 @@ fn a_file_holding_many_of_its_packs_models_comes_after_them() {
     let at = |n: &str| o.lines().position(|l| l.contains(&format!("  {n}  "))).unwrap_or_else(|| panic!("{n}: {o}"));
     assert!(at("Characters") > at("SM_Chr_Farmer_01") && at("Characters") > at("SM_Bld_House_Characters_01"), "{o}");
 }
+
+#[test]
+fn a_clip_that_moves_a_person_comes_before_one_that_does_not() {
+    let b = Box_::new("humanclips");
+    // columns of index.tsv: id kind name pack ... paths(19) tags(20)
+    let row = |id: u32, name: &str, tags: &str| {
+        let mut c = vec![String::new(); 25];
+        c[0] = format!("{id:08x}"); c[1] = "anim".into(); c[2] = name.into(); c[3] = "moves".into();
+        c[14] = "fbx".into(); c[17] = "lib".into(); c[19] = format!("moves/{name}.fbx"); c[20] = tags.into();
+        c.join("\t") + "\n"
+    };
+    std::fs::create_dir_all(b.dir.join("home")).unwrap();
+    // the four-legged clip has the shorter name, which alone would put it first
+    let t = row(1, "Dog_Death", "") + &row(2, "A_Death_Forward_01", "humanoid falls");
+    std::fs::write(b.dir.join("home/index.tsv"), t).unwrap();
+    b.ok(&["rebuild"]);
+    let o = b.ok(&["find", "death", "-k", "anim"]);
+    assert!(o.lines().nth(1).is_some_and(|l| l.contains("A_Death_Forward_01")), "{o}");
+    let o = b.ok(&["find", "dog death", "-k", "anim"]);
+    assert!(o.lines().nth(1).is_some_and(|l| l.contains("Dog_Death")), "{o}");
+}

@@ -852,7 +852,9 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         let k = KINDS.iter().position(|k| *k == r.kind).unwrap_or(0) as u32;
         let flag = |b: bool, s: u32| (b as u32) << s;
         let bits = k | flag(!r.facts.colliders.is_empty(), 4) | flag(!r.games.is_empty(), 6) | flag(r.has("broken"), 7) | (all.len().min(255) as u32) << 8
-            | flag(r.has("x100?"), 16) | flag(r.has("x0.01?"), 17) | flag(r.has("scale?"), 18) | flag(holds(r), 19) | flag(all.iter().any(|w| words::WORN.contains(&w.as_str())), 20);
+            | flag(r.has("x100?"), 16) | flag(r.has("x0.01?"), 17) | flag(r.has("scale?"), 18) | flag(holds(r), 19) | flag(all.iter().any(|w| words::WORN.contains(&w.as_str())), 20)
+            // a clip not known to move a person: most games' characters are people
+            | flag(r.kind == "anim" && !r.facts.tags.split(' ').any(|t| t == "humanoid"), 21);
         rows.extend((tsv.len() as u64).to_le_bytes());
         let line = r.line();
         tsv.extend(line.as_bytes());
