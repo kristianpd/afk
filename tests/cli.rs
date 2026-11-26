@@ -1913,3 +1913,112 @@ fn score_runs_like_questions_and_says_what_was_found_not_judged() {
     assert!(l2.contains("(not judged in the first 10: ") && l2.contains(&tower), "{o}");
     assert!(o.contains("found not judged"), "{o}");
 }
+
+/// Packs for themes: a small one of cellar things, a big one with as many, a labelled one, one that has both words,
+/// and a sound pack.
+fn themed(b: &Box_) {
+    let cube = |h: f64| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    let mut h = 100.0;
+    let mut put = |rel: &str| { h += 1.0; b.put(&format!("lib/{rel}.fbx"), &cube(h)); };
+    // folders that only say a file format or the pack's name are passed over for the one above
+    for n in ["Cellar_Shelf_01", "Cellar_Barrel_01", "Cellar_Door_01", "Cellar_Door_02"] { put(&format!("keep-pack/Props/FBX/{n}")); }
+    for n in ["Wall_Stone_01", "Wall_Arch_01"] { put(&format!("keep-pack/Walls/KeepPack/{n}")); }
+    let word = |mut i: usize| { let mut w = String::new(); for _ in 0..3 { w.push((b'a' + (i % 26) as u8) as char); i /= 26; } w };
+    for i in 0..40 { put(&format!("big-pack/Crates/Crate_{}", word(i * 7 + 3))); }
+    for n in ["Cellar_Rack_01", "Cellar_Lamp_01", "Cellar_Step_01"] { put(&format!("big-pack/Cellar/{n}")); }
+    for n in ["Ship_01", "Dock_01", "Mast_01"] { put(&format!("sea-pack/Boats/{n}")); }
+    for n in ["Pirate_Flag_01", "Pirate_Chest_01", "Cellar_Rum_01"] { put(&format!("rum-pack/Props/{n}")); }
+    b.put("lib/drip-pack/cellar_drip.wav", &fixture::wav_bytes(800));
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    b.ok(&["label", "sea-pack", "pirate", "harbour"]);
+}
+/// The packs a theme answer ranks, in order.
+fn ranked(o: &str) -> Vec<String> { o.lines().filter(|l| l.starts_with(|c: char| c.is_ascii_digit())).filter_map(|l| l.split_whitespace().nth(1)).map(String::from).collect() }
+/// The lines under a pack's head line.
+fn under<'a>(o: &'a str, pack: &str) -> Vec<&'a str> { o.lines().skip_while(|l| l.split_whitespace().nth(1) != Some(pack)).skip(1).take_while(|l| l.starts_with("   ")).map(|l| l.trim()).collect() }
+#[test]
+fn a_theme_is_answered_with_packs() {
+    let b = Box_::new("theme");
+    themed(&b);
+    // a word in a pack's labels ranks it above packs with things of that name
+    let o = b.ok(&["theme", "pirate", "--no-sheet"]);
+    assert_eq!(ranked(&o)[..2], ["sea-pack", "rum-pack"], "{o}");
+    assert_eq!(under(&o, "sea-pack")[0], "has: pirate (label)", "{o}");
+    // by contents: more things count, and a few in a small pack more than as many in a big one
+    let o = b.ok(&["theme", "cellar", "--no-sheet"]);
+    assert_eq!(ranked(&o), ["keep-pack", "big-pack", "rum-pack"], "{o}");
+    assert!(o.starts_with("# theme: cellar: 3 packs\n1  keep-pack  ") && o.lines().nth(1).unwrap().ends_with("  6 model"), "head: rank, name, counts: {o}");
+    let k = under(&o, "keep-pack");
+    // a design is counted once, its variants with it
+    assert!(k[0].starts_with("has: cellar 3 (") && ["Cellar_Shelf_01", "Cellar_Barrel_01", "Cellar_Door_01"].iter().all(|n| k[0].contains(n)) && !k[0].contains("Door_02"), "{o}");
+    assert_eq!(k[1], "holds: Props 3, Walls 2", "{o}");
+    assert!(under(&o, "big-pack")[1].starts_with("holds: Crates 40, Cellar 3"), "{o}");
+    // what has the word outside the packs shown, and how to find it
+    assert!(o.contains("\nalso: sound 1 with cellar  (afk find \"cellar\" -k sound)\n"), "{o}");
+    // every word before some: the pack with both comes first; the labelled one says the word it lacks
+    let o = b.ok(&["theme", "pirate cellar", "--no-sheet"]);
+    assert_eq!(ranked(&o)[..2], ["rum-pack", "sea-pack"], "{o}");
+    assert_eq!(under(&o, "sea-pack")[0], "has: pirate (label); no: cellar", "{o}");
+    assert!(under(&o, "rum-pack")[0].starts_with("has: pirate 2 (") && under(&o, "rum-pack")[0].contains(", cellar 1 (Cellar_Rum_01)"), "{o}");
+    // -n, and how many more fit
+    let o = b.ok(&["theme", "cellar", "-n", "1", "--no-sheet"]);
+    assert!(o.starts_with("# theme: cellar: 1 pack, 2 more fit (-n 3)\n") && ranked(&o) == ["keep-pack"], "{o}");
+    // -k: only that kind is counted
+    let o = b.ok(&["theme", "cellar", "-k", "sound", "--no-sheet"]);
+    assert_eq!(ranked(&o), ["drip-pack"], "{o}");
+    assert!(!o.contains("also:"), "{o}");
+    // two themes at once; one nothing holds
+    let (c, o) = b.afk(&["theme", "cellar, zeppelin", "--no-sheet"]);
+    assert!(c == 0 && o.contains("\n# theme: zeppelin: no pack holds it; afk find the things a zeppelin needs\n"), "{o}");
+    let (c, o) = b.afk(&["theme", "zeppelin"]);
+    assert_eq!((c, o.as_str()), (1, "# theme: zeppelin: no pack holds it; afk find the things a zeppelin needs\n"));
+}
+#[test]
+fn a_theme_counts_described_words() {
+    let b = Box_::new("themesaid");
+    themed(&b);
+    let crate_ = b.ok(&["find", "crate", "-p", "big-pack"]).lines().nth(1).unwrap()[..8].to_string();
+    b.fed(&["describe", "add", "-"], &format!("{crate_}\twhat: cellar shelf; use: prop\n"));
+    let has = |env: &str| under(&b.with_env(&["theme", "cellar", "--no-sheet"], &[("AFK_WORDS", env)]).1, "big-pack")[0].to_string();
+    assert!(has("default").starts_with("has: cellar 4 ("), "{}", has("default"));
+    assert!(has("none").starts_with("has: cellar 3 ("), "{}", has("none"));
+}
+#[test]
+fn a_theme_draws_a_row_a_pack() {
+    let b = Box_::new("themesheet");
+    themed(&b);
+    let seen = b.dir.join("seen.tsv");
+    let env = [("AFK_SEEN", seen.to_str().unwrap())];
+    let (c, o) = b.with_env(&["theme", "cellar", "-n", "2"], &env);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.starts_with(&b.ok(&["theme", "cellar", "-n", "2", "--no-sheet"])), "the text first, as it is without a sheet: {o}");
+    let p = named_png(&o, "sheet: ");
+    assert!(p.starts_with(b.tmp()) && o.ends_with(&format!("sheet: {}\n", p.display())), "{o}");
+    // keep-pack's five designs, then big-pack's ten: its cellar things first
+    let ids: Vec<String> = std::fs::read_to_string(&seen).unwrap().lines().map(|l| l.split('\t').nth(1).unwrap().to_string()).collect();
+    assert_eq!(ids.len(), 15, "{ids:?}");
+    let name = |id: &str| b.ok(&["show", id]).split_whitespace().nth(1).unwrap().to_string();
+    let names: Vec<String> = ids.iter().map(|i| name(i)).collect();
+    assert!(names[..3].iter().all(|n| n.starts_with("Cellar_")) && names[3..5].iter().all(|n| n.starts_with("Wall_")), "{names:?}");
+    assert!(names[5..8].iter().all(|n| n.starts_with("Cellar_")) && names[8..].iter().all(|n| n.starts_with("Crate_")), "{names:?}");
+    // never two variants of one design
+    assert_eq!(names.iter().filter(|n| n.starts_with("Cellar_Door")).count(), 1, "{names:?}");
+    // a row a pack: two packs make a taller sheet than one
+    let tall = |n: &str| { let b = std::fs::read(named_png(&b.with_env(&["theme", "cellar", "-n", n], &env).1, "sheet: ")).unwrap(); u32::from_be_bytes([b[20], b[21], b[22], b[23]]) };
+    assert!(tall("2") > tall("1"));
+    // what it drew may be picked
+    let (c, o) = b.with_env(&["pick", &format!("shelf={}", ids[6])], &env);
+    assert_eq!(c, 0, "{o}");
+    let (c, _) = b.with_env(&["theme", "cellar", "-o", "t.png"], &env);
+    assert!(c == 0 && b.dir.join("game/t.png").is_file());
+}
+#[test]
+fn find_says_a_question_of_pack_words_may_be_a_theme() {
+    let b = Box_::new("themehint");
+    themed(&b);
+    let o = b.afk(&["find", "harbour"]).1;
+    assert!(o.ends_with("a theme? afk theme \"harbour\"\n"), "{o}");
+    assert!(!b.ok(&["find", "pirate"]).contains("a theme?"), "a label has it, but so do things themselves");
+    assert!(!b.afk(&["find", "zeppelin"]).1.contains("a theme?"), "no pack has it");
+}

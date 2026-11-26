@@ -16,6 +16,7 @@ mod kin;
 mod learn;
 mod project;
 mod same;
+mod theme;
 mod search;
 mod util;
 mod words;
@@ -29,16 +30,16 @@ use util::{home, json_str, singular};
 
 const HELP: &str = "afk, the asset finder kit: game assets in the folders you have, by name and by what is measured
 
+  afk theme \"pirate tavern\"  start here: which packs hold a theme, what each holds, one sheet of their look
   afk packs [WORDS]        the packs: what they are about, what is in them
   afk find \"guard tower, sandbag wall\"    each part between commas (or quotes) is its own question; two or three words do best
       -k KIND  model anim sound ui texture material font scene vfx      -p PACK  one pack by its full name, or all with these words
       -s 8..14  longest side in metres     -t 5000  at most that many triangles     -n 10  results per question
       \"N match\": they have every word. After \"-- these do not\", brackets say what is missing: (no skull), (cave for dungeon)
       --sheet (-S)  and a sheet of the results: text and picture     --paths  only: number, id, file
-      \"is:\" lines: what a describer wrote it is (searched too)    --to-scale  models at one scale
+      \"is:\" lines: what a describer wrote it is (searched too)
   afk sheet ID|\"QUESTION\"...   numbered pictures with name and size, a question to a row: look before you choose
-  afk score GOLD.tsv       benchmark a gold file: hit@5, recall@10, MRR
-  afk show ID...           everything known, with full paths (--paths: a line each)
+  afk show ID...           everything known, with full paths
   afk like ID              what looks, sounds or is shaped most like it
   afk pick ROLE=ID...      the answer: real paths, only of what a sheet showed you
   afk get ID... DEST       copy it and what it needs, with credit
@@ -63,6 +64,14 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
                    else the only describer there is; \"is (like NAME):\" and (borrowed: ...): words lent by a described
                    family member or look-alike in its pack, weaker than its own: check the sheet
       --to-scale   with --sheet: models at one size of metre on one ground line, a 1.8 m person in the first
+  afk theme \"pirate tavern, damp cellar\"   the packs that hold a theme, best first: a pack's name or labels have a word, or
+                          many of its things (a small pack's few count a little more); every word before some
+      a line a pack: rank, name, [labels], what it has; has: each word, how many designs have it, a few names,
+      (label) for a word of its name or labels; no: words it lacks; holds: its biggest folders and how many designs
+      also: the kinds outside these packs with the words (sounds have no pack theme), and the find that lists them
+      one sheet, a row a pack: four things with the theme's words, then the pack's look across its biggest folders
+      -n 5  packs a theme     -k KIND  count only that kind     --no-sheet  text only     -o FILE.png  --cell
+      then: find the things the scene needs inside the packs you choose: afk find \"...\" -p PACK --sheet
   afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)
   afk show ID|NAME...     everything known about an asset, with full paths   (--paths: number TAB id TAB the main file; -p PACK: that pack's copy of a file in several)
   afk packs [WORDS]       the packs, what is in them, their labels
@@ -124,7 +133,7 @@ impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
         let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to", "with", "into", "by", "words"];
-        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept"];
+        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -241,6 +250,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         }
         "board" => board(a, out)?,
         "packs" => packs(a, out)?,
+        "theme" => { need(1, "theme \"WORDS\"... [-n 5] [-k KIND] [--no-sheet]")?; return theme::run(a, out); }
         "list" | "ls" => { need(1, "list PACK [WORDS]")?; list(a, out)?; }
         "get" => {
             let look = a.get("look").map(|l| project::picks(project::find().as_deref(), Some(l)));
@@ -631,8 +641,9 @@ fn path_line(i: usize, r: &Rec) -> String { format!("{}\t{:08x}\t{}\n", i + 1, r
 /// `sides`: the size each is used at, so a board shows it no bigger than the game would. `groups`: the tile each question starts at, and the question.
 /// `say` leads the line that names the file.
 /// `lines`: a line for each picture, else only where the sheets are.
-fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, String)], say: &str, lines: bool, out: &mut String) -> Result<(), String> {
-    let (cell, pages) = art::plan(recs.len(), groups, cell(a)?);
+/// `cols`: rows of exactly that many, on one sheet.
+fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, String)], say: &str, lines: bool, cols: Option<usize>, out: &mut String) -> Result<(), String> {
+    let (cell, pages) = match cols { Some(k) => art::rows(recs.len(), groups, cell(a)?, k), None => art::plan(recs.len(), groups, cell(a)?) };
     // to scale: one size of metre for every model, big enough for the largest and for a person
     let ppm = if a.on("to-scale") {
         let sizes: Vec<[f32; 3]> = recs.iter().filter(|r| r.kind == "model").map(|r| r.facts.size).chain(std::iter::once(PERSON)).collect();
@@ -745,7 +756,7 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
     let recs: Vec<Rec> = picked.iter().filter(|(_, r)| uniq.insert(r.id)).map(|(_, r)| r.clone()).collect();
     if recs.iter().any(|r| PICTURED.contains(&r.kind.as_str()) || r.kind == "scene") {
         let mut s = String::new();
-        draw(a, &ix, &recs, &[], &[], "sheet:", false, &mut s)?;
+        draw(a, &ix, &recs, &[], &[], "sheet:", false, None, &mut s)?;
         eprint!("{s}");
     }
     Ok(0)
@@ -770,7 +781,7 @@ fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, sa
     let recs: Vec<Rec> = flat.iter().take(fit).map(|(_, r)| asked(a, ix.rec(*r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
     if left > 0 { let _ = writeln!(out, "{left} more than fit on {MOST_SHEETS} sheets: --from {} for the next", from(a)? + fit + 1); }
-    draw(a, ix, &recs, &[], &groups, say, true, out)
+    draw(a, ix, &recs, &[], &groups, say, true, None, out)
 }
 /// A person's width, height and depth, drawn beside models to scale.
 const PERSON: [f32; 3] = [0.5, 1.8, 0.3];
@@ -835,7 +846,7 @@ fn todo(a: &Args, by: &str, out: &mut String) -> Result<(), String> {
     let picked: Vec<Rec> = main.into_iter().skip(from(a)?).take(n).map(|x| x.3).collect();
     if picked.is_empty() { out.push_str("done\n"); return Ok(()); }
     let (seen, blind): (Vec<Rec>, Vec<Rec>) = picked.into_iter().partition(|r| PICTURED.contains(&r.kind.as_str()));
-    if !seen.is_empty() { draw(a, &ix, &seen, &[], &[], "sheet:", false, out)?; }
+    if !seen.is_empty() { draw(a, &ix, &seen, &[], &[], "sheet:", false, None, out)?; }
     for (i, r) in seen.iter().chain(&blind).enumerate() {
         let facts = measured(r, false);
         let _ = writeln!(out, "{}\t{:08x}\t{}\t{}\t{}\t{}{}", i + 1, r.id, r.name, r.kind, r.pack, facts.trim_start(), if i >= seen.len() { " (no picture)" } else { "" });
@@ -900,7 +911,7 @@ fn board(a: &Args, out: &mut String) -> Result<(), String> {
             if let Some(r) = r { recs.push(r); sides.push(x.side); }
         }
     }
-    if a.on("out") { draw(a, &ix, &recs, &sides, &[], "wrote", true, out)?; }
+    if a.on("out") { draw(a, &ix, &recs, &sides, &[], "wrote", true, None, out)?; }
     Ok(())
 }
 
@@ -1008,6 +1019,8 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     let split = a.words.iter().any(|w| w.contains(' ')) || a.words.len() == 1;
     let qs: Vec<String> = if a.words.is_empty() { vec![String::new()] } else { questions(&if split { a.words.clone() } else { vec![a.words.join(" ")] }) };
     let mut any = false;
+    // a question whose words only packs have may be a theme
+    let mut theme: Option<String> = None;
     let paths = a.on("paths");
     if a.on("json") && (paths || a.on("sheet")) { return Err("--json, --paths and --sheet: one at a time, --paths with --sheet".into()); }
     // what each question found, for a sheet or a list of paths
@@ -1062,6 +1075,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             out.push('\n');
             if let Some(t) = ix.is(h.rec) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); }
         }
+        if theme.is_none() && !matches!(r.verdict, "strong" | "all") && !q.is_empty() && theme::named_by_packs(&ix, q) { theme = Some(q.clone()); }
         if r.verdict != "strong" && !r.without.is_empty() { let _ = writeln!(out, "not shown: {}", r.without.iter().map(|(k, w, n)| format!("{n} {k} without \"{w}\"")).collect::<Vec<_>>().join(", ")); }
     }
     if a.on("json") { out.push_str("]\n"); }
@@ -1073,6 +1087,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
         let mut seen = std::collections::HashSet::new();
         for (i, r) in picked.into_iter().flat_map(|p| p.1).filter(|r| seen.insert(*r)).enumerate() { out.push_str(&path_line(i, &asked(a, ix.rec(r)))); }
     }
+    if let Some(t) = theme.filter(|_| !paths) { let _ = writeln!(out, "a theme? afk theme \"{t}\""); }
     Ok(if any { 0 } else { 1 })
 }
 

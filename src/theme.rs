@@ -1,0 +1,296 @@
+//! A theme ("a damp cellar"): which packs hold it, what each holds, and one sheet of their look, so the things a
+//! scene needs are then found inside a look instead of across the whole library.
+use crate::index::KINDS;
+use crate::search::{Held, Index};
+use crate::util::{self, singular};
+use crate::{words, Args};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+/// The kinds a scene's look is made of: what a theme is answered with unless `-k` says otherwise.
+const LOOK: [&str; 5] = ["model", "scene", "vfx", "texture", "material"];
+/// A word in a pack's name or labels counts for all of it: more than any number of things with the word, in a pack
+/// of what is counted (a pack of mostly icons or sounds is not a scene's look, whatever its label).
+const LABEL: f32 = 6.0;
+/// Pictures a pack's row of the sheet, and of them at most this many that have a word of the theme.
+const ROW: usize = 10;
+const THEMED: usize = 4;
+/// Folders said a pack, and names said a word.
+const FOLDERS: usize = 6;
+const NAMES: usize = 4;
+
+/// One word of a theme: the index words it can mean, and the rows that have it themselves.
+struct Word { w: String, held: Held }
+/// A pack and how it answers each word: by its name or labels, and the designs that have it, one row each
+/// (with whether the word is in its name).
+struct Fit { pack: usize, label: Vec<bool>, has: Vec<HashMap<u32, (u32, bool)>>, answered: usize, score: f32 }
+/// One design of a pack as a sheet and a catalogue see it.
+#[derive(Clone)]
+struct Item { rec: u32, design: u32, kind: &'static str, name: String, folder: String, big: u32, pic: bool, drawn: bool }
+
+/// The words of a theme, as `find` reads a question.
+fn theme_words(t: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for w in util::words(t).into_iter().filter(|w| !words::STOP.contains(&w.as_str())).map(|w| singular(&w)) { if !v.contains(&w) { v.push(w); } }
+    v
+}
+/// A pack's name and labels as words.
+fn pack_words(p: &[String; 4]) -> HashSet<String> { util::words(&p[0]).into_iter().chain(util::words(&p[2])).map(|w| singular(&w)).collect() }
+/// How many files of these kinds a pack's counts (`12 model, 3 sound`) say it has.
+fn size_of(counts: &str, kinds: &[&str]) -> usize {
+    counts.split(", ").filter_map(|c| { let (n, k) = c.trim().split_once(' ')?; kinds.contains(&k).then(|| n.parse::<usize>().ok()).flatten() }).sum()
+}
+/// How much the designs that have a word say a pack is about it: more says more, less with each, and a little more in a small pack.
+fn content(c: usize, size: usize) -> f32 {
+    if c == 0 { return 0.0; }
+    (1.0 + c as f32).ln() + 2.0 * (c as f32 / size.max(c) as f32).sqrt()
+}
+
+/// Whether every word of a question is in some pack's name or labels (`find` then says it may be a theme).
+pub fn named_by_packs(ix: &Index, q: &str) -> bool {
+    let ws = theme_words(q);
+    if ws.is_empty() { return false; }
+    let table: Vec<HashSet<String>> = crate::pack_table().iter().map(pack_words).collect();
+    let groups = crate::search::groups();
+    ws.iter().all(|w| { let h = ix.held_by(w, &groups, false); table.iter().any(|p| p.contains(w) || h.words.iter().any(|m| p.contains(m))) })
+}
+
+pub fn run(a: &Args, out: &mut String) -> Result<i32, String> {
+    let ix = Index::open()?;
+    let want: usize = a.get("n").map(|s| s.parse().ok().filter(|n| *n > 0).ok_or(format!("-n {s}: a number from 1"))).transpose()?.unwrap_or(5);
+    let kind = crate::kind(a)?;
+    let counted: Vec<&str> = match &kind { Some(k) => KINDS.iter().copied().filter(|x| x == k).collect(), None => LOOK.to_vec() };
+    let table = crate::pack_table();
+    let by_name: HashMap<&str, usize> = table.iter().enumerate().map(|(i, p)| (p[0].as_str(), i)).collect();
+    let names: Vec<HashSet<String>> = table.iter().map(pack_words).collect();
+    let groups = crate::search::groups();
+    let plain = a.on("plain");
+    // as find reads them: quoted parts and commas split themes, a bare `theme pirate tavern` is one
+    let themes = crate::questions(&if a.words.len() > 1 && !a.words.iter().any(|w| w.contains(' ')) { vec![a.words.join(" ")] } else { a.words.clone() });
+    let mut rows: Vec<(String, Vec<u32>)> = Vec::new();
+    let mut any = false;
+    for (ti, t) in themes.iter().enumerate() {
+        if ti > 0 { out.push('\n'); }
+        let ws: Vec<Word> = theme_words(t).into_iter().map(|w| { let held = ix.held_by(&w, &groups, plain); Word { w, held } }).collect();
+        // each pack's designs with each word, of every kind (the kinds not counted go on the also line)
+        let mut by_pack: HashMap<usize, Vec<HashMap<u32, (u32, bool, u32)>>> = HashMap::new();
+        for (i, w) in ws.iter().enumerate() {
+            let mut rs: Vec<(&u32, &bool)> = w.held.rows.iter().collect();
+            rs.sort();
+            for (r, named) in rs {
+                let row = ix.row(*r);
+                let k = row.bits & 15;
+                if kind.as_ref().is_some_and(|x| KINDS[k as usize] != x) { continue; }
+                let Some(p) = by_name.get(ix.head(*r).3.as_str()) else { continue };
+                let e = by_pack.entry(*p).or_insert_with(|| vec![HashMap::new(); ws.len()]);
+                let d = e[i].entry(row.design).or_insert((*r, *named, k));
+                // the one named for the word stands for its design
+                if *named && !d.1 { *d = (*r, true, k); }
+            }
+        }
+        let mut fits: Vec<Fit> = Vec::new();
+        for p in 0..table.len() {
+            let label: Vec<bool> = ws.iter().map(|w| names[p].contains(&w.w) || w.held.words.iter().any(|m| names[p].contains(m))).collect();
+            let has: Vec<HashMap<u32, (u32, bool)>> = match by_pack.get(&p) {
+                Some(v) => v.iter().map(|m| m.iter().filter(|x| counted.contains(&KINDS[x.1 .2 as usize])).map(|(d, x)| (*d, (x.0, x.1))).collect()).collect(),
+                None => vec![HashMap::new(); ws.len()],
+            };
+            let size = size_of(&table[p][1], &counted);
+            if size == 0 && kind.is_some() { continue; }
+            let share = size as f32 / size_of(&table[p][1], &KINDS).max(1) as f32;
+            let mut score = 0.0;
+            let mut answered = 0;
+            for i in 0..ws.len() {
+                let c = content(has[i].len(), size);
+                if label[i] { score += LABEL * share + 0.3 * c; } else { score += c; }
+                if label[i] || !has[i].is_empty() { answered += 1; }
+            }
+            if answered > 0 { fits.push(Fit { pack: p, label, has, answered, score }); }
+        }
+        // what answers every word first, then the stronger
+        fits.sort_by(|a, b| b.answered.cmp(&a.answered).then(b.score.total_cmp(&a.score)).then(table[a.pack][0].cmp(&table[b.pack][0])));
+        if fits.is_empty() {
+            let _ = writeln!(out, "# theme: {t}: no pack holds it; afk find the things a {t} needs");
+            continue;
+        }
+        any = true;
+        let more = fits.len().saturating_sub(want);
+        fits.truncate(want);
+        let _ = writeln!(out, "# theme: {t}: {} pack{}{}", fits.len(), if fits.len() == 1 { "" } else { "s" }, if more > 0 { format!(", {more} more fit (-n {})", want + more.min(5)) } else { String::new() });
+        for (rank, f) in fits.iter().enumerate() {
+            let p = &table[f.pack];
+            let _ = writeln!(out, "{}  {}{}  {}", rank + 1, p[0], if p[2].is_empty() { String::new() } else { format!("  [{}]", p[2]) }, p[1]);
+            let (mut has, mut no) = (Vec::new(), Vec::new());
+            for (i, w) in ws.iter().enumerate() {
+                // a word of its name or labels is said as that: everything in it has it
+                if f.label[i] { has.push(format!("{} (label)", w.w)); continue; }
+                if f.has[i].is_empty() { no.push(w.w.clone()); continue; }
+                let mut v: Vec<&(u32, bool)> = f.has[i].values().collect();
+                v.sort_by_key(|x| (!x.1, x.0));
+                let eg: Vec<String> = v.iter().take(NAMES).map(|x| ix.head(x.0).2).collect();
+                has.push(format!("{} {} ({}{})", w.w, f.has[i].len(), eg.join(", "), if v.len() > NAMES { ", ..." } else { "" }));
+            }
+            let mut line = String::new();
+            if !has.is_empty() { let _ = write!(line, "has: {}", has.join(", ")); }
+            if !no.is_empty() { let _ = write!(line, "{}no: {}", if line.is_empty() { "" } else { "; " }, no.join(", ")); }
+            let _ = writeln!(out, "   {line}");
+            let items = items_of(&ix, &p[0], kind.as_deref());
+            let folders = folders(&items, kind.as_deref());
+            if !folders.is_empty() { let _ = writeln!(out, "   holds: {}", folders.iter().take(FOLDERS).map(|(n, v)| format!("{n} {}", v.len())).collect::<Vec<_>>().join(", ")); }
+            if !a.on("no-sheet") {
+                let themed: Vec<Vec<u32>> = f.has.iter().map(|m| { let mut v: Vec<(u32, bool)> = m.values().copied().collect(); v.sort_by_key(|x| (!x.1, x.0)); v.into_iter().map(|x| x.0).collect() }).collect();
+                rows.push((format!("{}{} {}", if themes.len() > 1 { format!("{t}: ") } else { String::new() }, rank + 1, p[0]), choose(&items, &folders, &themed, kind.as_deref())));
+            }
+        }
+        // what has a word of the theme in packs not shown, by kind
+        let shown: HashSet<usize> = fits.iter().map(|f| f.pack).collect();
+        let mut also: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (_, v) in by_pack.iter().filter(|(p, _)| !shown.contains(p)) {
+            for (i, m) in v.iter().enumerate() {
+                for x in m.values() { also.entry(x.2).or_insert_with(|| vec![0; ws.len()])[i] += 1; }
+            }
+        }
+        let mut also: Vec<(u32, Vec<usize>)> = also.into_iter().collect();
+        also.sort_by_key(|(k, v)| (std::cmp::Reverse(v.iter().sum::<usize>()), *k));
+        for (k, v) in also.iter().take(3) {
+            let mut said: Vec<(usize, &str)> = v.iter().zip(&ws).filter(|x| *x.0 > 0).map(|(n, w)| (*n, w.w.as_str())).collect();
+            said.sort_by_key(|x| std::cmp::Reverse(x.0));
+            let _ = writeln!(out, "also: {} {}  (afk find \"{}\" -k {})", KINDS[*k as usize], said.iter().map(|(n, w)| format!("{n} with {w}")).collect::<Vec<_>>().join(", "), said[0].1, KINDS[*k as usize]);
+        }
+    }
+    if !rows.iter().any(|r| !r.1.is_empty()) { return Ok(if any { 0 } else { 1 }); }
+    // the text first, then the drawing
+    {
+        use std::io::Write;
+        let mut o = std::io::stdout();
+        let _ = o.write_all(out.as_bytes());
+        let _ = o.flush();
+        out.clear();
+    }
+    let (mut recs, mut groups_at) = (Vec::new(), Vec::new());
+    for (label, v) in rows.into_iter().filter(|r| !r.1.is_empty()) {
+        groups_at.push((recs.len(), label));
+        recs.extend(v.into_iter().map(|r| ix.rec(r)));
+    }
+    crate::draw(a, &ix, &recs, &[], &groups_at, "sheet:", false, Some(ROW), out)?;
+    Ok(0)
+}
+
+/// Every design of a pack, one row each (its first), with its leaf folder and how much there is to see of it.
+fn items_of(ix: &Index, pack: &str, kind: Option<&str>) -> Vec<Item> {
+    let mut rows = ix.rows_of(pack);
+    rows.sort();
+    let own: HashSet<String> = util::words(pack).into_iter().map(|w| singular(&w)).collect();
+    let mut seen = HashSet::new();
+    let mut v = Vec::new();
+    for r in rows {
+        let row = ix.row(r);
+        let k = KINDS[(row.bits & 15) as usize];
+        if kind.is_some_and(|x| x != k) || !seen.insert(row.design) { continue; }
+        let line = String::from_utf8_lossy(ix.raw(r)).into_owned();
+        let c: Vec<&str> = line.split('\t').collect();
+        let col = |i: usize| c.get(i).copied().unwrap_or("");
+        let path = col(19).split('|').next().unwrap_or("");
+        // the nearest folder that says more than a file format or the pack's own name
+        let folder = path.split('/').rev().skip(1).find(|d| {
+            let l = d.to_ascii_lowercase();
+            let ws: Vec<String> = util::words(d).into_iter().map(|w| singular(&w)).collect();
+            !d.is_empty() && *d != pack && !words::FOLDERS.contains(&l.as_str()) && !words::KIND_DIRS.contains(&l.as_str()) && !ws.iter().all(|w| own.contains(w) || words::version(w))
+        }).unwrap_or("").to_string();
+        let px: u32 = col(11).split_once('x').and_then(|(w, h)| Some(w.parse::<u32>().ok()?.saturating_mul(h.parse().ok()?))).unwrap_or(0);
+        let builds = col(14);
+        let scene_only = matches!(k, "model" | "scene" | "vfx") && builds.split(' ').all(|b| matches!(b.to_ascii_lowercase().as_str(), "tscn" | "prefab" | "unity" | "uasset"));
+        let drawn = matches!(k, "model" | "vfx" | "ui" | "texture" | "material") || (k == "scene" && !scene_only);
+        let pic = match k { "model" | "scene" | "vfx" => !col(18).is_empty(), "ui" | "texture" => px > 0, "material" => true, _ => false };
+        v.push(Item { rec: r, design: row.design, kind: k, name: col(2).to_string(), folder, big: if px > 0 { px } else { row.tris }, pic: pic && drawn, drawn });
+    }
+    v
+}
+/// A pack's folders by how many designs each holds, most first; pictures and materials only when they are asked for.
+fn folders(items: &[Item], kind: Option<&str>) -> Vec<(String, Vec<usize>)> {
+    let mut m: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, it) in items.iter().enumerate() {
+        if kind.is_none() && matches!(it.kind, "texture" | "material") { continue; }
+        m.entry(it.folder.as_str()).or_default().push(i);
+    }
+    let mut v: Vec<(String, Vec<usize>)> = m.into_iter().filter(|(f, _)| !f.is_empty()).map(|(f, v)| (f.to_string(), v)).collect();
+    v.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+    v
+}
+/// What a name says a thing is, so two of one thing are not shown side by side: its first three words up to the first
+/// with a number, without a prefix that says how it is stored (`SM_Prop_Barrel_Shelf_Large_01`: prop barrel shelf).
+fn stem(n: &str) -> String {
+    let parts: Vec<String> = n.split(['_', '-', ' ', '.']).filter(|p| !p.is_empty()).map(|p| p.to_ascii_lowercase()).collect();
+    let skip = usize::from(parts.len() > 1 && words::PREFIXES.contains(&parts[0].as_str()));
+    let mut v: Vec<&str> = parts[skip..].iter().take_while(|p| !p.bytes().any(|b| b.is_ascii_digit())).take(3).map(|p| p.as_str()).collect();
+    if v.is_empty() { v = parts.iter().take(1).map(|p| p.as_str()).collect(); }
+    v.join("_")
+}
+/// Folders of effects: drawn as a model they are a blank or a black ball, so they do not show a look.
+fn effects(folder: &str) -> bool { util::words(folder).iter().any(|w| matches!(w.as_str(), "fx" | "vfx" | "effect" | "effects" | "particle" | "particles")) }
+/// A model of more triangles than this takes seconds to draw (a whole building of parts): a sheet passes it over.
+const HEAVY: u32 = 30_000;
+/// Spread over a list: the middle, then the quarters, then the eighths...
+fn spread(n: usize) -> Vec<usize> {
+    let (mut out, mut used) = (Vec::with_capacity(n), vec![false; n]);
+    let mut j: u32 = 0;
+    while out.len() < n && j < 1 << 20 {
+        // van der Corput: 1/2, 1/4, 3/4, 1/8...
+        let (mut x, mut f, mut k) = (0f64, 0.5f64, j + 1);
+        while k > 0 { if k & 1 == 1 { x += f; } f /= 2.0; k >>= 1; }
+        let i = ((x * n as f64) as usize).min(n - 1);
+        if !used[i] { used[i] = true; out.push(i); }
+        j += 1;
+    }
+    for (i, u) in used.iter().enumerate() { if !u { out.push(i); } }
+    out
+}
+/// A pack's row of the sheet: first up to four that have a word of the theme, a word at a time, then what is typical of
+/// it, a folder at a time from the biggest, each folder's larger pictured things first. Never two of one design or name.
+fn choose(items: &[Item], folders: &[(String, Vec<usize>)], themed: &[Vec<u32>], kind: Option<&str>) -> Vec<u32> {
+    // pictures and materials only when they are asked for
+    let shown = |it: &Item| kind.is_some() || !matches!(it.kind, "texture" | "material");
+    let any_pic = items.iter().any(|i| i.pic && shown(i));
+    let ok = |it: &Item| shown(it) && (it.kind != "model" || it.big <= HEAVY) && if any_pic { it.pic } else { it.drawn };
+    let at: HashMap<u32, usize> = items.iter().enumerate().map(|(i, it)| (it.rec, i)).collect();
+    let (mut out, mut designs, mut stems): (Vec<u32>, HashSet<u32>, HashSet<String>) = Default::default();
+    let mut take = |it: &Item, out: &mut Vec<u32>| -> bool {
+        if !ok(it) || designs.contains(&it.design) || stems.contains(&stem(&it.name)) { return false; }
+        designs.insert(it.design);
+        stems.insert(stem(&it.name));
+        out.push(it.rec);
+        true
+    };
+    // the theme's own things, a word at a time
+    let mut lists: Vec<std::collections::VecDeque<usize>> = themed.iter().map(|v| v.iter().filter_map(|r| at.get(r).copied()).collect()).collect();
+    let mut n = 0;
+    while n < THEMED && lists.iter().any(|l| !l.is_empty()) {
+        for l in lists.iter_mut() {
+            if n >= THEMED { break; }
+            while let Some(i) = l.pop_front() { if take(&items[i], &mut out) { n += 1; break; } }
+        }
+    }
+    // then the pack's look: larger than the folder's middle first, spread through it
+    let typical = |i: &usize| items[*i].kind != "vfx" && !effects(&items[*i].folder);
+    let mut queues: Vec<std::collections::VecDeque<usize>> = folders.iter().filter(|f| !effects(&f.0)).map(|(_, v)| {
+        let v: Vec<usize> = v.iter().copied().filter(typical).collect();
+        let mut sizes: Vec<u32> = v.iter().map(|i| items[*i].big).collect();
+        sizes.sort_unstable();
+        let mid = sizes.get(sizes.len() / 2).copied().unwrap_or(0);
+        let mut v = v;
+        v.sort_by(|a, b| items[*a].name.cmp(&items[*b].name));
+        let (big, small): (Vec<usize>, Vec<usize>) = v.into_iter().partition(|i| items[*i].big > mid || (mid == 0 && items[*i].big == 0));
+        let order = |v: &Vec<usize>| spread(v.len()).into_iter().map(|k| v[k]).collect::<Vec<_>>();
+        order(&big).into_iter().chain(order(&small)).collect()
+    }).collect();
+    // what is in no folder is shown last
+    let loose: Vec<usize> = (0..items.len()).filter(|i| items[*i].folder.is_empty() && typical(i)).collect();
+    queues.push(spread(loose.len()).into_iter().map(|k| loose[k]).collect());
+    while out.len() < ROW && queues.iter().any(|q| !q.is_empty()) {
+        for q in queues.iter_mut() {
+            if out.len() >= ROW { break; }
+            while let Some(i) = q.pop_front() { if take(&items[i], &mut out) { break; } }
+        }
+    }
+    out
+}

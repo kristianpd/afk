@@ -21,6 +21,9 @@ pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near:
 /// `kinds`: how many designs of each kind have every word, most first. `without`: how many designs of each kind lack only that word.
 #[derive(Default)]
 pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<(String, Option<String>)>, pub slips: Vec<(String, String)>, pub designs: usize, pub kinds: Vec<(&'static str, usize)>, pub without: Vec<(&'static str, String, usize)> }
+/// See `Index::held_by`.
+#[derive(Default)]
+pub struct Held { pub words: Vec<String>, pub rows: HashMap<u32, bool> }
 /// Set with the words a record has itself when one of them is the thing's own and not only its pack's.
 const HERE: u32 = 1 << 31;
 const ITSELF: f32 = 8.0;
@@ -390,6 +393,50 @@ impl Index {
         without.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
         Answer { hits, verdict, unknown, slips, designs, kinds, without }
     }
+    /// What has one word of a theme, through the same forms and groups as `find`: the index words it can mean (for
+    /// matching pack names and labels), and the rows that have it themselves, in a name, part, folder or material or
+    /// in what a describer wrote of them or their design, each with whether it is in its name.
+    pub fn held_by(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Held {
+        let mut h = Held::default();
+        for m in self.meanings(w, groups, plain).into_iter().filter(|m| m.close >= 0.6) {
+            let (t, at, n) = self.term(m.term);
+            // a word of three letters starts too many others to stand for them (lab, label)
+            if w.len() < 4 && t.len() > w.len() && t.starts_with(w.as_bytes()) { continue; }
+            h.words.push(String::from_utf8_lossy(t).into_owned());
+            for (r, bits) in self.list(at, n) {
+                if bits & (NAME | PART | FOLDER | SKIN) == 0 { continue; }
+                let e = h.rows.entry(r).or_insert(false);
+                *e |= bits & NAME != 0;
+            }
+        }
+        if let Some(s) = self.said.as_ref() {
+            for (term, _) in alike(s, w, groups, plain).into_iter().filter(|x| x.1 .0 >= 0.6 && !(w.len() < 4 && s.name(x.0).len() > w.len() && s.name(x.0).starts_with(w.as_bytes()))) {
+                for (k, _) in s.posts(term) {
+                    for (r, _) in s.fan(k).filter(|r| (r.0 as usize) < self.n && r.1 <= crate::describe::DESIGN) { h.rows.entry(r).or_insert(false); }
+                }
+            }
+        }
+        h.words.sort();
+        h
+    }
+    /// The rows whose own pack is this one (not those it only shares a file with).
+    pub fn rows_of(&self, pack: &str) -> Vec<u32> {
+        let mut best: Option<(usize, usize)> = None;
+        for w in crate::util::words(pack) {
+            let Some(i) = self.exact(&singular(&w)) else { return vec![] };
+            let (_, at, n) = self.term(i);
+            if best.is_none_or(|b| n < b.1) { best = Some((at, n)); }
+        }
+        let Some((at, n)) = best else { return vec![] };
+        self.list(at, n).filter(|(r, b)| b & PACK != 0 && self.head(*r).3 == pack).map(|x| x.0).collect()
+    }
+    /// A row's line of index.tsv, as it is.
+    pub fn raw(&self, r: u32) -> &[u8] {
+        let b = &self.part(0)[r as usize * ROW..][..ROW];
+        let at = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(b[32..36].try_into().unwrap()) as usize;
+        self.tsv.bytes().get(at..at.saturating_add(len)).unwrap_or(&[])
+    }
     /// Whether a word's list, which is in order, holds a record.
     fn lists(&self, at: usize, n: usize, rec: u32) -> bool {
         let b = &self.part(3)[at * 4..(at + n) * 4];
@@ -494,7 +541,7 @@ pub fn keep(row: &Row, f: &Filter, kind: Option<u32>) -> bool {
         && (!f.in_game || row.bits & 64 != 0)
 }
 
-fn groups() -> HashMap<String, Vec<String>> {
+pub fn groups() -> HashMap<String, Vec<String>> {
     let own = std::fs::read_to_string(home().join("synonyms.txt")).unwrap_or_default();
     let mut m: HashMap<String, Vec<String>> = HashMap::new();
     for g in words::GROUPS.iter().copied().chain(own.lines().filter(|l| !l.starts_with('#'))) {

@@ -189,6 +189,7 @@ mattered little; afk took fewer calls than file tools.
 |---|---|
 | `afk add FOLDER [--game]` | search a folder too (`--game`: a project that uses assets); also takes `.unitypackage` files |
 | `afk index [--names]` | read what changed; `--names` skips measuring |
+| `afk theme "pirate tavern"` | start a scene here: the packs that hold a theme (by name or labels, else by how many of their things have its words), what each has and holds, what else has the words, and one sheet a row a pack of their look; `-n`, `-k KIND`, `--no-sheet` |
 | `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles, `-p PACK`, `-c` collider, `--with broken`, `-n`, `--sheet`, `--to-scale`, `--paths`, `--json` |
 | `afk score GOLD.tsv [--accept]` | a search benchmark: queries with the right answers, hit@5, recall@10 and MRR; against the kept base it says better or worse and exits 1 if it fell |
 | `afk like ID` | what looks, sounds or is shaped most like it |

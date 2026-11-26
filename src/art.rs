@@ -472,6 +472,16 @@ pub fn plan(n: usize, groups: &[(usize, String)], cell: usize) -> (usize, Vec<Pa
     }
     (c, pages)
 }
+/// Tiles in rows of exactly `cols` on one sheet: the cell shrinks until it is seen whole, down to 64.
+pub fn rows(n: usize, groups: &[(usize, String)], cell: usize, cols: usize) -> (usize, Vec<Page>) {
+    let cols = cols.max(1);
+    let mut c = cell;
+    loop {
+        let (w, h) = (cols * (c + GAP) + GAP, layout(n, groups, c, cols).2);
+        if (w <= LONG && h <= LONG && w * h <= SEEN) || c <= 64 { return (c, vec![Page { start: 0, end: n, cols, groups: groups.to_vec() }]); }
+        c = (c * 9 / 10).max(64);
+    }
+}
 /// Numbered tiles on one picture, with each one's name and size. Labels are black on white, which reads right at the smallest size. `back` is a plain colour, or a picture each tile is drawn over.
 /// `first`: the number of the first tile.
 pub fn sheet(tiles: &[Tile], groups: &[(usize, String)], cell: usize, cols: usize, first: usize, back: &Back) -> Pic {

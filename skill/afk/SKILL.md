@@ -10,34 +10,31 @@ It cannot know style or mood unless a describer wrote them (`is:` lines). You ju
 
 ## The loop
 
-1. **Ask all the roles at once and look at once.** Two or three words a role, split by commas:
-   `afk find "army tent, camp fire, bed roll, oil lantern" -k model -n 6 --sheet`
-   One call prints the text results and draws them on one sheet, a role to a row, each picture numbered
-   with its name and size; the `sheet: PATH` line at the end is the picture. Read it. Too many for one
-   picture go on several, each `sheet:` line saying which numbers it holds; read them all.
-   Each part between commas is its own question, one word or several (`"tent, lantern"` is two).
-   Synonyms are already covered. Try other words only when a role finds nothing or only near misses
-   (the lines after "-- these do not").
-2. **Throw out wrong sizes.** The text gives width x height x depth, the sheet the longest side. Compare with
-   the real thing (a tent 2-4 m long, a campfire about 1 m, a lantern 0.3 m, a door 2 m high). `-s 1..4`
-   keeps only that longest side. A model several times too big or too small is wrong, however good its name.
-3. **Find the pack that holds the set.** A set must look like one style: one pack, or packs from one
-   family. Note which packs come up for most roles, then search inside one with `-p PACK`
-   (`afk packs WORDS` and `afk list PACK WORDS` show what a pack holds).
-4. **Choose on the picture, from 4-6 candidates a role.** A name does not show the style, the colours or
-   whether the thing is what it says (a "Bar" may be a cable, a "Frame" a decoration, an "Axe" a hammer).
-   Do not pick from the text and then look to confirm: draw the candidates (`-p PACK -n 6 --sheet`) and
-   choose between them by number. Never pick a model, sprite, texture, material or UI piece you have not seen.
-5. **Check the set side by side.** Draw your picks together: `afk sheet ID ID ID ...`. Do they match in
-   colour, detail and scale? Swap the odd one out.
-6. **Answer with `afk pick ROLE=ID ROLE=ID ...`** (`wall=d7037c0e`): it prints role, id, kind, pack and the real path for each and draws the set together. It refuses what you have not seen on a sheet, so look first. Copy its paths, never type a path yourself. `-p PACK` takes that pack's copy.
-   `afk like ID` finds more in the same look. Say "none" when nothing fits rather than forcing a weak pick.
+1. **Start with the theme.** `afk theme "pirate tavern"` names the packs that hold it, best first: why
+   (`has:` each word, `(label)` when the pack's name or labels have it, `no:` what it lacks), what each
+   `holds:`, and on `also:` lines the kinds elsewhere (sounds) with its words. The `sheet: PATH` line at the
+   end is one row a pack of its look: read it. Choose 1-3 packs that look like one set and hold what the
+   scene needs. When `find` ends with `a theme?`, it is pointing here.
+2. **Ask all the roles at once inside those packs and look at once.** Two or three words a role, split by
+   commas: `afk find "table, bench, barrel, lantern" -p PACK -k model -n 6 --sheet`. Read the sheet (a role
+   to a row, each picture numbered with its name and size; several sheets each say which numbers they hold).
+   Synonyms are covered. A role the packs lack: search it without `-p`, then look beside the rest.
+3. **Throw out wrong sizes.** The text gives width x height x depth, the sheet the longest side. Compare with
+   the real thing (a tent 2-4 m long, a lantern 0.3 m, a door 2 m high); `-s 1..4` keeps only that longest
+   side. A model several times too big or too small is wrong, however good its name.
+4. **Choose on the picture, from 4-6 candidates a role.** A name does not show the style or whether the thing
+   is what it says (a "Bar" may be a cable, an "Axe" a hammer). Never pick a model, sprite, texture, material
+   or UI piece you have not seen. `afk like ID` finds more in the same look; `afk list PACK WORDS` what a pack holds.
+5. **Check the set side by side:** `afk sheet ID ID ID ...`. Do they match in colour, detail and scale? Swap the odd one out.
+6. **Answer with `afk pick ROLE=ID ROLE=ID ...`** (`wall=d7037c0e`): role, id, kind, pack and the real path of
+   each, and a sheet of the set. It refuses what no sheet has shown you. Copy its paths, never type one.
+   `-p PACK` takes that pack's copy. Say "none" when nothing fits rather than forcing a weak pick.
 
 Sheets pick their own new file and print where; give `-o FILE.png` only to keep one somewhere.
 
 ## By kind
 
-- **Models**: steps 1-5 in full. Prefer one pack; borrow from a sibling pack only after seeing it beside the rest.
+- **Models**: every step. Prefer one pack; borrow from a sibling pack only after seeing it beside the rest.
 - **UI and sprites**: look at every pick (`--on dark` or `--on light` to match the game's background). Check the
   role: a panel frame is an empty box with a border, a fill is a plain bar, an item slot is a small empty frame,
   a cursor is an arrow (a crosshair is a reticle). Give each role its own piece; do not reuse one for two roles.

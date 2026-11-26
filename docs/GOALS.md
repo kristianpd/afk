@@ -33,4 +33,4 @@ it does not show whether a theme was answered.
 | 2 Hand out | Works for the engine most used here; the other engines are experimental and unopened |
 | 3 Show | Works; effects and some characters still draw blank |
 | 4 Know | Measured facts on everything; a model's words on a small part |
-| 5 Theme | The gap. Packs carry theme words, but a theme question is answered as a list of single things |
+| 5 Theme | `afk theme` answers with packs: ranked by their labels and what they hold, what each has and holds, one sheet a row a pack; `find` points to it when only packs have the words. Which packs go with a chosen one is not said yet |
