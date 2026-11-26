@@ -58,7 +58,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --sheet, -S  also draw the results, numbered, a question to a row (-o FILE.png, else a new file in the temp folder)
       --paths      one line a result: number TAB id TAB the file a game imports
       --words NAME whose descriptions are searched and said (is: lines); AFK_WORDS=NAME too, none for nobody's;
-                   else the only describer there is
+                   else the only describer there is; \"is (like NAME):\" and (borrowed: ...): words lent by a described
+                   family member or look-alike in its pack, weaker than its own: check the sheet
       --to-scale   with --sheet: models at one size of metre on one ground line, a 1.8 m person in the first
   afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)
   afk show ID|NAME...     everything known about an asset, with full paths   (--paths: number TAB id TAB the main file)
@@ -179,7 +180,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let _ = writeln!(out, "# like {}", line(&ix.rec(r)));
             let v = ix.like(r, &f, n).ok_or("nothing is known of what it is like; afk index measures files it can read")?;
             if v.is_empty() { out.push_str("nothing is like it\n"); return Ok(1); }
-            for (o, d) in v { let _ = writeln!(out, "{:>3.0}%  {}", 100.0 - d * 400.0, line(&ix.rec(o))); if let Some(t) = ix.is(o) { let _ = writeln!(out, "  is: {t}"); } }
+            for (o, d) in v { let _ = writeln!(out, "{:>3.0}%  {}", 100.0 - d * 400.0, line(&ix.rec(o))); if let Some(t) = ix.is(o) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); } }
         }
         "find" => { if !a.on("kind") { need(1, "find \"what you need\"")?; } return find(a, out); }
         "show" => {
@@ -645,7 +646,7 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, S
         else if a.on("paths") { out.push_str(&path_line(i, r)); }
         else if a.on("brief") || say != "wrote" { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some("engine scene only")).collect::<Vec<_>>().join(", ")); }
         else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
-        if lines && !a.on("paths") { if let Some(w) = ix.is_of(r) { let _ = writeln!(out, "       is: {w}"); } }
+        if lines && !a.on("paths") { if let Some(w) = ix.is_of(r) { let _ = writeln!(out, "       {}: {}", w.head(), w.text); } }
         let used = sides.get(i).copied().unwrap_or(0);
         tiles.push(art::Tile { name: short(r), size: tile_size(r), pic: if used > 0 { p.map(|p| p.shrunk(used)) } else { p }, as_is: used > 0 });
     }
@@ -941,7 +942,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             for (k, h) in r.hits.iter().enumerate() {
                 let mut j = json(&ix.rec(h.rec), Some(h.score));
                 j.pop();
-                if let Some(t) = ix.is(h.rec) { let _ = write!(j, ",\"is\":{}", json_str(t)); }
+                if let Some(t) = ix.is(h.rec) { let _ = write!(j, ",\"is\":{}", json_str(t.text)); if let Some(l) = &t.like { let _ = write!(j, ",\"is_like\":{}", json_str(l)); } }
                 let _ = write!(out, "{}{j},\"lacks\":[{}],\"near\":{{{}}}}}", if k > 0 { "," } else { "" }, l(&h.lacks), h.near.iter().map(|(w, t)| format!("{}:{}", json_str(w), json_str(t))).collect::<Vec<_>>().join(","));
             }
             out.push_str("]}");
@@ -968,10 +969,10 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             let _ = write!(out, "{}", line(&asked(a, ix.rec(h.rec))));
             for (w, t) in &h.near { let _ = if w == t { write!(out, "  (only in it: {w})") } else { write!(out, "  ({t} for {w})") }; }
             if !h.lacks.is_empty() { let _ = write!(out, "  (no {})", h.lacks.join(", no ")); }
-            if let Some(f) = &h.said { let _ = write!(out, "  (described: {f})"); }
+            if let Some(f) = &h.said { let _ = write!(out, "  ({}: {f})", if h.lent { "borrowed" } else { "described" }); }
             if let (Some((at, w)), None) = (&h.from, &h.said) { let _ = write!(out, "  ({at}: {w})"); }
             out.push('\n');
-            if let Some(t) = ix.is(h.rec) { let _ = writeln!(out, "  is: {t}"); }
+            if let Some(t) = ix.is(h.rec) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); }
         }
         if r.verdict != "strong" && !r.without.is_empty() { let _ = writeln!(out, "not shown: {}", r.without.iter().map(|(k, w, n)| format!("{n} {k} without \"{w}\"")).collect::<Vec<_>>().join(", ")); }
     }
@@ -1106,7 +1107,7 @@ fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
 fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if as_json { 
         let mut j = json(r, None);
-        if let Some(t) = ix.is_of(r) { j.pop(); j += &format!(",\"is\":{}}}", json_str(t)); }
+        if let Some(t) = ix.is_of(r) { j.pop(); j += &format!(",\"is\":{}{}}}", json_str(t.text), t.like.as_ref().map(|l| format!(",\"is_like\":{}", json_str(l))).unwrap_or_default()); }
         if matches!(r.kind.as_str(), "ui" | "texture") { if let Some(s) = picture(r).and_then(|p| art::load(&p).ok()).and_then(|p| art::sprite(&p)) { j.pop(); j += &format!(",\"sprite\":{{{}}}}}", s.json()); } }
         if r.kind == "material" { if let Ok((m, _)) = material(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"material\":{}}}", m.json()); } }
         if r.kind == "model" { if let Ok((s, _)) = solid(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"materials\":[{}]}}", s.mats.iter().map(|m| m.json()).collect::<Vec<_>>().join(",")); } }
@@ -1114,7 +1115,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
         return;
     }
     let _ = writeln!(out, "{}", line(r));
-    if let Some(t) = ix.is_of(r) { let _ = writeln!(out, "  is: {t}"); }
+    if let Some(t) = ix.is_of(r) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); }
     if r.has("x100?") { out.push_str("  x100?  far smaller than such things are in other packs: scale it by 100
 "); }
     if r.has("x0.01?") { out.push_str("  x0.01?  far bigger than such things are in other packs: scale it by 0.01

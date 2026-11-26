@@ -54,6 +54,8 @@ Sheets pick their own new file and print where; give `-o FILE.png` only to keep 
 
 - Words a describer wrote for what a thing is are searched too, and an `is:` line under a result says them
   (what it is, its use, style, mood and look); `(described: ...)` marks a result found only through them.
+  `is (like NAME):` and `(borrowed: ...)` are words lent by a described family member or look-alike in the
+  same pack: weaker, so check the sheet before trusting them.
   Keep a set to one look by its `style:` and `look:` words, then confirm on the sheet.
 - Folder names, material and picture names, and pack labels are searched too, below names: `(folder: kitchen)`,
   `(material: rust)` or `(pack: pirate)` says a word was found only there. Models carry measured style tags

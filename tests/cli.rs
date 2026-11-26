@@ -1346,7 +1346,7 @@ fn described_words_are_found_below_names_and_said() {
     let v = b.ok(&["find", "guard tower", "-s", "7..8.5"]);
     let var = first(&v)[..8].to_string();
     assert!(first(&v).contains("GuardTower_02"), "{v}");
-    assert!(b.ok(&["show", &var]).lines().nth(1) == Some("  is: what: tower of crates; use: building; style: pirate; look: mossy stone"));
+    assert!(b.ok(&["show", &var]).lines().nth(1) == Some("  is (like SM_Bld_GuardTower_01): what: tower of crates; use: building; style: pirate; look: mossy stone"), "a variant borrows its design's words");
     assert!(first(&b.ok(&["find", "mossy", "-s", "7..8.5"])).starts_with(&var));
     // sheets, like and json say it too
     assert!(b.ok(&["sheet", &crate_, "-o", "c.png"]).contains("\n       is: what: treasure chest"));
@@ -1576,4 +1576,52 @@ fn models_get_style_tags_from_what_they_wear() {
     // the tags are searched and shown in the facts line
     let o = b.ok(&["find", "detailed crate"]);
     assert!(first(&o).contains("Crate_Grain") && first(&o).contains("detailed"), "{o}");
+}
+
+/// A pack where one barrel is described: its family, a look-alike, a far one, a nameless one, and another pack's.
+fn kin(b: &Box_) -> String {
+    let cube = |w, h, d| fixture::cube(w, h, d, 1.0, true, true);
+    for (p, s) in [("SM_Prop_Barrel_01", [100.0, 120.0, 100.0]), ("SM_Prop_Barrel_02", [100.0, 110.0, 100.0]), ("SM_Prop_Barrel_B", [100.0, 140.0, 100.0]),
+        ("SM_Prop_Barrel_Tall_01", [100.0, 122.0, 100.0]), ("SM_Prop_Barrel_Huge_01", [400.0, 60.0, 30.0]), ("SM_Prop_Rock_01", [100.0, 121.0, 100.0]),
+        ("SM_Prop_Keg_01", [300.0, 30.0, 80.0]), ("SM_Prop_Bench_01", [500.0, 50.0, 90.0]), ("SM_Prop_Lamp_01", [20.0, 400.0, 20.0]), ("SM_Prop_Fence_01", [600.0, 100.0, 10.0]), ("SM_Prop_Sign_01", [80.0, 200.0, 8.0])] {
+        b.put(&format!("lib/models/keep-pack/FBX/{p}.fbx"), &cube(s[0], s[1], s[2]));
+    }
+    for (p, s) in [("SM_Prop_Barrel_03", [100.0, 121.0, 100.0]), ("SM_Prop_Barrel_Short_01", [100.0, 119.0, 100.0]), ("SM_Prop_Box_01", [300.0, 20.0, 300.0])] {
+        b.put(&format!("lib/models/far-pack/FBX/{p}.fbx"), &cube(s[0], s[1], s[2]));
+    }
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let id = first(&b.ok(&["find", "barrel", "-p", "keep-pack"]))[..8].to_string();
+    b.fed(&["describe", "add", "-"], &format!("{id}\twhat: oak barrel; also: cask, keg; use: prop; style: medieval; mood: calm; look: clean wood\n"));
+    id
+}
+#[test]
+fn undescribed_kin_borrow_words_below_their_own() {
+    let b = Box_::new("borrow");
+    let barrel = kin(&b);
+    let at = |o: &str, name: &str| o.lines().position(|l| l.contains(&format!("  {name}  "))).unwrap_or(usize::MAX);
+    // the name first, then the described one, its family, then its look-alike
+    let o = b.ok(&["find", "keg", "-n", "20"]);
+    let (keg, own, fam, looks) = (at(&o, "SM_Prop_Keg_01"), at(&o, "SM_Prop_Barrel_01"), at(&o, "SM_Prop_Barrel_B"), at(&o, "SM_Prop_Barrel_Tall_01"));
+    assert!(keg < own && own < fam && fam < looks && looks < usize::MAX, "{o}");
+    assert!(o.lines().nth(own).unwrap().ends_with("(described: also: cask, keg)"), "{o}");
+    // a family member borrows every field, and says whose
+    assert!(o.lines().nth(fam).unwrap().ends_with("(borrowed: also: cask, keg)"), "{o}");
+    assert_eq!(o.lines().nth(fam + 1), Some("  is (like SM_Prop_Barrel_01): what: oak barrel; also: cask, keg; use: prop; style: medieval; mood: calm; look: clean wood"), "{o}");
+    // a look-alike sharing a word of the name borrows what it is and its use, never its style, mood or look
+    assert_eq!(o.lines().nth(looks + 1), Some("  is (like SM_Prop_Barrel_01): what: oak barrel; also: cask, keg; use: prop"), "{o}");
+    let o = b.ok(&["find", "medieval", "-n", "20"]);
+    assert!(at(&o, "SM_Prop_Barrel_B") < usize::MAX && at(&o, "SM_Prop_Barrel_Tall_01") == usize::MAX, "{o}");
+    // one as close with no word of its name in common, one far, and those of another pack borrow nothing
+    let o = b.ok(&["find", "cask", "-n", "20"]);
+    for n in ["SM_Prop_Rock_01", "SM_Prop_Barrel_Huge_01", "SM_Prop_Barrel_03", "SM_Prop_Barrel_Short_01"] { assert_eq!(at(&o, n), usize::MAX, "{n}: {o}"); }
+    let like = b.ok(&["like", &barrel, "-n", "20"]);
+    assert!(at(&like, "SM_Prop_Rock_01") < at(&like, "SM_Prop_Barrel_Tall_01") && at(&like, "SM_Prop_Barrel_03") < usize::MAX, "they are as close: {like}");
+    // borrowed words are still to be described; a design's variants are not
+    let todo = b.ok(&["describe", "todo", "-p", "keep-pack", "-n", "36"]);
+    assert!(todo.contains("SM_Prop_Barrel_Tall_01") && todo.contains("SM_Prop_Barrel_B") && !todo.contains("SM_Prop_Barrel_02"), "{todo}");
+    // show and json say it
+    let tall = o.lines().find(|l| l.contains("SM_Prop_Barrel_Tall_01")).unwrap()[..8].to_string();
+    assert!(b.ok(&["show", &tall]).contains("\n  is (like SM_Prop_Barrel_01): what: oak barrel"));
+    assert!(b.ok(&["find", "cask", "--json"]).contains("\"is_like\":\"SM_Prop_Barrel_01\""));
 }

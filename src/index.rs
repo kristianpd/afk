@@ -145,6 +145,13 @@ fn design(name: &str, kind: &str) -> String {
     let keep: Vec<&str> = w.iter().map(|s| s.as_str()).filter(|s| !is_num(s) && *s != "preset").collect();
     if keep.is_empty() { bare(name) } else { keep.join(" ") }
 }
+/// A family is wider than a design: a trailing letter, finish or `alt` is a variant too: `Wall_A`, `Wall_B_Alt` -> `wall`.
+pub fn family(name: &str, kind: &str) -> String {
+    let d = design(name, kind);
+    let mut w: Vec<&str> = d.split(' ').collect();
+    while w.len() > 1 && w.last().is_some_and(|x| x.len() == 1 || words::FINISH.contains(x) || matches!(*x, "alt" | "var" | "variant")) { w.pop(); }
+    w.join(" ")
+}
 
 #[derive(Default, Clone)]
 pub struct Rec {
@@ -846,6 +853,8 @@ mod tests {
         assert_eq!(design("ICON_Flag_01_Clean", "ui"), design("ICON_Flag_02_Outline", "ui"));
         assert_ne!(design("SM_Door_Clean", "model"), design("SM_Door", "model"));
         assert_ne!(design("SM_Barrel_Destroyed_02", "model"), "barrel");
+        assert_eq!((family("SM_Wall_A", "model"), family("SM_Wall_B_Alt_02", "model"), family("SM_Wall_Clean", "model")), ("wall".into(), "wall".into(), "wall".into()));
+        assert_eq!(family("A_01", "model"), "a");
     }
     #[test]
     fn kinds() {

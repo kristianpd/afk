@@ -16,7 +16,8 @@ pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub 
 #[derive(Default)]
 /// `said`: the field of its description a word of the question was found in only there.
 /// `from`: where a word of the question was found when that was only in its folder, its materials or its pack: `("folder", "kitchen")`.
-pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)> }
+/// `lent`: those words were borrowed from a family member or a look-alike.
+pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)>, pub lent: bool }
 /// `kinds`: how many designs of each kind have every word, most first. `without`: how many designs of each kind lack only that word.
 #[derive(Default)]
 pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<(String, Option<String>)>, pub slips: Vec<(String, String)>, pub designs: usize, pub kinds: Vec<(&'static str, usize)>, pub without: Vec<(&'static str, String, usize)> }
@@ -31,6 +32,15 @@ const IN_SKIN: f32 = 0.5;
 const IN_PACK: f32 = 0.4;
 /// What a word found only in the files or the pack is said to be found in, by its bit.
 fn where_from(bits: u32) -> &'static str { if bits & FOLDER != 0 { "folder" } else if bits & SKIN != 0 { "material" } else { "pack" } }
+/// Borrowed words count less: a family's a little below one's own, a look-alike's below that.
+const KIN: f32 = 0.8;
+const LOOKS: f32 = 0.7;
+/// The words a describer wrote for a row, and whose they were when they are borrowed.
+pub struct Is<'a> { pub text: &'a str, pub like: Option<String> }
+impl Is<'_> {
+    /// `is` for its own words, `is (like NAME)` for borrowed ones.
+    pub fn head(&self) -> String { match &self.like { Some(n) => format!("is (like {n})"), None => "is".into() } }
+}
 /// What an index word is to a word of a question: the word itself or a form of it, or only something like it.
 #[derive(Clone, Copy)]
 struct Mean { term: usize, close: f32, like: bool }
@@ -54,16 +64,33 @@ impl Index {
         if let Some(name) = crate::describe::chosen()? { ix.said = crate::describe::open(&ix, &name)?; }
         Ok(ix)
     }
-    /// The words its describer wrote for a row, its own or its group's.
-    pub fn is(&self, r: u32) -> Option<&str> { self.said.as_ref()?.is(r) }
+    /// The words its describer wrote for a row, its own or borrowed, and whose.
+    pub fn is(&self, r: u32) -> Option<Is<'_>> {
+        let s = self.said.as_ref()?;
+        let (text, k, how) = s.is(r)?;
+        let like = (how != crate::describe::OWN).then(|| self.by_id(&format!("{:08x}", s.by(k))).first().map(|o| self.rec(*o).name).unwrap_or_else(|| format!("{:08x}", s.by(k))));
+        Some(Is { text, like })
+    }
     /// The same for a record.
-    pub fn is_of(&self, r: &Rec) -> Option<&str> { self.by_id(&format!("{:08x}", r.id)).first().and_then(|n| self.is(*n)) }
+    pub fn is_of(&self, r: &Rec) -> Option<Is<'_>> { self.by_id(&format!("{:08x}", r.id)).first().and_then(|n| self.is(*n)) }
+    /// A row's print of shape, colour or sound (`facts::apart`); all zeros when nothing was measured.
+    pub fn print(&self, r: u32) -> &[u8] { self.part(5).get(r as usize * 32..r as usize * 32 + 32).unwrap_or(&[]) }
     fn part(&self, i: usize) -> &[u8] { let (o, n) = self.parts[i]; &self.bin.bytes()[o..o + n] }
     pub fn row(&self, r: u32) -> Row {
         let b = &self.part(0)[r as usize * ROW..][..ROW];
         let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
         let f = |o: usize| f32::from_bits(u(o));
         Row { size: [f(8), f(12), f(16)], tris: u(20), bits: u(24), design: u(28) }
+    }
+    /// A row's id, kind, name and pack, read without the rest of its line.
+    pub fn head(&self, r: u32) -> (u32, String, String, String) {
+        let b = &self.part(0)[r as usize * ROW..][..ROW];
+        let at = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(b[32..36].try_into().unwrap()) as usize;
+        let line = self.tsv.bytes().get(at..at.saturating_add(len)).unwrap_or(&[]);
+        let mut c = line.splitn(5, |x| *x == b'\t').map(|x| String::from_utf8_lossy(x).into_owned());
+        let id = c.next().and_then(|x| u32::from_str_radix(&x, 16).ok()).unwrap_or(0);
+        (id, c.next().unwrap_or_default(), c.next().unwrap_or_default(), c.next().unwrap_or_default())
     }
     pub fn rec(&self, r: u32) -> Rec {
         let b = &self.part(0)[r as usize * ROW..][..ROW];
@@ -206,7 +233,7 @@ impl Index {
         let mut means: Vec<Vec<Mean>> = Vec::new();
         let mut need = 0u32;
         let said = self.said.as_ref();
-        let mut from_said: HashMap<u32, (usize, u32)> = HashMap::new();
+        let mut from_said: HashMap<u32, (usize, u32, bool)> = HashMap::new();
         // the words a record has in its name, tags, parts or description; and the first it has only in its files or pack:
         // the word's place in the question, its bit and its term, packed
         let mut named_in = vec![0u32; self.n];
@@ -256,11 +283,11 @@ impl Index {
             if let Some(s) = said {
                 for &Mean { term, close, like } in &told {
                     for (k, field) in s.posts(term) {
-                        for r in s.fan(k).filter(|r| (*r as usize) < self.n) {
-                            let v = close * SAID + if like { 0.0 } else { ITSELF };
+                        for (r, how) in s.fan(k).filter(|r| (r.0 as usize) < self.n) {
+                            let v = close * [SAID, KIN, KIN, LOOKS][how as usize & 3] + if like { 0.0 } else { ITSELF };
                             if close >= 0.6 {
                                 // a word found only in what was written of it is said with the field it is in
-                                if held[r as usize] & bit == 0 { from_said.entry(r).or_insert((k, field)); }
+                                if held[r as usize] & bit == 0 { from_said.entry(r).or_insert((k, field, how != crate::describe::OWN)); }
                                 named_in[r as usize] |= bit;
                                 held[r as usize] |= bit;
                                 if !like { own[r as usize] |= bit | HERE; }
@@ -342,11 +369,12 @@ impl Index {
                 by.sort_by(|a, b| b.close.total_cmp(&a.close).then(a.term.cmp(&b.term)));
                 if let Some(m) = by.first() { near.push((w.clone(), String::from_utf8_lossy(self.term(m.term).0).into_owned())); }
             }
-            let said = from_said.get(&rec).and_then(|(k, f)| Some(said?.field(*k, *f))).filter(|s| !s.is_empty());
+            let said = from_said.get(&rec).and_then(|(k, f, _)| Some(said?.field(*k, *f))).filter(|s| !s.is_empty());
             // a word it has only in its folder, materials or pack is said with where it was found
             let from = from_file.get(&rec).filter(|x| (**x >> 40) < 31 && named_in[rec as usize] >> (**x >> 40) & 1 == 0)
                 .map(|x| (where_from((*x >> 32 & 0xff) as u32), String::from_utf8_lossy(self.term((*x & 0xffff_ffff) as usize).0).into_owned()));
-            Hit { rec, score, lacks, near, said, from }
+            let lent = from_said.get(&rec).is_some_and(|x| x.2);
+            Hit { rec, score, lacks, near, said, from, lent }
         }).collect();
         // kinds to say were left out, when the question may have asked for too much
         let mut without: Vec<(&'static str, String, usize)> = without.into_iter().filter(|((k, _), _)| kind.is_none() && !matches!(*k, "texture" | "material" | "scene" | "font")).map(|((k, b), n)| (k, q[b as usize].clone(), n)).collect();

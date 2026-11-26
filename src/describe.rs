@@ -3,6 +3,8 @@
 //! `words/NAME.tsv` in the afk folder holds one describer's words, a line an asset: `id TAB words`. Beside it
 //! `.NAME.cache` is made from it and the index, so a search reads only the lists its words need.
 use crate::search::{Index, Terms};
+use crate::facts;
+use crate::index::family;
 use crate::util::{home, is_num, singular, write_atomic, Map};
 use crate::words;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -120,15 +122,26 @@ fn stamp(p: &std::path::Path) -> [u64; 2] {
     let Ok(m) = std::fs::metadata(p) else { return [0; 2] };
     [m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0)]
 }
-const MAGIC: &[u8; 8] = b"AFKWRD01";
+const MAGIC: &[u8; 8] = b"AFKWRD02";
 const HEAD: usize = 8 + 4 * 8 + 7 * 8;
 
 enum Bytes { Map(Map), Own(Vec<u8>) }
 /// One describer's words, ready to search: which rows each word is in, and the words of each row.
 /// Read only through `get`, so a damaged cache gives wrong answers at worst, never a crash.
 pub struct Said { b: Bytes, n: [usize; 7], at: [usize; 7] }
-// the parts: ids (id, text at, text len, fan at, fan n), fan (rows), back (row, which), terms (name at, name len, post at, post n), post (which, field), text, names
-const SIZE: [usize; 7] = [20, 4, 8, 16, 8, 1, 1];
+// the parts: ids (id, text at, text len, fan at, fan n, lent by), fan (row and how), back (row, which and how), terms (name at, name len, post at, post n), post (which, field), text, names
+const SIZE: [usize; 7] = [24, 4, 8, 16, 8, 1, 1];
+/// How a row has its words: its own, its design's, its family's, or a look-alike's. The top two bits of a fan or back entry.
+pub const OWN: u32 = 0;
+pub const DESIGN: u32 = 1;
+pub const FAMILY: u32 = 2;
+pub const LOOKS: u32 = 3;
+const LOW: u32 = (1 << 30) - 1;
+/// How unlike in shape or colour a look-alike may be (`facts::apart`; `afk like` shows it as 92%).
+const NEAR: f32 = 0.02;
+/// The fields a look-alike lends: what it is and what it is for, never its style, mood or look.
+const LENT: [&str; 3] = ["what", "also", "use"];
+fn label(part: &str) -> &str { part.split_once(':').map_or("", |x| x.0.trim()) }
 
 impl Said {
     fn bytes(&self) -> &[u8] { match &self.b { Bytes::Map(m) => m.bytes(), Bytes::Own(v) => v } }
@@ -146,18 +159,29 @@ impl Said {
     /// One field of them, trimmed.
     pub fn field(&self, k: usize, f: u32) -> String { self.text(k).split(';').nth(f as usize).unwrap_or("").trim().to_string() }
     /// The rows the `k`th description stands for: its own, and its variants that have none of their own.
-    pub fn fan(&self, k: usize) -> impl Iterator<Item = u32> + '_ {
+    /// The rows it stands for, and how each has it (OWN, DESIGN, FAMILY, LOOKS).
+    pub fn fan(&self, k: usize) -> impl Iterator<Item = (u32, u32)> + '_ {
         let (at, n) = (self.u(0, k, 3) as usize, self.u(0, k, 4) as usize);
         let n = if at.saturating_add(n) > self.n[1] { 0 } else { n };
-        (at..at + n).map(move |i| self.u(1, i, 0))
+        (at..at + n).map(move |i| { let x = self.u(1, i, 0); (x & LOW, x >> 30) })
     }
-    /// Which description a row has, its own or its group's.
-    pub fn of_row(&self, row: u32) -> Option<usize> {
+    /// Which description a row has, and how: its own first, then its design's, its family's, a look-alike's.
+    pub fn lent(&self, row: u32) -> Option<(usize, u32)> {
         let (mut a, mut z) = (0, self.n[2]);
         while a < z { let m = (a + z) / 2; if self.u(2, m, 0) < row { a = m + 1 } else { z = m } }
-        (a < self.n[2] && self.u(2, a, 0) == row).then(|| self.u(2, a, 1) as usize).filter(|k| *k < self.n[0])
+        if a >= self.n[2] || self.u(2, a, 0) != row { return None; }
+        let x = self.u(2, a, 1);
+        Some(((x & LOW) as usize, x >> 30)).filter(|k| k.0 < self.n[0])
     }
-    pub fn is(&self, row: u32) -> Option<&str> { self.of_row(row).map(|k| self.text(k)).filter(|t| !t.is_empty()) }
+    /// The description a row has, its own or its design's: what need not be described again.
+    pub fn of_row(&self, row: u32) -> Option<usize> { self.lent(row).filter(|x| x.1 <= DESIGN).map(|x| x.0) }
+    /// The id of the asset whose words a description is: its own, or the look-alike's it was lent from.
+    pub fn by(&self, k: usize) -> u32 {
+        let from = self.u(0, k, 5) as usize;
+        self.u(0, if from < self.n[0] { from } else { k }, 0)
+    }
+    /// A row's words, and how it has them.
+    pub fn is(&self, row: u32) -> Option<(&str, usize, u32)> { self.lent(row).map(|(k, how)| (self.text(k), k, how)).filter(|t| !t.0.is_empty()) }
     /// The descriptions a word is in, and the field it is in.
     pub fn posts(&self, term: usize) -> impl Iterator<Item = (usize, u32)> + '_ {
         let (at, n) = (self.u(3, term, 2) as usize, self.u(3, term, 3) as usize);
@@ -212,32 +236,25 @@ pub fn save(ix: &Index, name: &str, all: &BTreeMap<u32, String>) -> Result<(), S
     open(ix, name).map(|_| ())
 }
 
+/// One description and the rows it stands for. `from`: the description a look-alike's words were lent from.
+struct Entry { id: u32, text: String, rows: Vec<(u32, u32)>, from: u32 }
+
 fn build(ix: &Index, all: &BTreeMap<u32, String>, want: &[u64; 4]) -> Vec<u8> {
-    let list: Vec<(u32, &String)> = all.iter().map(|(a, b)| (*a, b)).collect();
-    // each description's own rows, and the variants in their designs that have none of their own
-    let own: Vec<Vec<u32>> = list.iter().map(|(id, _)| ix.by_id(&format!("{id:08x}"))).collect();
-    let described: HashSet<u32> = own.iter().flatten().copied().collect();
-    let designs: HashSet<u32> = described.iter().map(|r| ix.row(*r).design).collect();
-    let mut members: HashMap<u32, Vec<u32>> = HashMap::new();
-    if !designs.is_empty() {
-        for r in 0..ix.n as u32 { let d = ix.row(r).design; if designs.contains(&d) && !described.contains(&r) { members.entry(d).or_default().push(r); } }
-    }
-    let (mut ids, mut fan, mut back, mut text) = (Vec::new(), Vec::new(), Vec::<(u32, u32, bool)>::new(), Vec::<u8>::new());
+    let own: Vec<Vec<u32>> = all.keys().map(|id| ix.by_id(&format!("{id:08x}"))).collect();
+    let mut entries: Vec<Entry> = all.iter().zip(&own).map(|((id, w), rows)| Entry { id: *id, text: w.clone(), rows: rows.iter().map(|r| (*r, OWN)).collect(), from: u32::MAX }).collect();
+    if !entries.is_empty() { lend(ix, &own, &mut entries); }
+    let (mut ids, mut fan, mut back, mut text) = (Vec::new(), Vec::new(), Vec::<(u32, u32, u32)>::new(), Vec::<u8>::new());
     let mut post: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
-    for (k, ((id, w), rows)) in list.iter().zip(&own).enumerate() {
+    for (k, e) in entries.iter().enumerate() {
         let at = fan.len() as u32;
-        let mut mine: Vec<u32> = rows.clone();
-        for r in rows { mine.extend(members.get(&ix.row(*r).design).into_iter().flatten().copied()); }
-        mine.sort();
-        mine.dedup();
-        for r in &mine { back.push((*r, k as u32, rows.contains(r))); }
-        fan.extend(mine.iter().copied());
-        for x in [*id, text.len() as u32, w.len() as u32, at, mine.len() as u32] { ids.extend(x.to_le_bytes()); }
-        text.extend(w.as_bytes());
-        for (t, f) in terms(w) { post.entry(t).or_default().push((k as u32, f)); }
+        let rows: Vec<&(u32, u32)> = e.rows.iter().filter(|x| x.0 <= LOW).collect();
+        for (r, how) in &rows { back.push((*r, *how, k as u32)); fan.push(*r | *how << 30); }
+        for x in [e.id, text.len() as u32, e.text.len() as u32, at, rows.len() as u32, e.from] { ids.extend(x.to_le_bytes()); }
+        text.extend(e.text.as_bytes());
+        for (t, f) in terms(&e.text) { post.entry(t).or_default().push((k as u32, f)); }
     }
-    // a row's own words come before its group's
-    back.sort_by_key(|(r, k, mine)| (*r, !*mine, *k));
+    // a row's own words come before its design's, its family's and a look-alike's
+    back.sort();
     back.dedup_by_key(|x| x.0);
     let (mut dict, mut names, mut lists) = (Vec::<u8>::new(), Vec::<u8>::new(), Vec::<u8>::new());
     let mut n_post = 0u32;
@@ -249,15 +266,106 @@ fn build(ix: &Index, all: &BTreeMap<u32, String>, want: &[u64; 4]) -> Vec<u8> {
     }
     let mut b = MAGIC.to_vec();
     for x in want { b.extend(x.to_le_bytes()); }
-    for n in [list.len(), fan.len(), back.len(), post.len(), n_post as usize, text.len(), names.len()] { b.extend((n as u64).to_le_bytes()); }
+    for n in [entries.len(), fan.len(), back.len(), post.len(), n_post as usize, text.len(), names.len()] { b.extend((n as u64).to_le_bytes()); }
     b.extend(ids);
     for r in fan { b.extend(r.to_le_bytes()); }
-    for (r, k, _) in back { b.extend(r.to_le_bytes()); b.extend(k.to_le_bytes()); }
+    for (r, how, k) in back { b.extend(r.to_le_bytes()); b.extend((k | how << 30).to_le_bytes()); }
     b.extend(dict);
     b.extend(lists);
     b.extend(text);
     b.extend(names);
     b
+}
+
+/// A name's words that say something: no numbers, letters or finishes.
+fn name_words(name: &str) -> Vec<String> {
+    let mut v: Vec<String> = crate::util::words(name).into_iter().filter(|w| w.len() > 1 && !is_num(w) && !words::FINISH.contains(&w.as_str())).map(|w| singular(&w)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+/// What a look-alike lends: what it is and its use, without the words its name has and the borrower's has not
+/// (a `Floor_Lava`'s lava is not a `Floor_Stone`'s).
+fn lend_text(text: &str, drop: &HashSet<String>) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for part in text.split(';') {
+        let l = label(part);
+        if !LENT.contains(&l) { continue; }
+        let rest = part.split_once(':').map_or("", |x| x.1);
+        let items: Vec<String> = rest.split(',').map(|item| item.split_whitespace().filter(|w| crate::util::words(w).iter().all(|x| !drop.contains(&singular(x)))).collect::<Vec<_>>().join(" ")).filter(|i| !i.is_empty()).collect();
+        if !items.is_empty() { out.push(format!("{l}: {}", items.join(", "))); }
+    }
+    out.join("; ")
+}
+
+/// Words for rows nobody described, from those that are clearly the same sort of thing in the same pack:
+/// the rest of a described asset's family (all its words), and a look-alike, close in shape or colour and
+/// sharing a word of its name that its description says too (what it is and its use only).
+fn lend(ix: &Index, own: &[Vec<u32>], entries: &mut Vec<Entry>) {
+    let n = ix.n.min(LOW as usize) as u32;
+    // each row's id, pack, kind, design, family and name
+    let mut packs: HashMap<String, u32> = HashMap::new();
+    let mut info: Vec<(u32, u32, u32, u32, String, String)> = Vec::with_capacity(n as usize);
+    for r in 0..n {
+        let ((id, kind, name, pack), row) = (ix.head(r), ix.row(r));
+        let p = packs.len() as u32;
+        let p = *packs.entry(pack).or_insert(p);
+        info.push((id, p, row.bits & 15, row.design, family(&name, &kind), name));
+    }
+    let at = |r: u32| &info[r as usize];
+    let key = |r: u32| { let i = at(r); (i.1, i.2, i.4.as_str()) };
+    let described: HashSet<u32> = own.iter().flatten().copied().filter(|r| *r < n).collect();
+    let wanted: HashSet<(u32, u32, &str)> = described.iter().map(|r| key(*r)).collect();
+    let mut fam: HashMap<(u32, u32, &str), Vec<u32>> = HashMap::new();
+    for r in 0..n { if !described.contains(&r) && wanted.contains(&key(r)) { fam.entry(key(r)).or_default().push(r); } }
+    let mut covered = described.clone();
+    for (k, rows) in own.iter().enumerate() {
+        let mut mine: Vec<(u32, u32)> = Vec::new();
+        for r in rows.iter().filter(|r| **r < n) { for o in fam.get(&key(*r)).into_iter().flatten() { mine.push((*o, if at(*o).3 == at(*r).3 { DESIGN } else { FAMILY })); } }
+        mine.sort();
+        mine.dedup_by_key(|x| x.0);
+        covered.extend(mine.iter().map(|x| x.0));
+        entries[k].rows.extend(mine);
+    }
+    // look-alikes: the described rows with a print, by pack and kind
+    let mut lenders: HashMap<(u32, u32), Vec<(usize, u32)>> = HashMap::new();
+    for (k, rows) in own.iter().enumerate() { for r in rows.iter().filter(|r| **r < n && ix.print(**r).len() == 32 && ix.print(**r)[0] != 0) { lenders.entry((at(*r).1, at(*r).2)).or_default().push((k, *r)); } }
+    if lenders.is_empty() { return; }
+    let mut members: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    for r in 0..n { let g = (at(r).1, at(r).2); if lenders.contains_key(&g) { members.entry(g).or_default().push(r); } }
+    let mut best: BTreeMap<u32, (f32, usize, u32)> = BTreeMap::new();
+    for (g, rows) in &members {
+        let names: HashMap<u32, Vec<String>> = rows.iter().map(|r| (*r, name_words(&at(*r).5))).collect();
+        // the rows with each word in their names, not yet with words of their own or their family's
+        let mut with: HashMap<&str, Vec<u32>> = HashMap::new();
+        for r in rows { for w in &names[r] { with.entry(w.as_str()).or_default().push(*r); } }
+        // a word in half a pack's names (its prefix) says nothing of what a thing is
+        let rare = |w: &str| with.get(w).map_or(0, |v| v.len()) * 2 <= rows.len();
+        for &(k, j) in lenders.get(g).into_iter().flatten() {
+            let fields: Vec<&str> = entries[k].text.split(';').map(label).collect();
+            let said: HashSet<String> = terms(&entries[k].text).into_iter().filter(|(_, f)| matches!(fields.get(*f as usize), Some(&"what") | Some(&"also"))).map(|x| x.0).collect();
+            let shared: Vec<&String> = names[&j].iter().filter(|w| rare(w) && said.contains(*w)).collect();
+            if shared.is_empty() { continue; }
+            let mut near: Vec<u32> = shared.iter().flat_map(|w| with.get(w.as_str()).into_iter().flatten().copied()).collect();
+            near.sort();
+            near.dedup();
+            for o in near {
+                if covered.contains(&o) { continue; }
+                let (pj, po) = (ix.print(j), ix.print(o));
+                if po.len() < 32 { continue; }
+                let Some(d) = facts::apart(pj, po) else { continue };
+                if d > NEAR { continue; }
+                let e = best.entry(o).or_insert((f32::MAX, usize::MAX, 0));
+                if d < e.0 || d == e.0 && k < e.1 { *e = (d, k, j); }
+            }
+        }
+    }
+    for (o, (_, k, j)) in best {
+        let mine = name_words(&at(o).5);
+        let drop: HashSet<String> = name_words(&at(j).5).into_iter().filter(|w| !mine.contains(w)).collect();
+        let text = lend_text(&entries[k].text, &drop);
+        if !text.is_empty() { entries.push(Entry { id: at(o).0, text, rows: vec![(o, LOOKS)], from: k as u32 }); }
+    }
 }
 
 #[cfg(test)]
@@ -274,6 +382,12 @@ mod tests {
         assert_eq!(read("0000000a\tx y\nbad line\n0000000g\tz\n0000000a\t  w  \n0000000b\t \n").into_iter().collect::<Vec<_>>(), vec![(10, "w".to_string())]);
     }
     #[test]
+    fn a_look_alike_lends_what_it_is_without_what_only_its_name_says() {
+        let drop: HashSet<String> = ["lava".to_string()].into_iter().collect();
+        assert_eq!(lend_text("what: lava floor tile; also: Lava, magma, ground; use: floor; style: dungeon; mood: hot; look: glowing", &drop), "what: floor tile; also: magma, ground; use: floor");
+        assert_eq!(lend_text("style: dungeon; look: lava", &drop), "");
+    }
+    #[test]
     fn a_damaged_cache_is_refused_or_read_safely() {
         let want = [1, 2, 3, 4];
         assert!(Said::from(Bytes::Own(b"AFKWRD01".to_vec()), &want).is_none());
@@ -285,12 +399,12 @@ mod tests {
         // one id whose places point outside the file
         let mut c = b[..HEAD - 56].to_vec();
         for n in [1u64, 0, 1, 1, 1, 0, 0] { c.extend(n.to_le_bytes()); }
-        for x in [5u32, 900, 900, 77, 99] { c.extend(x.to_le_bytes()); }
+        for x in [5u32, 900, 900, 77, 99, 3] { c.extend(x.to_le_bytes()); }
         c.extend(9u32.to_le_bytes()); c.extend(5u32.to_le_bytes());
         for x in [400u32, 9, 3, 50] { c.extend(x.to_le_bytes()); }
         c.extend(7u32.to_le_bytes()); c.extend(1u32.to_le_bytes());
         let s = Said::from(Bytes::Own(c), &want).unwrap();
-        assert_eq!((s.text(0), s.fan(0).count(), s.of_row(9), s.posts(0).count(), s.name(0)), ("", 0, None, 0, &b""[..]));
+        assert_eq!((s.text(0), s.fan(0).count(), s.of_row(9), s.lent(9), s.by(0), s.posts(0).count(), s.name(0)), ("", 0, None, None, 5, 0, &b""[..]));
         assert!(Said::from(Bytes::Own(b), &[0; 4]).is_none(), "made from other words or another index");
     }
 }
