@@ -470,8 +470,10 @@ fn finishes_fold_cards_sink_and_long_packs_are_summed_up() {
     assert!(o.contains("too many to name; afk packs big-pack FOLDER") && o.contains("Set0: ") && o.len() < 2000, "{o}");
     assert!(b.ok(&["packs", "big-pack", "set1"]).contains("Thing"));
     let o = b.ok(&["sheet", "-p", "big", "--variants", "-o", "g.png"]);
-    let more = o.lines().find(|l| !l.starts_with("sheet: ") && !l.ends_with(" sheets:")).unwrap();
-    assert!(o.starts_with(&format!("{} pictures on 4 sheets:\nsheet: ", o.split(' ').next().unwrap())) && more.ends_with("for the next"), "{o}");
+    let more = o.lines().find(|l| !l.starts_with("sheet: ") && !l.ends_with(" sheets")).unwrap();
+    // the first line is a sheet even when there are several; how many follows them
+    let count = o.lines().nth(4).unwrap();
+    assert!(o.starts_with("sheet: ") && o.lines().take(4).all(|l| l.starts_with("sheet: ")) && count.ends_with(" pictures on 4 sheets") && more.ends_with("for the next"), "{o}");
 }
 
 #[test]

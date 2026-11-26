@@ -649,11 +649,11 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &st
     seen_log(recs);
     // where the sheets are leads the output, so a reader that keeps only the first lines still has it
     let mut head = String::new();
-    if pages.len() > 1 { let _ = writeln!(head, "{} pictures on {} sheets:", recs.len(), pages.len()); }
     for (p, file) in pages.iter().zip(&files) {
         std::fs::write(file, art::encode(&art::sheet(&tiles[p.start..p.end], &p.groups, cell, p.cols, p.start + 1, &back))).map_err(|e| format!("{}: {e}", file.display()))?;
         if pages.len() > 1 { let _ = writeln!(head, "{say} {}  {}-{}", file.display(), p.start + 1, p.end); } else { let _ = writeln!(head, "{say} {}", file.display()); }
     }
+    if pages.len() > 1 { let _ = writeln!(head, "{} pictures on {} sheets", recs.len(), pages.len()); }
     out.insert_str(0, &head);
     Ok(())
 }
