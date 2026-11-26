@@ -9,7 +9,7 @@ pub const SHORT: &[(&str, &str)] = &[
     ("at", "anti tank"), ("heli", "helicopter"), ("ps", "playstation"), ("xb", "xbox"), ("kb", "keyboard"), ("msg", "message"),
     ("emot", "emote"), ("loco", "locomotion"), ("att", "attachment"), ("acc", "accessory"), ("mil", "military"), ("int", "interior"),
     ("ext", "exterior"), ("lg", "large"), ("sml", "small"), ("med", "medium"), ("rnd", "round"), ("veg", "vegetation"),
-    ("grnd", "ground"), ("dmg", "damaged"), ("masc", "masculine"), ("femn", "feminine"), ("femme", "feminine"), ("sig", "signal"), ("lt", "left trigger"), ("rt", "right trigger"), ("lb", "left bumper"), ("rb", "right bumper"),
+    ("grnd", "ground"), ("dmg", "damaged"), ("masc", "masculine"), ("femn", "feminine"), ("femme", "feminine"), ("sig", "signal"), ("lt", "left trigger"), ("rt", "right trigger"), ("lb", "left bumper"), ("rb", "right bumper"), ("sub", "submarine"),
 ];
 
 /// Words that stand for each other, in singular.
@@ -43,7 +43,7 @@ pub const GROUPS: &[&str] = &[
     // what is measured, in other words
     "shiny glossy polished reflective chrome", "matte dull", "bumpy textured rugged", "rough coarse", "metallic metal", "see transparent translucent", "glowing emissive neon luminous",
     "tiling seamless tileable repeating", "greyscale grayscale monochrome desaturated", "muted faded washed", "vivid saturated bright colourful colorful", "beige tan cream sand", "olive khaki", "navy blue", "teal cyan turquoise",
-    "rumbling rumble bassy bass", "deep low", "bright crisp sharp tinny", "noisy hissy", "tonal pitched", "rapid fast quick", "loop ambience", "ambient atmosphere atmospheric", "soundtrack music bgm", "dungeon crypt catacomb cave cavern", "dark gloomy", "menacing ominous sinister eerie spooky creepy ghostly scary haunted horror", "punchy snappy", "energetic lively", "worn weathered aged rusty dirty grimy gritty grunge", "autocannon chaingun minigun gatling cannon", "gunship helicopter", "retro arcade 8bit pixel vintage", "futuristic scifi cyber", "calm relaxed gentle",
+    "rumbling rumble bassy bass", "deep low", "bright crisp sharp tinny", "noisy hissy", "tonal pitched", "rapid fast quick", "loop ambience", "ambient atmosphere atmospheric", "soundtrack music bgm", "dungeon crypt catacomb cave cavern", "dark gloomy", "menacing ominous sinister eerie spooky creepy ghostly scary haunted horror", "punchy snappy", "energetic lively", "worn weathered aged rusty dirty grimy gritty grunge", "autocannon chaingun minigun gatling cannon", "gunship helicopter", "retro arcade 8bit pixel vintage", "futuristic scifi cyber", "calm relaxed gentle", "manta stingray", "octopus squid kraken",
 ];
 
 /// What a word may be a form of, and whether the ending only bends it (`true`: closed, closing, ambience) or makes
