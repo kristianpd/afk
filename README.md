@@ -98,8 +98,9 @@ mkdir -p ~/.claude/skills && cp -r skill/afk ~/.claude/skills/afk
 
 (or into a project's `.claude/skills/`). The loop it teaches:
 
-1. **Start with the theme**: `afk theme WORDS` names the packs that hold it, with one sheet of their look.
-2. **Ask all roles at once** inside those packs, in one `find -p PACK --sheet`, two or three words a role.
+1. **Start with the theme**: `afk theme WORDS` names the packs that hold it, the packs that go with each, and one sheet of their look.
+2. **Ask all roles at once** near the chosen pack, in one `find --near PACK --sheet`, two or three words a role
+   (`-p PACK` only to stay strictly inside one).
 3. **Cut by size.** Compare each line's metres with the real thing; `-s 1..4` keeps only that longest side.
 4. **Look at the sheet** and choose by number. Never pick what has not been seen.
 5. **Answer with `afk pick ROLE=ID...`**: real paths and one sheet of the set; swap the odd one out and pick again.
@@ -190,13 +191,13 @@ mattered little; afk took fewer calls than file tools.
 |---|---|
 | `afk add FOLDER [--game]` | search a folder too (`--game`: a project that uses assets); also takes `.unitypackage` files |
 | `afk index [--names]` | read what changed; `--names` skips measuring |
-| `afk theme "pirate tavern"` | start a scene here: the packs that hold a theme (by name or labels, else by how many of their things have its words), what each has and holds, what else has the words, and one sheet a row a pack of their look; `-n`, `-k KIND`, `--no-sheet` |
-| `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles, `-p PACK`, `-c` collider, `--with broken`, `-n`, `--sheet`, `--to-scale`, `--json` |
+| `afk theme "pirate tavern"` | start a scene here: the packs that hold a theme (each word counts, fully by name or labels, less by how many of their things have it, more when few packs answer it), what each has and holds, the 4 packs that go with each, what sounds, UI and animations elsewhere have the words, and one sheet a row a pack of their look; `-n`, `-k KIND`, `--no-sheet` |
+| `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles, `-p PACK`, `--near PACK` (that pack's look first, then the packs that go with it, the rest marked `(other style)`; also on `sheet` and `like`), `-c` collider, `--with broken`, `-n`, `--sheet`, `--to-scale`, `--json` |
 | `afk score GOLD.tsv [--accept]` | a search benchmark: queries with the right answers, hit@5, recall@10 and MRR; against the kept base it says better or worse and exits 1 if it fell |
 | `afk like ID` | what looks, sounds or is shaped most like it |
 | `afk show ID...` | everything known, with full paths; `--paths` one line each |
 | `afk pick ROLE=ID...` | the answer: role, id, kind, pack and real path of each, one sheet of the set; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
-| `afk packs [WORDS]` / `afk packs PACK` | the packs; what one named in full holds, variants folded |
+| `afk packs [WORDS]` / `afk packs PACK` | the packs; what one named in full holds, variants folded, and the 8 packs nearest its look (`goes with:`) |
 | `afk sheet ID\|"QUESTION"...` | numbered pictures: `--on dark\|light\|check`, `--cell`, `--variants`, `--to-scale`, `-p PACK` |
 | `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for godot` (other engines experimental) |
 | `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |

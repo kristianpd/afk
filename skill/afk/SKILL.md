@@ -11,13 +11,13 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
 ## The loop
 
 1. **Start with the theme.** `afk theme "pirate tavern"` names the packs that hold it, best first: why (`has:`
-   each word, `(label)` from the pack's name or labels, `no:` what it lacks), what each `holds:`, and on `also:`
-   lines the kinds elsewhere (sounds). Its `sheet: PATH` is one row a pack of its look: read it. Choose 1-3
-   packs that look like one set and hold what the scene needs. `find` ending with `a theme?` points here.
-2. **Ask all the roles at once inside those packs and look at once.** Two or three words a role, split by
-   commas: `afk find "table, bench, barrel, lantern" -p PACK -k model -n 6 --sheet`. Read the sheet (a role
-   to a row, each picture numbered with its name and size; the list under the results says which number is
-   which id). Synonyms are covered. A role the packs lack: search it without `-p`, then look beside the rest.
+   each word, `(label)` from the pack's name or labels, `no:` what it lacks), what each `holds:`, `goes with:`
+   the packs nearest its look. Its `sheet: PATH` is one row a pack of its look: read it. Choose the pack whose
+   look is the scene's. `find` ending with `a theme?` points here.
+2. **Ask all the roles at once near that pack and look at once.** Two or three words a role, split by commas:
+   `afk find "table, bench, barrel, lantern" --near PACK -k model -n 6 --sheet`: the pack's things first, then
+   those of the packs that go with it; `(other style)` marks the rest. Read the sheet (a role to a row, numbered
+   with name and size; the list under the results says which id). `-p PACK` only to stay strictly inside one.
 3. **Throw out wrong sizes.** Text: width x height x depth; sheet: the longest side (`-s 1..4` keeps that). Compare
    with the real thing (a tent 2-4 m long, a lantern 0.3 m, a door 2 m high); several times off is wrong.
 4. **Choose on the picture, from 4-6 candidates a role.** A name shows neither style nor truth (a "Bar" may be a
@@ -33,7 +33,7 @@ Sheets pick their own new file and print where; give `-o FILE.png` only to keep 
 
 ## By kind
 
-- **Models**: every step. Prefer one pack; borrow from a sibling pack only after seeing it beside the rest.
+- **Models**: every step. Prefer the chosen pack, then those that go with it; `(other style)` only after seeing it beside the rest.
 - **UI and sprites**: `--on dark` or `--on light` to match the game. A panel frame is an empty box with a border,
   a fill a plain bar, an item slot a small empty frame, a cursor an arrow. One piece a role, never one for two.
 - **States** (pressed, hover, lit, open, broken): `afk sheet ID --variants` draws the family; pick a pair that

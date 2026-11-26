@@ -31,11 +31,12 @@ use util::{home, json_str, singular};
 
 const HELP: &str = "afk, the asset finder kit: game assets in the folders you have, by name and by what is measured
 
-  afk theme \"pirate tavern\"  start here: which packs hold a theme, what each holds, one sheet of their look
+  afk theme \"pirate tavern\"  start here: which packs hold a theme, what each holds, their look, what goes with them
   afk packs [WORDS]        the packs: what they are about, what is in them; one named in full: what it holds
   afk find \"guard tower, sandbag wall\"    each part between commas (or quotes) is its own question; two or three words do best
       -k KIND  model anim sound ui texture material font scene vfx      -p PACK  one pack by its full name, or all with these words
       -s 8..14  longest side in metres     -t 5000  at most that many triangles     -n 10  results per question
+      --near PACK  that pack's look first, then the packs that go with it; the rest say (other style)
       \"N match\": they have every word. After \"-- these do not\", brackets say what is missing: (no skull), (cave for dungeon)
       --sheet (-S)  and a sheet of the results: text and picture
       \"is:\" lines: what a describer wrote it is (searched too)
@@ -52,7 +53,10 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       -s 8..14     longest side in metres (8.. and ..14 work too)
       -t 5000      at most this many triangles
       -p WORDS     one pack by its full name, or every pack whose name or label has these words
-      -c  has a collider     -g  already in a game
+      --near PACK  (full names, several between commas) only orders: within what has every word, what is near, what lacks
+                   one, first those packs, then the 8 that go with each, then the rest, which end (other style); sounds and
+                   animations have no style and keep their places; the head line says how many are in each. Also on sheet and like
+      -c  has a collider    -g  already in a game
       --with W     only what also comes burnt, destroyed, open, pressed, looped...: one state, broken (any of them), states (any at all) or parts
       -n 5         results per question     --all  also show what this game rejected
       --plain      no synonyms              --json
@@ -64,18 +68,23 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
                    said, none for nobody's, else the only describer there is; \"is (like NAME):\" words lent by a described
                    family member or look-alike in its pack, weaker than its own: check the sheet
       --to-scale   with --sheet: models at one size of metre on one ground line, a 1.8 m person in the first
-  afk theme \"pirate tavern, damp cellar\"   the packs that hold a theme, best first: a pack's name or labels have a word, or
-                          many of its things (a small pack's few count a little more); every word before some
-      a line a pack: rank, name, [labels], what it has; has: each word, how many designs have it, a few names,
-      (label) for a word of its name or labels; no: words it lacks; holds: its biggest folders and how many designs
-      also: the kinds outside these packs with the words (sounds have no pack theme), and the find that lists them
-      one sheet, a row a pack: four things with the theme's words, then the pack's look across its biggest folders
+  afk theme \"pirate tavern, damp cellar\"   the packs that hold a theme, best first: each word a pack answers counts, fully
+                          when its name or labels have it, less by its things (more of them, and more of the pack, count more),
+                          and a word few packs answer more than one many do (sci-fi is one word, also scifi)
+      a line a pack: rank, name, [labels], how many models, scenes, effects, sounds, UI and animations; has: each word, how
+      many designs have it, a few names, (label) for a word of its name or labels; no: words it lacks; holds: its biggest
+      folders (or what its names start with) and how many designs; goes with: the 4 nearest packs in look not shown above
+      also: sounds, UI and animations outside these packs with the words, and the find that lists them
+      one sheet, a row a pack: four things with the theme's words, then its look, biggest first across its folders;
+      a pack with under 3 things to draw says (nothing to draw)
       -n 5  packs a theme     -k KIND  count only that kind     --no-sheet  text only     -o FILE.png  --cell
-      then: find the things the scene needs inside the packs you choose: afk find \"...\" -p PACK --sheet
+      then: find the things the scene needs inside a look: afk find \"...\" --near PACK --sheet (-p PACK only to stay in it)
   afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)
   afk show ID|NAME...     everything known about an asset, with full paths   (--paths: number TAB id TAB the main file; -p PACK: that pack's copy of a file in several)
   afk packs [WORDS]       the packs, what is in them, their labels
-  afk packs PACK [WORDS]  one pack named in full: what it holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on)
+  afk packs PACK [WORDS]  one pack named in full: what it holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on);
+                          goes with: the 8 packs nearest its look (measured at index time: the share of its models with each style tag,
+                          their median triangles and triangles a metre; nearer for label words of one world and for files shared)
   afk score GOLD.tsv      a search benchmark: lines QUERY TAB FLAGS TAB ID ID... (the right answers); prints hit@5, recall@10 and MRR a query and in all,
                           and against GOLD.base.tsv what got better or worse (exit 1 if it fell); --accept keeps this run as the base; -n 20 depth
   afk sheet ID|\"QUESTION\"...   numbered pictures of sprites, textures, materials, models and sounds, and what each is like
