@@ -35,28 +35,31 @@ Ask for every role at once, a question between commas:
 
 ```
 $ afk find "tent, fire, backpack, pickup truck" -k model -n 4 --sheet
+sheet: /tmp/afk-sheets/afk-sheet-39919-0.png
 # tent: 1 match
-a955ac5d  tent  props  1.8x1.2x3.0m  784 tri  [glb]
+a955ac5d  tent  props  1.8x1.2x3.0m
 
 # fire: 2 match
-95be112d  fire_hydrant  props  0.5x0.8x0.4m  976 tri  [glb]
-4ea54fa7  bonfire  props  0.9x1.0x0.9m  704 tri  [glb]
+95be112d  fire_hydrant  props  0.5x0.8x0.4m
+4ea54fa7  bonfire  props  0.9x1.0x0.9m
 
 # backpack: 1 match
-0a47b60a  backpack  props  0.6x0.6x0.3m  1.7k tri  [glb]
+0a47b60a  backpack  props  0.6x0.6x0.3m
 -- these do not:
-614a46bd  duffel_bag  props  0.8x0.3x0.3m  1.8k tri  [glb]  (bag for backpack)
+614a46bd  duffel_bag  props  0.8x0.3x0.3m  (bag for backpack)
 
 # pickup truck: 2 match
-b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m  6.4k tri  [glb]
-b7137d01  pickup_truck_armored  vehicles  2.7x2.0x5.5m  13.2k tri  [glb]
+b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m
+b7137d01  pickup_truck_armored  vehicles  2.7x2.0x5.5m
 ...
   1  a955ac5d  tent
-sheet: /tmp/afk-sheets/afk-sheet-39919-0.png
+  ...
 ```
 
-Each line: id (stable across re-indexing), name, pack, width x height x depth, triangles, and what else is
-known. Then the rest of the loop:
+A command that draws a sheet says `sheet: PATH` first. Each line: id (stable across re-indexing), name, pack,
+width x height x depth, and the state and variants it comes in: what choosing needs. Triangles, colliders, file
+formats and related assets are in `afk show`; `-t`, `-c` and `--with` add the fact they filter by, and `--json`
+keeps everything. Then the rest of the loop:
 
 ```
 $ afk show b5c46cc9
@@ -67,10 +70,10 @@ b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m  6.4k tri  [glb]
   64% flat faces, halves 85% alike, 16 loose parts, 3 materials; ...; grey 66%, blue 21%, black 13%
 
 $ afk like b5c46cc9 -n 3
-# like b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m  6.4k tri  [glb]
- 89%  b7137d01  pickup_truck_armored  vehicles  2.7x2.0x5.5m  13.2k tri  [glb]
- 88%  259b8d7c  broken_car  vehicles  2.6x1.8x5.5m  5.4k tri  broken  [glb]  has: plain
- 88%  a1a3971e  stationwagon  vehicles  2.1x1.9x4.8m  1.2k tri  [glb]  has: 1 parts
+# like b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m
+ 89%  b7137d01  pickup_truck_armored  vehicles  2.7x2.0x5.5m
+ 88%  259b8d7c  broken_car  vehicles  2.6x1.8x5.5m  broken
+ 88%  a1a3971e  stationwagon  vehicles  2.1x1.9x4.8m
 
 $ afk sheet a955ac5d 4ea54fa7 0a47b60a b5c46cc9 -o set.png               # the picks side by side
 $ afk sheet a955ac5d 4ea54fa7 0a47b60a b5c46cc9 --to-scale -o scale.png  # one scale, a 1.8 m person
@@ -126,7 +129,7 @@ The words are searched just below names, and an `is:` line under a result says t
 ```
 $ afk find "shelter" -n 2
 # shelter: 1 match
-a955ac5d  tent  props  1.8x1.2x3.0m  784 tri  [glb]
+a955ac5d  tent  props  1.8x1.2x3.0m
   is: what: canvas ridge tent; use: prop; style: modern outdoor; ...
 ```
 
@@ -192,7 +195,7 @@ mattered little; afk took fewer calls than file tools.
 | `afk add FOLDER [--game]` | search a folder too (`--game`: a project that uses assets); also takes `.unitypackage` files |
 | `afk index [--names]` | read what changed; `--names` skips measuring |
 | `afk theme "pirate tavern"` | start a scene here: the packs that hold a theme (each word counts, fully by name or labels, less by how many of their things have it, more when few packs answer it), what each has and holds, the 4 packs that go with each, what sounds, UI and animations elsewhere have the words, and one sheet a row a pack of their look; `-n`, `-k KIND`, `--no-sheet` |
-| `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles, `-p PACK`, `--near PACK` (that pack's look first, then the packs that go with it, the rest marked `(other style)`; also on `sheet` and `like`), `-c` collider, `--with broken`, `-n`, `--sheet`, `--to-scale`, `--json` |
+| `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles (printed), `-p PACK`, `--near PACK` (that pack's things first, then the packs that go with it, then the packs of its style; only things named for what was asked move up, and the rest is marked `(other style)`; also on `sheet` and `like`), `-c` collider (printed), `--with broken` (printed), `-n`, `--sheet`, `--to-scale`, `--json` |
 | `afk score GOLD.tsv [--accept]` | a search benchmark: queries with the right answers, hit@5, recall@10 and MRR; against the kept base it says better or worse and exits 1 if it fell |
 | `afk like ID` | what looks, sounds or is shaped most like it |
 | `afk show ID...` | everything known, with full paths; `--paths` one line each |

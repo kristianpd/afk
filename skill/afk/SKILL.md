@@ -12,11 +12,11 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
 
 1. **Start with the theme.** `afk theme "pirate tavern"` names the packs that hold it, best first: why (`has:`
    each word, `(label)` from the pack's name or labels, `no:` what it lacks), what each `holds:`, `goes with:`
-   the packs nearest its look. Its `sheet: PATH` is one row a pack of its look: read it. Choose the pack whose
+   the packs nearest its look. Its first line, `sheet: PATH`, is one row a pack of its look: read it. Choose the pack whose
    look is the scene's. `find` ending with `a theme?` points here.
 2. **Ask all the roles at once near that pack and look at once.** Two or three words a role, split by commas:
-   `afk find "table, bench, barrel, lantern" --near PACK -k model -n 6 --sheet`: the pack's things first, then
-   those of the packs that go with it; `(other style)` marks the rest. Read the sheet (a role to a row, numbered
+   `afk find "table, bench, barrel, lantern" --near PACK -k model -n 6 --sheet`: what is named for the role in the
+   pack first, then in the packs that go with it, then in packs of its style; `(other style)` marks the rest. Read the sheet (a role to a row, numbered
    with name and size; the list under the results says which id). `-p PACK` only to stay strictly inside one.
 3. **Throw out wrong sizes.** Text: width x height x depth; sheet: the longest side (`-s 1..4` keeps that). Compare
    with the real thing (a tent 2-4 m long, a lantern 0.3 m, a door 2 m high); several times off is wrong.
@@ -28,8 +28,8 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    "none" when nothing fits rather than forcing a weak pick.
 6. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs.
 
-`afk show ID` says everything known of one asset. `--with broken|open|lit|...` keeps what also comes in that state.
-Sheets pick their own new file and print where; give `-o FILE.png` only to keep one somewhere.
+A line says what choosing needs; `afk show ID` all of it. `-t`, `-c`, `--with broken|open|lit|...` filter and print
+theirs. Sheets get a new file (`-o FILE.png` to keep one). Do not pipe afk through head or grep: the lines are short and the first is the sheet.
 
 ## By kind
 
