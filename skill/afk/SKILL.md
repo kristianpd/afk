@@ -54,6 +54,9 @@ Sheets pick their own new file and print where; give `-o FILE.png` only to keep 
 
 - Words a describer wrote for what a thing is are searched too, and an `is:` line under a result says them
   (what it is, its use, style, mood and look); `(described: ...)` marks a result found only through them.
+  Keep a set to one look by its `style:` and `look:` words, then confirm on the sheet.
+- Reading the sheet is one call and part of the answer, not an extra: in tests, the picks that went wrong
+  (a sword twice too long, a wall kit that clashed with the rest) were ones made from text alone.
 
 - Put every role in one `find --sheet`; each call can take many.
 - Use `-n` to keep lists short (`-n 6` per role is plenty once you know the pack).

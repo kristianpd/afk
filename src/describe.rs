@@ -25,6 +25,13 @@ Rules:
   - If the picture is unclear, say what: unclear rather than guess.
   - Never more than ~25 words per asset.
   - One line for each number; the words of a group's main asset also stand for its variants.
+  - A model drawn grey has no picture of its own: describe its shape and say look: untextured.
+  - Look at every sheet; never write words from the names alone.
+
+Which model, and how (measured on 36 assets, judged blind):
+  - A mid-size vision model on one sheet of 36 (the default) describes as well as one picture at a time,
+    at about a tenth of the calls. A larger model is no better; the smallest invents details.
+  - Call the describer by the model's name (--by NAME), so describers can be compared later.
 
 Example:
   0a1b2c3d\twhat: wooden barrel; also: cask, keg, container; use: prop; style: medieval fantasy; mood: -; look: clean wood, iron bands
