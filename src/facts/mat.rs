@@ -256,6 +256,8 @@ pub fn from_unity(text: &str) -> Result<Mat, String> {
         (None, Some(x)) if x >= 2.0 => Alpha::Blend,
         _ => Alpha::Solid,
     };
+    // a tint no one could see is a setting left over, unless a known shader blends with it
+    if m.base[3] <= 0.0 && (!known || !matches!(m.alpha, Alpha::Blend | Alpha::Add)) { m.base[3] = 1.0; }
     for x in &tex { if !x.1.is_empty() && !matches!(x.0.as_str(), "_MainTex" | "_BaseMap" | "_BumpMap" | "_MetallicGlossMap" | "_OcclusionMap" | "_EmissionMap") && ![&m.base_tex, &m.normal, &m.emit_tex].iter().any(|u| u.as_deref() == Some(&name(x))) { m.left.push(x.0.clone()); } }
     Ok(m)
 }
@@ -411,6 +413,14 @@ mod tests {
         assert_eq!(s(&[]), None);
     }
     pub const U: &str = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  serializedVersion: 6\n  m_Name: Crate\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n  m_ShaderKeywords: _EMISSION _NORMALMAP\n  m_SavedProperties:\n    serializedVersion: 3\n    m_TexEnvs:\n    - _BumpMap:\n        m_Texture: {fileID: 2800000, guid: 11111111111111111111111111111111, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: 22222222222222222222222222222222, type: 3}\n        m_Scale: {x: 2, y: 4}\n        m_Offset: {x: 0.5, y: 0.25}\n    - _MetallicGlossMap:\n        m_Texture: {fileID: 2800000, guid: 33333333333333333333333333333333, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    - _DetailMask:\n        m_Texture: {fileID: 0}\n    m_Floats:\n    - _BumpScale: 0.7\n    - _Cutoff: 0.3\n    - _Glossiness: 0.4\n    - _Mode: 1\n    m_Colors:\n    - _Color: {r: 1, g: 0.5, b: 0.25, a: 1}\n    - _EmissionColor: {r: 4, g: 2, b: 0, a: 1}\n";
+    #[test]
+    fn a_tint_no_one_could_see_is_ignored() {
+        let own = U.replace("{fileID: 46, guid: 0000000000000000f000000000000000, type: 0}", "{fileID: 4800000, guid: abcdefabcdefabcdefabcdefabcdefab, type: 3}").replace("_Color: {r: 1, g: 0.5, b: 0.25, a: 1}", "_Color: {r: 1, g: 1, b: 1, a: 0}");
+        assert_eq!(from_unity(&own).unwrap().base, [1.0; 4]);
+        // a known shader that blends keeps it
+        let blend = U.replace("- _Mode: 1", "- _Mode: 3").replace("a: 1}\n    - _EmissionColor", "a: 0}\n    - _EmissionColor");
+        assert_eq!(from_unity(&blend).unwrap().base[3], 0.0);
+    }
     #[test]
     fn unity_is_read_and_written() {
         let m = from_unity(U).unwrap();
