@@ -179,8 +179,29 @@ impl Rec {
 
 struct Group { src: usize, kind: &'static str, pack: String, name: String, files: Vec<usize>, col: bool, tex: u32 }
 
-fn pack_of(s: &Source, rel: &str) -> String {
-    if s.game { return s.name.clone(); }
+/// Folder names inside one pack, never the name of a pack in a folder of packs.
+const PACK_INSIDE: &[&str] = &["assets", "fbx", "obj", "gltf", "glb", "prefabs", "meshes", "mesh", "source", "sources", "misc", "base", "sprites", "scenes", "prefab", "texture", "model", "sound", "art", "content"];
+
+/// Whether a source is one pack (named after the source) or a folder of packs (named after their folders).
+/// One pack: it says so (PACK.md, project.godot), it holds assets at its top, it has one folder, or a folder in it is named for what it holds.
+fn one_pack(root: &Path, i: usize, files: &[File]) -> bool {
+    if ["PACK.md", "project.godot"].iter().any(|m| root.join(m).is_file()) { return true; }
+    let mut dirs: Vec<&str> = Vec::new();
+    for f in files.iter().filter(|f| f.src == i) {
+        match f.rel.split_once('/') {
+            None => return true,
+            Some((d, rest)) => {
+                // models/x.fbx is a pack's own folder; models/forest/x.fbx is a folder of packs sorted by kind
+                if !rest.contains('/') && words::KIND_DIRS.contains(&d.to_ascii_lowercase().as_str()) { return true; }
+                if !dirs.contains(&d) { dirs.push(d); }
+            }
+        }
+    }
+    (dirs.len() == 1 && !words::KIND_DIRS.contains(&dirs[0].to_ascii_lowercase().as_str())) || dirs.iter().any(|d| PACK_INSIDE.contains(&d.to_ascii_lowercase().as_str()))
+}
+
+fn pack_of(s: &Source, one: bool, rel: &str) -> String {
+    if s.game || one { return s.name.clone(); }
     let mut c = rel.split('/');
     let (a, b, third) = (c.next().unwrap_or(""), c.next(), c.next());
     match (b, third) {
@@ -191,6 +212,7 @@ fn pack_of(s: &Source, rel: &str) -> String {
 }
 
 fn group(src: &[Source], files: &[File]) -> Vec<Group> {
+    let one: Vec<bool> = src.iter().enumerate().map(|(i, s)| !s.game && one_pack(&s.path, i, files)).collect();
     let mut by: HashMap<String, usize> = HashMap::new();
     let mut out: Vec<Group> = Vec::new();
     let mut cols = Vec::new();
@@ -199,7 +221,7 @@ fn group(src: &[Source], files: &[File]) -> Vec<Group> {
         let e = ext(base).unwrap_or("").to_ascii_lowercase();
         let kind = kind_of(&f.rel, &e);
         let (name, col) = stem(base);
-        let pack = pack_of(&src[f.src], &f.rel);
+        let pack = pack_of(&src[f.src], one[f.src], &f.rel);
         // the builds of one model sit in different folders; same-named sounds and pictures in two folders are two things
         let place = if matches!(kind, "model" | "vfx") { "" } else { dir };
         let key = format!("{}\0{}\0{}\0{}\0{}", src[f.src].name, pack, kind, place, bare(&name));

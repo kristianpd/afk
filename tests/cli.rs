@@ -1406,3 +1406,33 @@ fn sheets_to_scale() {
     let o = b.ok(&["find", "guard tower, crate", "-k", "model", "--sheet", "--to-scale"]);
     named_png(&o, "sheet: ");
 }
+
+#[test]
+fn a_folder_that_is_one_pack_is_named_after_itself() {
+    let b = Box_::new("onepack");
+    let png = |c: u32| fixture::frame_png(16, 16, c);
+    // says so
+    b.put("marked/PACK.md", b"a pack");
+    b.put("marked/FBX/Things/Rock.png", &png(1));
+    b.put("marked/Textures/Ground.png", &png(2));
+    // one folder inside
+    b.put("lone/Big Sound Library/Ambience/Wind.png", &png(3));
+    b.put("lone/Big Sound Library/Doors/Creak.png", &png(4));
+    // folders named for what they hold
+    b.put("plain/FBX/Crane.png", &png(1));
+    b.put("plain/OBJ/Crane.png", &png(2));
+    b.put("plain/Textures/Vehicles/Bike.png", &png(3));
+    // its own models folder
+    b.put("own/Models/Mask.png", &png(4));
+    b.put("own/Textures/Mask_Tex.png", &png(5));
+    // a folder of packs stays a folder of packs, also when sorted by kind
+    b.put("many/forest/Tree.png", &png(1));
+    b.put("many/desert/Cactus.png", &png(2));
+    b.put("bykind/ui/hud-pack/Bar.png", &png(3));
+    b.put("bykind/ui/menu-pack/Button.png", &png(4));
+    for d in ["marked", "lone", "plain", "own", "many", "bykind"] { b.ok(&["add", b.dir.join(d).to_str().unwrap()]); }
+    b.ok(&["index"]);
+    let packs: Vec<String> = b.ok(&["packs"]).lines().filter_map(|l| l.split("  ").next()).map(|s| s.trim().to_string()).collect();
+    for p in ["marked", "lone", "plain", "own", "forest", "desert", "hud-pack", "menu-pack"] { assert!(packs.iter().any(|x| x == p), "{p} missing from {packs:?}"); }
+    for p in ["FBX", "OBJ", "Textures", "Models", "Big Sound Library", "many", "bykind", "ui"] { assert!(!packs.iter().any(|x| x == p), "{p} is not a pack: {packs:?}"); }
+}
