@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 struct Box_ { dir: PathBuf }
-impl Drop for Box_ { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+impl Drop for Box_ { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); let _ = std::fs::remove_dir_all(self.tmp()); } }
 impl Box_ {
     fn new(name: &str) -> Box_ {
         // two tests may share a name; they never share a folder
@@ -12,20 +12,25 @@ impl Box_ {
         let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("afk-cli-{name}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("game/.git")).unwrap();
-        Box_ { dir }
+        let b = Box_ { dir };
+        let _ = std::fs::remove_dir_all(b.tmp());
+        std::fs::create_dir_all(b.tmp()).unwrap();
+        b
     }
+    /// The temp folder afk is given: beside the box, so what is in the box is only what the test made.
+    fn tmp(&self) -> PathBuf { self.dir.with_extension("tmp") }
     fn put(&self, rel: &str, b: &[u8]) {
         let p = self.dir.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, b).unwrap();
     }
     fn afk(&self, args: &[&str]) -> (i32, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(args).env("AFK_HOME", self.dir.join("home")).current_dir(self.dir.join("game")).output().unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(args).env("AFK_HOME", self.dir.join("home")).env("TMPDIR", self.tmp()).current_dir(self.dir.join("game")).output().unwrap();
         (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
     }
     fn fed(&self, args: &[&str], input: &str) -> (i32, String) {
         use std::{io::Write, process::Stdio};
-        let mut c = Command::new(env!("CARGO_BIN_EXE_afk")).args(args).env("AFK_HOME", self.dir.join("home")).current_dir(self.dir.join("game"))
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk")).args(args).env("AFK_HOME", self.dir.join("home")).env("TMPDIR", self.tmp()).current_dir(self.dir.join("game"))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let _ = c.stdin.take().unwrap().write_all(input.as_bytes());
         let o = c.wait_with_output().unwrap();
@@ -362,7 +367,7 @@ fn sheets_show_sprites_and_boards_keep_picks() {
     assert!(std::fs::read(b.dir.join("game/s.png")).unwrap().starts_with(b"\x89PNG"));
     let o = b.ok(&["sheet", "-p", "hud", "-o", "p.png", "--on", "check"]);
     assert!(o.contains("Steel") && o.contains("Rust") && !o.contains("Zebra"), "{o}");
-    assert_eq!(b.afk(&["sheet", "frame"]).0, 2, "it asks where to write");
+    assert!(b.ok(&["sheet", "frame"]).contains("wrote "), "with no -o it picks its own file");
     assert_eq!(b.afk(&["sheet", "frame", "-o", "x.png", "--on", "purple"]).0, 2);
     let (steel, rust, zebra) = (b.id("steel frame"), b.id("rust frame"), b.id("zebra frame"));
     assert!(b.ok(&["show", &steel]).contains("borders left 6"));
@@ -1120,4 +1125,79 @@ fn a_package_is_added_found_and_got_with_only_what_it_needs() {
         let (c, o) = b.afk(&["add", "../cut.unitypackage", "--name", &format!("cut{cut}")]);
         assert!(c != 101 && !o.contains("panicked"), "{cut}: {o}");
     }
+}
+
+/// The file a line names after `say`, which must be absolute, in the temp folder unless -o said where, and a PNG.
+fn named_png(o: &str, say: &str) -> PathBuf {
+    let l = o.lines().find_map(|l| l.strip_prefix(say)).unwrap_or_else(|| panic!("no {say} line: {o}"));
+    let p = PathBuf::from(l);
+    assert!(p.is_absolute(), "{o}");
+    assert!(std::fs::read(&p).unwrap().starts_with(b"\x89PNG"), "{o}");
+    p
+}
+
+#[test]
+fn a_sheet_with_no_file_named_gets_its_own() {
+    let b = Box_::new("ownsheet");
+    b.library();
+    let (one, two) = (named_png(&b.ok(&["sheet", "guard tower", "-k", "model"]), "wrote "), named_png(&b.ok(&["sheet", "crate", "-k", "model"]), "wrote "));
+    assert_ne!(one, two, "two sheets never share a file");
+    for p in [&one, &two] { assert_eq!(p.parent().unwrap().canonicalize().unwrap(), b.tmp(), "{}", p.display()); }
+    let name = one.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("afk-sheet-") && name.ends_with(".png"), "{name}");
+    // -o still says where, and is said in full
+    let p = named_png(&b.ok(&["sheet", "crate", "-k", "model", "-o", "mine.png"]), "wrote ");
+    assert_eq!(p, b.dir.join("game/mine.png"));
+}
+
+#[test]
+fn find_with_a_sheet_says_and_draws_the_same_results() {
+    let b = Box_::new("findsheet");
+    b.library();
+    let plain = b.ok(&["find", "guard tower", "crate"]);
+    let o = b.ok(&["find", "guard tower", "crate", "--sheet"]);
+    assert!(o.starts_with(&plain), "the text results come first, as they are: {o}");
+    let p = named_png(&o, "sheet: ");
+    assert!(p.starts_with(b.tmp()), "{o}");
+    // numbered as a sheet of those ids would be, one question after the other
+    let (tower, crate_) = (b.id("guard tower"), b.id("crate"));
+    let list: Vec<&str> = o[plain.len()..].lines().filter(|l| l.starts_with("  ")).collect();
+    assert!(list[0].starts_with(&format!("  1  {tower}")) && list.iter().any(|l| l.contains(&crate_)), "{o}");
+    let ids: Vec<&str> = list.iter().map(|l| &l[5..13]).collect();
+    let mut args = vec!["sheet", "-o", "ids.png"];
+    args.extend(ids.iter().copied());
+    let again = b.ok(&args);
+    for (i, id) in ids.iter().enumerate() { assert!(again.contains(&format!("{:>3}  {id}", i + 1)), "{o}\n{again}"); }
+    // -S is short for it, -o says where
+    let p = named_png(&b.ok(&["find", "crate", "-S", "-o", "c.png"]), "sheet: ");
+    assert_eq!(p, b.dir.join("game/c.png"));
+    // a sheet of two questions is taller than of one with as many pictures: each starts its row under its label
+    let tall = |o: &str| { let b = std::fs::read(named_png(o, "sheet: ")).unwrap(); u32::from_be_bytes([b[20], b[21], b[22], b[23]]) };
+    let two = tall(&b.ok(&["find", "guard tower", "crate", "-k", "model", "-n", "1", "--sheet"]));
+    let one = tall(&b.ok(&["sheet", &tower, &crate_, "-o", "x.png"]).replace("wrote ", "sheet: "));
+    assert!(two > one, "{two} {one}");
+    assert_eq!(b.afk(&["find", "crate", "--sheet", "--json"]).0, 2);
+}
+
+#[test]
+fn paths_are_one_line_a_result() {
+    let b = Box_::new("paths");
+    b.library();
+    let (tower, crate_) = (b.id("guard tower"), b.id("crate"));
+    let lib = b.dir.join("lib").canonicalize().unwrap();
+    let check = |o: &str, want: &[&str]| {
+        let l: Vec<Vec<&str>> = o.lines().filter(|l| !l.starts_with("wrote ")).map(|l| l.split('\t').collect()).collect();
+        assert_eq!(l.len(), want.len(), "{o}");
+        for (i, (l, id)) in l.iter().zip(want).enumerate() {
+            assert_eq!((l.len(), l[0], l[1]), (3, (i + 1).to_string().as_str(), *id), "{o}");
+            assert!(Path::new(l[2]).is_absolute() && Path::new(l[2]).is_file() && Path::new(l[2]).starts_with(&lib), "{o}");
+        }
+    };
+    let o = b.ok(&["show", &tower, &crate_, "--paths"]);
+    check(&o, &[&tower, &crate_]);
+    let shown = b.ok(&["show", &tower]);
+    assert!(shown.lines().any(|l| l.trim() == o.lines().next().unwrap().split('\t').nth(2).unwrap()), "the main path, as show gives it: {shown}");
+    assert!(shown.contains(".fbx"));
+    check(&b.ok(&["find", "guard tower", "crate", "-n", "1", "--paths"]), &[&tower, &crate_]);
+    check(&b.ok(&["sheet", &tower, &crate_, "--paths"]), &[&tower, &crate_]);
 }

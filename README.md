@@ -29,6 +29,8 @@ afk migrate ~/OldUnityGame ~/new --to godot       # a whole project or .unitypac
 afk learn packs/castle/castle.unitypackage        # what its models wear, for a library that has only the models
 
 afk sheet "panel frame" "warning icon" -o s.png      # numbered pictures, and what each sprite can be used as
+afk find "army tent" "camp fire" --sheet          # the results and a sheet of them, a question to a row
+afk show 32859b9c 4f0b81aa --paths                # number, id and the file to import, one line each
 afk pick 2725cac9 a6e71ee6 --look hud --note panels   # this game's board for a look; afk board hud -o hud.png
 afk pick a6e71ee6 --look hud --border 12,8,12,8        # left,top,right,bottom in the original's pixels, where the guess is wrong
 afk pick --look hud - < picks.tsv                      # many at once: name, key, side, note, with tabs between

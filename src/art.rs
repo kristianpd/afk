@@ -317,13 +317,39 @@ impl Sprite {
     }
 }
 
-/// Five across, seven down, small letters: at this size a big B is easily read as an 8, and D as a 0.
-const FONT: [u64; 16] = [0o16212325312116, 0o04140404040416, 0o16210106102037, 0o36010116010136, 0o02061222370202, 0o37203601012116, 0o06102036212116, 0o37010204101010, 0o16212116212116, 0o16212117010214, 0o00001601172117, 0o20202631212136, 0o00001620202116, 0o01011523212117, 0o00001621372016, 0o06111034101010];
+/// Every printable ASCII letter, five across and seven down with two more for tails and the underscore, from the space on.
+/// Small letters stay small: at this size a big B is easily read as an 8, and D as a 0, so ids are written in small letters.
+const FONT: [u64; 95] = [
+    0o0, 0o40404040400040000, 0o121200000000000000, 0o121237123712120000, 0o41724160536040000, 0o303102041023030000, 0o142224102522150000, 0o40410000000000000,
+    0o20410101004020000, 0o100402020204100000, 0o425162504000000, 0o404370404000000, 0o14140410, 0o370000000000, 0o14140000, 0o10202041010200000,
+    0o162123253121160000, 0o41404040404160000, 0o162101020410370000, 0o360101160101360000, 0o20612223702020000, 0o372036010121160000, 0o61020362121160000, 0o370102041010100000,
+    0o162121162121160000, 0o162121170102140000, 0o1414001414000000, 0o1414001414041000, 0o20410201004020000, 0o37003700000000, 0o100402010204100000, 0o162101020400040000,
+    0o162101152525160000, 0o162121372121210000, 0o362121362121360000, 0o162120202021160000, 0o342221212122340000, 0o372020362020370000, 0o372020362020200000, 0o162120272121170000,
+    0o212121372121210000, 0o160404040404160000, 0o70202020222140000, 0o212224302422210000, 0o202020202020370000, 0o213325252121210000, 0o212131252321210000, 0o162121212121160000,
+    0o362121362020200000, 0o162121212522150000, 0o362121362422210000, 0o172020160101360000, 0o370404040404040000, 0o212121212121160000, 0o212121212112040000, 0o212121252525120000,
+    0o212112041221210000, 0o212112040404040000, 0o370102041020370000, 0o161010101010160000, 0o201010040202010000, 0o160202020202160000, 0o41221000000000000, 0o3700,
+    0o100400000000000000, 0o16011721170000, 0o202026312121360000, 0o16202021160000, 0o10115232121170000, 0o16213720160000, 0o61110341010100000, 0o17212121170116,
+    0o202026312121210000, 0o40014040404160000, 0o20006020202022214, 0o202022243024220000, 0o140404040404160000, 0o32252525250000, 0o26312121210000, 0o16212121160000,
+    0o36212121362020, 0o17212121170101, 0o26312020200000, 0o16201601360000, 0o101034101011060000, 0o21212123150000, 0o21212112040000, 0o21212525120000,
+    0o21120412210000, 0o21212121170116, 0o37020410370000, 0o20404100404020000, 0o40404040404040000, 0o100404020404100000, 0o10250200000000,
+];
+/// How wide a line of `s` is at scale `k`.
+fn wide(s: &str, k: usize) -> usize { s.chars().count() * 6 * k }
+/// Writes `s`; what the font lacks is written as a question mark.
 fn write(p: &mut Pic, x: usize, y: usize, s: &str, k: usize, c: Px) {
     for (i, ch) in s.chars().enumerate() {
-        let Some(d) = ch.to_digit(16) else { continue };
-        for r in 0..7 { for q in 0..5 { if FONT[d as usize] >> ((6 - r) * 6 + 4 - q) & 1 == 1 { p.fill(x + (i * 6 + q) * k, y + r * k, k, k, c); } } }
+        let d = FONT[(ch as usize).checked_sub(32).filter(|d| *d < FONT.len()).unwrap_or(31)];
+        for r in 0..9 { for q in 0..5 { if d >> ((8 - r) * 6 + 4 - q) & 1 == 1 { p.fill(x + (i * 6 + q) * k, y + r * k, k, k, c); } } }
     }
+}
+/// A name cut to `room` letters in the middle, so its start and its number stay.
+pub fn cut(s: &str, room: usize) -> String {
+    let c: Vec<char> = s.chars().collect();
+    if c.len() <= room { return s.into(); }
+    if room < 4 { return c[..room].iter().collect(); }
+    let tail = (room - 2) / 3;
+    let head = room - 2 - tail;
+    c[..head].iter().chain(['.', '.'].iter()).chain(c[c.len() - tail..].iter()).collect()
 }
 /// A texture made smaller, or a normal map turned to the other handedness; what was done is said.
 pub fn remade(p: Pic, side: Option<usize>, flip: bool, normal: bool) -> (Pic, Vec<String>) {
@@ -382,30 +408,69 @@ fn behind(p: &Pic) -> Px {
 }
 const BACKS: [Px; 3] = [[38, 42, 46, 255], [112, 116, 112, 255], [224, 224, 220, 255]];
 /// How many tiles make a sheet no reader has to shrink: about 1560 a side.
-pub fn page(cell: usize) -> (usize, usize) { ((PAGE / (cell + 6)).max(1), (PAGE / (cell + 24)).max(1)) }
+pub fn page(cell: usize) -> (usize, usize) { ((PAGE / (cell + GAP)).max(1), (PAGE / (cell + TOP + NAME + GAP)).max(1)) }
 const PAGE: usize = 1560;
-/// Numbered tiles on one picture. Labels are black on white, which reads right at the smallest size. `back` is a plain colour, or a picture each tile is drawn over.
-pub fn sheet(tiles: &[(String, Option<Pic>, bool)], cell: usize, cols: usize, back: &Back) -> Pic {
-    let (gap, strip) = (6, 18);
+const GAP: usize = 6;
+/// Above a picture its number and size, under it its name, above a question's first row the question.
+const TOP: usize = 18;
+const NAME: usize = 12;
+const BAND: usize = 20;
+/// One picture on a sheet. `as_is`: drawn no larger than it is.
+pub struct Tile { pub name: String, pub size: String, pub pic: Option<Pic>, pub as_is: bool }
+/// Where each tile and each question's label go, and how tall the sheet is. `groups`: the tile each question starts at, and the question.
+/// Where each tile goes, where each label goes (its top and its words), and how tall it all is.
+type Layout<'a> = (Vec<(usize, usize)>, Vec<(usize, &'a str)>, usize);
+fn layout(n: usize, groups: &[(usize, String)], cell: usize, cols: usize) -> Layout<'_> {
+    let (mut at, mut labels, mut y, mut col) = (Vec::with_capacity(n), Vec::new(), GAP, 0);
+    let row = cell + TOP + NAME + GAP;
+    for i in 0..n {
+        if let Some((_, q)) = groups.iter().find(|g| g.0 == i) {
+            if col > 0 { y += row; col = 0; }
+            labels.push((y, q.as_str()));
+            y += BAND;
+        } else if col == cols { y += row; col = 0; }
+        at.push((GAP + col * (cell + GAP), y));
+        col += 1;
+    }
+    (at, labels, if n == 0 { GAP } else { y + row })
+}
+/// How many of these tiles fit on one sheet: a question starts a row, under its label.
+pub fn fits(n: usize, groups: &[(usize, String)], cell: usize) -> usize {
+    let (cols, rows) = page(cell);
+    let most = GAP + rows * (cell + TOP + NAME + GAP);
+    (1..=n).rev().find(|k| layout(*k, groups, cell, cols).2 <= most).unwrap_or(n.min(1))
+}
+/// Numbered tiles on one picture, with each one's name and size. Labels are black on white, which reads right at the smallest size. `back` is a plain colour, or a picture each tile is drawn over.
+pub fn sheet(tiles: &[Tile], groups: &[(usize, String)], cell: usize, cols: usize, back: &Back) -> Pic {
+    let gap = GAP;
     let cols = cols.min(tiles.len()).max(1);
-    let rows = tiles.len().div_ceil(cols);
-    let mut o = Pic::new(cols * (cell + gap) + gap, rows * (cell + strip + gap) + gap, [255, 255, 255, 255]);
-    for (i, (id, p, as_is)) in tiles.iter().enumerate() {
-        let (x, y) = (gap + i % cols * (cell + gap), gap + i / cols * (cell + strip + gap));
+    let (at, labels, h) = layout(tiles.len(), groups, cell, cols);
+    let mut o = Pic::new(cols * (cell + gap) + gap, h, [255, 255, 255, 255]);
+    let black = [0, 0, 0, 255];
+    for (y, q) in labels {
+        o.fill(gap, y, o.w - 2 * gap, BAND - 2, [214, 222, 236, 255]);
+        let room = (o.w - 2 * gap - 8) / 12;
+        write(&mut o, gap + 4, y + 2, &cut(q, room), 2, black);
+    }
+    for (i, (t, (x, y))) in tiles.iter().zip(at).enumerate() {
+        let strip = TOP;
         match back {
             Back::Plain(c) => o.fill(x, y + strip, cell, cell, *c),
-            Back::Auto => o.fill(x, y + strip, cell, cell, p.as_ref().map(behind).unwrap_or(BACKS[0])),
+            Back::Auto => o.fill(x, y + strip, cell, cell, t.pic.as_ref().map(behind).unwrap_or(BACKS[0])),
             Back::Check => for j in 0..cell { for k in 0..cell { let c = if (j / 12 + k / 12) % 2 == 0 { 70 } else { 110 }; o.px[(y + strip + j) * o.w + x + k] = [c, c, c, 255]; } },
             Back::Pic(b) => for j in 0..cell { for k in 0..cell { let q = b.px[(j + b.h.saturating_sub(cell) / 2) % b.h * b.w + (k + b.w.saturating_sub(cell) / 2) % b.w]; o.px[(y + strip + j) * o.w + x + k] = [q[0], q[1], q[2], 255]; } },
         }
         let n = (i + 1).to_string();
-        write(&mut o, x + 2, y + 2, &n, 2, [0, 0, 0, 255]);
-        // a narrow tile has room for its number alone, which the list goes by
-        if x + 12 + n.len() * 12 + id.len() * 12 <= x + cell + gap { write(&mut o, x + 12 + n.len() * 12, y + 2, id, 2, [0, 0, 0, 255]); }
-        if let Some(p) = p {
+        write(&mut o, x + 2, y + 2, &n, 2, black);
+        // the size at the right: large if there is room beside the number, else small, else not at all
+        let room = cell.saturating_sub(wide(&n, 2) + 8);
+        if wide(&t.size, 2) <= room { write(&mut o, x + cell - wide(&t.size, 2), y + 2, &t.size, 2, black); }
+        else if wide(&t.size, 1) <= room { write(&mut o, x + cell - wide(&t.size, 1), y + 6, &t.size, 1, black); }
+        write(&mut o, x + 1, y + strip + cell + 1, &cut(&t.name, cell / 6), 1, black);
+        if let Some(p) = &t.pic {
             let room = cell - 12;
             // small things may be drawn twice as large, never more, so sizes can still be compared a little
-            let q = if !as_is && p.w * 2 <= room && p.h * 2 <= room { p.fit(p.w * 2, p.h * 2) } else { p.fit(room.min(p.w), room.min(p.h)) };
+            let q = if !t.as_is && p.w * 2 <= room && p.h * 2 <= room { p.fit(p.w * 2, p.h * 2) } else { p.fit(room.min(p.w), room.min(p.h)) };
             o.over(&q, x + (cell - q.w) / 2, y + strip + (cell - q.h) / 2);
         }
     }
@@ -508,12 +573,46 @@ mod tests {
     }
     #[test]
     fn sheets_hold_every_tile() {
-        let t: Vec<(String, Option<Pic>)> = (0..5).map(|i| (format!("{i:08x}"), if i == 3 { None } else { Some(panel()) })).collect();
-        let s = sheet(&t.into_iter().map(|(a, b)| (a, b, false)).collect::<Vec<_>>(), 100, 3, &Back::Plain([0, 0, 0, 255]));
-        assert_eq!((s.w, s.h), (3 * 106 + 6, 2 * 124 + 6));
+        let t: Vec<Tile> = (0..5).map(|i| Tile { name: format!("T{i}"), size: String::new(), pic: if i == 3 { None } else { Some(panel()) }, as_is: false }).collect();
+        let s = sheet(&t, &[], 100, 3, &Back::Plain([0, 0, 0, 255]));
+        let row = 100 + TOP + NAME + GAP;
+        assert_eq!((s.w, s.h), (3 * 106 + 6, 2 * row + 6));
         // the middle of the first tile is the white panel, of the fourth (no picture) the back
         assert_eq!(s.px[(6 + 18 + 50) * s.w + 56], [255, 255, 255, 255]);
-        assert_eq!(s.px[(6 + 124 + 18 + 50) * s.w + 56], [0, 0, 0, 255]);
+        assert_eq!(s.px[(6 + row + 18 + 50) * s.w + 56], [0, 0, 0, 255]);
+    }
+    fn ink(p: &Pic, x: usize, y: usize, w: usize, h: usize) -> usize { (y..y + h).map(|j| (x..x + w).filter(|i| p.px[j * p.w + i] == [0, 0, 0, 255]).count()).sum() }
+    #[test]
+    fn tiles_say_their_name_and_size() {
+        let t = |name: &str, size: &str| Tile { name: name.into(), size: size.into(), pic: None, as_is: false };
+        let s = sheet(&[t("Tent", "3.2m"), t("", "")], &[], 100, 2, &Back::Plain([255, 255, 255, 255]));
+        // the name under the picture, the size at the right above it; a tile with neither has only its number
+        assert!(ink(&s, 6, 6 + TOP + 100, 100, NAME) > 20);
+        assert!(ink(&s, 6 + 50, 6, 50, TOP) > 20);
+        assert_eq!(ink(&s, 112, 6 + TOP + 100, 100, NAME), 0);
+        assert_eq!(ink(&s, 112 + 50, 6, 50, TOP), 0);
+        // every letter that is asked for is drawn, and differs from the next
+        let g: Vec<u64> = (32u8..127).map(|c| FONT[c as usize - 32]).collect();
+        assert!(g[1..].iter().all(|d| *d != 0) && (1..g.len()).all(|i| !g[..i].contains(&g[i])));
+        assert_eq!(cut("SPR_Frame_Steel_Large_01", 12), "SPR_Fra.._01");
+        assert_eq!(cut("Tent", 12), "Tent");
+    }
+    #[test]
+    fn each_question_starts_a_row_under_its_label() {
+        let t = || Tile { name: "x".into(), size: String::new(), pic: None, as_is: false };
+        let g = vec![(0, "tent".to_string()), (2, "campfire".to_string())];
+        let s = sheet(&(0..3).map(|_| t()).collect::<Vec<_>>(), &g, 100, 9, &Back::Plain([0, 0, 0, 255]));
+        let row = 100 + TOP + NAME + GAP;
+        // two rows of tiles, each under a label band, though all three would fit on one
+        assert_eq!((s.w, s.h), (3 * 106 + 6, 6 + 2 * (BAND + row)));
+        assert!(ink(&s, 6, 6, 200, BAND) > 20 && ink(&s, 6, 6 + BAND + row, 200, BAND) > 20);
+        // the third tile is first in the second row
+        assert_eq!(s.px[(6 + 2 * BAND + row + TOP + 50) * s.w + 56], [0, 0, 0, 255]);
+        assert_eq!(s.px[(6 + BAND + TOP + 50) * s.w + 106 + 106 + 56], [255, 255, 255, 255]);
+        // what fits on a page counts the labels
+        let (c, r) = page(160);
+        assert_eq!(fits(1000, &[], 160), c * r);
+        assert!(fits(1000, &[(0, "a".into()), (1, "b".into())], 160) < c * r);
     }
     #[test]
     fn each_tile_stands_out_from_its_back() {
@@ -523,9 +622,9 @@ mod tests {
         let mut car = of([250, 250, 250, 255]);
         car.fill(10, 22, 20, 8, [20, 20, 20, 255]);
         assert_eq!(behind(&car), BACKS[1]);
-        let s = sheet(&[("00000000".into(), Some(of([10, 10, 10, 255])), false)], 100, 1, &Back::Auto);
+        let s = sheet(&[Tile { name: String::new(), size: String::new(), pic: Some(of([10, 10, 10, 255])), as_is: false }], &[], 100, 1, &Back::Auto);
         assert_eq!((s.px[0], s.px[30 * s.w + 10]), ([255, 255, 255, 255], BACKS[2]));
-        for cell in [48, 160, 512] { let (c, r) = page(cell); assert!(c * (cell + 6) + 6 <= 1568 && r * (cell + 24) + 6 <= 1568); }
+        for cell in [48, 160, 512] { let (c, r) = page(cell); assert!(c * (cell + 6) + 6 <= 1568 && r * (cell + TOP + NAME + GAP) + 6 <= 1568); }
     }
     #[test]
     fn an_uneven_frame_has_a_hole_and_borders_to_check() {

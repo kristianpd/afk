@@ -10,25 +10,30 @@ It cannot know style or mood. You judge those, and only pictures show them.
 
 ## The loop
 
-1. **Ask all the roles at once, in two or three words each.**
-   `afk find "tent" "campfire" "bedroll" "lantern" -k model`
-   Synonyms are already covered. Try another word only when a role finds nothing or only near misses
+1. **Ask all the roles at once and look at once.** Two or three words a role, each in quotes:
+   `afk find "army tent" "camp fire" "bed roll" "oil lantern" -k model -n 6 --sheet`
+   One call prints the text results and draws them on one sheet, a role to a row, each picture numbered
+   with its name and size; the last line, `sheet: PATH`, is the picture. Read it.
+   Single words in a row (`"tent" "lantern"`) are read as one question; give each role two words, or use
+   `afk sheet "tent" "lantern"`, which takes every word as its own question.
+   Synonyms are already covered. Try other words only when a role finds nothing or only near misses
    (the lines after "-- these do not").
-2. **Throw out wrong sizes from the text.** Each line gives width x height x depth in metres. Compare with
+2. **Throw out wrong sizes.** The text gives width x height x depth, the sheet the longest side. Compare with
    the real thing (a tent 2-4 m long, a campfire about 1 m, a lantern 0.3 m, a door 2 m high). `-s 1..4`
    keeps only that longest side. A model several times too big or too small is wrong, however good its name.
 3. **Find the pack that holds the set.** A set must look like one style: one pack, or packs from one
    family. Note which packs come up for most roles, then search inside one with `-p PACK`
    (`afk packs WORDS` and `afk list PACK WORDS` show what a pack holds).
-4. **Look before you pick. Always.** A name does not show the style, the colours or whether the thing is
-   what it says (a "Bar" may be a cable, a "Frame" a decoration, an "Axe" a hammer).
-   `afk sheet "tent" "campfire" -k model -p PACK -n 8 -o /tmp/afk-1.png`, then Read the PNG.
-   One sheet shows up to 36 numbered pictures: one sheet is cheaper than any amount of guessing.
-   Never pick a model, sprite, texture, material or UI piece you have not seen on a sheet.
-5. **Check the set side by side.** Before answering, draw your picks together:
-   `afk sheet ID ID ID ... -o /tmp/afk-set.png`. Do they match in colour, detail and scale? Swap the odd one out.
-6. **Answer with full paths** from `afk show ID`. `afk like ID` finds more in the same look.
-   Say "none" when nothing fits rather than forcing a weak pick.
+4. **Choose on the picture, from 4-6 candidates a role.** A name does not show the style, the colours or
+   whether the thing is what it says (a "Bar" may be a cable, a "Frame" a decoration, an "Axe" a hammer).
+   Do not pick from the text and then look to confirm: draw the candidates (`-p PACK -n 6 --sheet`) and
+   choose between them by number. Never pick a model, sprite, texture, material or UI piece you have not seen.
+5. **Check the set side by side.** Draw your picks together: `afk sheet ID ID ID ...`. Do they match in
+   colour, detail and scale? Swap the odd one out.
+6. **Answer with `afk show ID ID ID --paths`**: one line a pick, number, id and the file to import.
+   `afk like ID` finds more in the same look. Say "none" when nothing fits rather than forcing a weak pick.
+
+Sheets pick their own new file and print where; give `-o FILE.png` only to keep one somewhere.
 
 ## By kind
 
@@ -47,6 +52,6 @@ It cannot know style or mood. You judge those, and only pictures show them.
 
 ## Cheap habits
 
-- Put several questions in one `find` or one `sheet`; each call can take many.
+- Put every role in one `find --sheet`; each call can take many.
 - Use `-n` to keep lists short (`-n 6` per role is plenty once you know the pack).
-- Read the facts line before drawing; draw only what survived the size and pack checks.
+- Once the pack is known, one more `find -p PACK --sheet` for the roles still open is usually the last look.
