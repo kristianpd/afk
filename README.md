@@ -1,102 +1,215 @@
 # afk, the asset finder kit
 
-Finds game assets in folders you already have, from the command line, fast enough for an agent to ask
-ten questions at once. It reads names, real sizes, triangle counts, colliders and sound lengths straight
-from the files. No server, no account, no engine, no model in the loop. Nothing in an asset file is run,
-and your libraries are never written to.
+<img src="docs/sheet-find.png" alt="A numbered sheet from afk find: a tent, a fire hydrant and a bonfire for 'fire', bags, and pickup trucks, each with its size in metres" width="250" align="right">
+
+afk is a fast command-line index of a game-asset library (models, sprites, UI, textures, materials,
+sounds, animations, effects) built for AI agents. It measures what file names cannot say (size in
+metres, triangles, colours, shape, loudness, length, looping) and draws numbered picture sheets an
+agent can look at in one call.
+
+The sheet on the right is one call: `afk find "tent, fire, backpack, pickup truck" -k model -n 4 --sheet`.
+A row per question, a number per picture, the longest side above it. Note number 2: a "fire" hydrant.
+
+## Why
+
+Agents pick assets by file name, and file names are often wrong: a "Bar" is a cable, an "Axe" is a
+hammer, a model is saved 100 times too small. Opening files one by one to check is slow and costs a
+picture per file. afk gives an agent three things instead:
+
+- **search** over names, folders, measured facts and (optionally) descriptions, with synonyms;
+- **facts** in one short text line per asset, so wrong sizes and wrong kinds are thrown out before looking;
+- **cheap pictures**: one numbered sheet holds up to 36 assets.
+
+No server, no account, no engine and no model in the loop. Nothing in an asset file is run, and
+libraries are never written to.
+
+## Quick start
 
 ```
 cargo install --path .
-afk add ~/Assets                     # a library; pack folders inside are found by themselves
-afk add ~/dev/mygame --game          # a game: what it already uses is marked
-afk add Downloads/*.unitypackage     # packages unpacked into afk's own folder, a pack each; shared files kept once
-afk index                            # searchable by name at once, then measured; safe to stop and rerun
-
-afk find "guard tower, sandbag wall, burnt truck"   # a question between commas
-afk find "warehouse" -k model -s 15..40 -c        # 15 to 40 m, with a collider
-afk find "tiling bumpy brick" -k texture          # what files look and sound like is measured, so it can be asked for
-afk find "truck" --with broken       # only those that also come burnt, wrecked, destroyed...
-afk find -k vfx                      # what there is of a kind
-afk like 32859b9c                    # what looks, sounds or is shaped most like it
-afk list castle-pack walls           # browse a pack, variants folded together; --from 151 goes on
-afk show 32859b9c
-afk get 32859b9c art/towers          # the file, what it needs, and a credit line
-afk get 32859b9c art --related       # with its wreck, its open lid, its wheels
-afk get 32859b9c art --for godot     # made ready for an engine, saying what was lost (unity, unreal, gltf); experimental
-                                     # a Unity prefab becomes a Godot scene with only the files it uses
-afk get 4f0b81aa sfx --mono --rate 22050 --trim --level -18
-afk migrate ~/OldUnityGame ~/new --to godot       # a whole project or .unitypackage; experimental
-afk learn packs/castle/castle.unitypackage        # what its models wear, for a library that has only the models
-
-afk sheet "panel frame" "warning icon" -o s.png      # numbered pictures, and what each sprite can be used as
-afk find "army tent, camp fire" --sheet          # the results and a sheet of them, a question to a row
-afk sheet 32859b9c 4f0b81aa --to-scale           # models at one scale on one ground line, a 1.8 m person beside them
-afk describe help                                 # any model writes what things are (todo, look, add); find searches it, is: says it
-afk show 32859b9c 4f0b81aa --paths                # number, id and the file to import, one line each
-afk pick 2725cac9 a6e71ee6 --look hud --note panels   # this game's board for a look; afk board hud -o hud.png
-afk pick a6e71ee6 --look hud --border 12,8,12,8        # left,top,right,bottom in the original's pixels, where the guess is wrong
-afk pick --look hud - < picks.tsv                      # many at once: name, key, side, note, with tabs between
-afk get --look hud art --side 128                      # a whole look, cut, made small, with sprites.json for the borders
-afk collider 32859b9c --godot tower.tscn              # a few simple shapes; --still for what never moves
+afk add ~/Assets          # a library; the pack folders inside are found by themselves
+afk index                 # searchable by name at once, then measured; safe to stop and rerun
 ```
 
-One line a result: id, name, pack, width x height x depth, triangles, colliders, `twin` (an intact and a
-broken version exist), variants, builds (`[tscn only]`: an engine's scene and no mesh file), what it also comes as, and
-the games that already use it. The line above says how many match every word (`12 match`). Where none do, it shows the
-closest, says what each lacks (`no drop`) or has instead (`cave for cavern`), and exits with 1. `-p` takes a pack's full
-name or words of it. `afk help` is short; `afk help all` has the rest.
+Ask for every role at once, a question between commas:
 
-## What it knows
+```
+$ afk find "tent, fire, backpack, pickup truck" -k model -n 4 --sheet
+# tent: 1 match
+a955ac5d  tent  props  1.8x1.2x3.0m  784 tri  [glb]
 
-| | |
-|---|---|
-| Models: size, triangles, colliders, LODs, named parts, what they stand beside in demo scenes | `.fbx` (binary), `.glb` `.gltf`, `.tscn` with its mesh resources, `.obj`, Unity's `.prefab` and `.unity` as Unity builds them (text files) |
-| Models: boxy, thin, rounded, symmetric, modular, person-sized, colours, glass, glowing, rigged, humanoid | the same files, from their triangles and painted colours |
-| Materials: rough, satin, shiny, bumpy, deep, metallic, see-through, glowing, tiling, colours | `.mat` `.tres`, from their numbers and their maps' pixels |
-| Textures: role (colour, normal, roughness, mask), tiling, palette, busy or plain, colours, how bumpy or shiny a map is | `.png` `.tga` |
-| Sprites: stretch borders, tintable or not, the drawn box | `.png`, by `sheet` and `show` |
-| Sounds: loudness, length, pitch, deep to bright, noisy or tonal, punchy, swelling, steady, hits, loops, mono or stereo, keywords in the file | `.wav` (length alone: `.ogg` `.flac`) |
-| Animations: length, looping, how far and which way they go, standing, crouched, lying, airborne, calm or energetic | clips in `.fbx` and glTF |
-| Collision shapes, volume, centre of mass | by `collider` |
-| Name only | `.uasset` `.blend` `.mp3` `.psd` fonts and the rest |
+# fire: 2 match
+95be112d  fire_hydrant  props  0.5x0.8x0.4m  976 tri  [glb]
+4ea54fa7  bonfire  props  0.9x1.0x0.9m  704 tri  [glb]
 
-**What a model wears** is read from the model, else from a material list its pack ships, else from what `afk learn` read in
-the pack's Unity package: many models name a working file that was never shipped. `colours unknown` means none of them
-told, and nothing is guessed. `learn` unpacks nothing, keeps a list in `worn/`, and the next `afk index` measures that pack again.
+# backpack: 1 match
+0a47b60a  backpack  props  0.6x0.6x0.3m  1.7k tri  [glb]
+-- these do not:
+614a46bd  duffel_bag  props  0.8x0.3x0.3m  1.8k tri  [glb]  (bag for backpack)
 
-Nothing is asked of a model: these are measurements with thresholds, kept as words (`tags`) and as a 32-byte
-print that `like` compares. `show` gives the numbers behind them.
+# pickup truck: 2 match
+b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m  6.4k tri  [glb]
+b7137d01  pickup_truck_armored  vehicles  2.7x2.0x5.5m  13.2k tri  [glb]
+...
+  1  a955ac5d  tent  symmetric olive grey; 38% flat faces, halves 93% alike, 19 loose parts, ...
+sheet: /tmp/afk-sheet-39919-0.png
+```
 
-**Related assets.** One thing in its states (whole, damaged, burnt, open, empty, snowy; a button hovered and pressed; a
-sound's start, loop and end) and a thing with its parts are linked within a pack. `show` lists each link, and how it was
-found when that was not by name alone: by name and size, by shape (a wreck on the same ground with the same skin), or by
-what a file holds. What is found other than by name is a good guess, not a fact.
+Each line: id (stable across re-indexing), name, pack, width x height x depth, triangles, and what else is
+known. Then the rest of the loop:
 
-**One copy.** Libraries stay as they are. `get` copies a file, `get --for` and `migrate` build another engine's version when
-it is asked for, and say what came over exactly, what is close, and what was left behind. A file that is already that
-engine's own is copied byte for byte with what it refers to. Scenes are carried from Unity to Godot only.
+```
+$ afk show b5c46cc9
+b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m  6.4k tri  [glb]
+  .../vehicles/pickup_truck.glb
+  tags: symmetric grey blue car-sized head-high
+  parts: back wheels, front wheel l, front wheel r
+  64% flat faces, halves 85% alike, 16 loose parts, 3 materials; ...; grey 66%, blue 21%, black 13%
 
-Builds of one model in one pack (`.fbx` + `.prefab` + `.tscn`) are one asset. `_01 _02 _03` are variants
-of one design and take one line. The same file shipped in several packs is listed once.
-Files are often saved a hundred times too small. Such a model is marked `x100?` (or `x0.01?`) by what its name
-measures in other packs, and `-s` uses the corrected size; `scale?` means its pack has some and this one is unclear.
+$ afk like b5c46cc9 -n 3
+# like b5c46cc9  pickup_truck  vehicles  2.3x1.9x5.2m  6.4k tri  [glb]
+ 89%  b7137d01  pickup_truck_armored  vehicles  2.7x2.0x5.5m  13.2k tri  [glb]
+ 88%  259b8d7c  broken_car  vehicles  2.6x1.8x5.5m  5.4k tri  broken twin  [glb]  has: plain
+ 88%  a1a3971e  stationwagon  vehicles  2.1x1.9x4.8m  1.2k tri  [glb]  has: 1 parts
 
-## Files
+$ afk sheet a955ac5d 4ea54fa7 0a47b60a b5c46cc9 -o set.png               # the picks side by side
+$ afk sheet a955ac5d 4ea54fa7 0a47b60a b5c46cc9 --to-scale -o scale.png  # one scale, a 1.8 m person
+$ afk get b5c46cc9 art/vehicles                                         # the file, what it needs, a credit line
+```
 
-`$AFK_HOME`, else `~/.afk`:
+<img src="docs/sheet-set.png" alt="The four picks side by side" width="250"> <img src="docs/sheet-to-scale.png" alt="The same four at one scale, with a 1.8 m person beside the tent" width="250">
 
-- `index.tsv`: one asset a line with every fact. `afk where` prints its path. Made for grep.
-- `index.bin`: the word index a search maps into memory. `packs.tsv`, `facts.tsv`: working files.
-- `sources.tsv`, `labels.tsv` (`afk label`), `synonyms.txt` (yours: one group of words a line).
+## Principles
 
-In a game, `.afk/log.tsv` holds what it rejected, wanted and picked. Commit it. A folder with a `.afkignore` file is skipped.
-
-## Why not a database
-
-Two million assets: a search takes 13 to 20 ms from start to exit (87 ms when a word is on nearly every
-asset). SQLite FTS5 on the same records can be faster when every word must match exactly (0 to 33 ms, 87 worst,
-query alone) and is slower at worst for the looser matching used here (5 to 59 ms, 425 worst), with a larger file.
+- **Generic.** afk knows file formats, not stores, vendors or packs. Packs are folders.
+- **Two small dependencies**: `miniz_oxide` and `ruzstd`, for compressed data inside files.
+- **Files are untrusted.** Readers return an error on damage and never panic, run anything, or allocate by an unchecked length.
+- **Fast.** A search stays under 50 ms, tested at two million assets.
+- **Text first, pictures on demand.** Every answer is short lines an agent can read; a sheet is drawn only when asked.
+- **Deterministic.** The same library gives the same ids, facts and sheets.
 
 ## For agents
 
-`skill/afk/SKILL.md` is a skill that teaches an agent to pick assets with afk: small questions, sizes first, one pack, and always a sheet before a pick. Copy the `skill/afk` folder into an agent's skills folder (for Claude Code, `~/.claude/skills/` or a project's `.claude/skills/`).
+`skill/afk/SKILL.md` teaches an agent to pick assets with afk. For Claude Code, copy the folder:
+
+```
+mkdir -p ~/.claude/skills && cp -r skill/afk ~/.claude/skills/afk
+```
+
+(or into a project's `.claude/skills/`). The loop it teaches:
+
+1. **Ask all roles at once** in one `find --sheet`, two or three words a role.
+2. **Cut by size.** Compare each line's metres with the real thing; `-s 1..4` keeps only that longest side.
+3. **Find the pack** that comes up for most roles, and search inside it with `-p PACK`.
+4. **Look at the sheet** and choose by number. Never pick what has not been seen.
+5. **Check the set side by side** with `afk sheet ID ID ID`, and swap the odd one out.
+
+**Sheets.** Pictures are numbered, with the name under each and the longest side above. One sheet of up to
+36 assets costs about as much as two single pictures, so looking at candidates is cheap. Too many for one
+sheet go on several, each saying which numbers it holds.
+
+## Bring your own describer
+
+Measurements cannot say style, mood or what a thing really is. Any vision model can, and afk keeps what it says:
+
+```
+afk describe help                        # the format and the loop, to hand to the model
+afk describe todo -n 36 --by NAME        # a sheet of what has no words yet, and a line per number
+afk describe add words.tsv --by NAME     # id TAB words, one asset a line
+```
+
+The words are searched just below names, and an `is:` line under a result says them:
+
+```
+$ afk find "shelter" -n 2
+# shelter: 1 match
+a955ac5d  tent  props  1.8x1.2x3.0m  784 tri  [glb]  (described: also: camp, shelter, bivouac)
+  is: what: canvas ridge tent; also: camp, shelter, bivouac; use: prop; style: modern outdoor; ...
+```
+
+Several describers are kept side by side; `--words NAME` or `AFK_WORDS=NAME` chooses whose words are
+searched, `AFK_WORDS=none` searches none.
+
+## Benchmarks
+
+Libraries: a commercial library of about 170 low-poly packs (~100k assets), and a test library of
+18 packs (34k assets).
+
+| | |
+|---|---|
+| `find`, 102k assets, no descriptions | 9-13 ms warm |
+| `find`, 100k assets described | 15-23 ms warm |
+| storing 100k descriptions | 2 s |
+| indexing the 34k-asset test library, facts cached | 16 s |
+
+**Describing.** 36 mixed assets described, then scored by a blind judge (out of 180) and counted for
+invented details:
+
+| Describer | Score | Invented |
+|---|---|---|
+| mid-size model, sheets of 9 | 179 | 0 |
+| mid-size model, one sheet of 36 | 178 | 1 |
+| large model, one sheet of 36 | 177 | 1 |
+| mid-size model, one picture per call | 175 | 1 |
+| small model | 162-166 | 4-5 |
+
+Sheets lose nothing and take about ten times fewer calls (4 calls against 39).
+A mid-size model is the sweet spot; the smallest invents details.
+
+**Picking.** An agent was given three broad game ideas and asked to pick a set of assets for each; 15
+runs, graded blind. Coverage of the roles asked for, quality of the picks, whether the set keeps one
+look (0-2), and tool calls:
+
+| Setup | Coverage | Pick quality | One look | Calls |
+|---|---|---|---|---|
+| plain file tools | 89% | 85% | 1.7 | 13 |
+| afk, no descriptions | 89% | 91% | 1.0 | 8 |
+| afk, described by a small model | 83% | 95% | 2.0 | 9 |
+| afk, described by a mid-size model | 98% | 91% | 1.3 | 9 |
+| afk, described by a large model | 86% | 93% | 2.0 | 10 |
+
+This is a small sample (three prompts per setup). With plain file tools several picks were paths that
+did not exist. Descriptions mainly improved pick accuracy and keeping one look; which model described
+mattered little; afk took fewer calls than file tools.
+
+## Commands
+
+`afk help` is short; `afk help all` has every flag.
+
+| Command | What it does |
+|---|---|
+| `afk add FOLDER [--game]` | search a folder too (`--game`: a project that uses assets); also takes `.unitypackage` files |
+| `afk index [--names]` | read what changed; `--names` skips measuring |
+| `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles, `-p PACK`, `-c` collider, `--with broken`, `-n`, `--sheet`, `--to-scale`, `--paths`, `--json` |
+| `afk like ID` | what looks, sounds or is shaped most like it |
+| `afk show ID...` | everything known, with full paths |
+| `afk packs [WORDS]` / `afk list PACK` | the packs; what one holds, variants folded |
+| `afk sheet ID\|"QUESTION"...` | numbered pictures: `--on dark\|light\|check`, `--cell`, `--variants`, `--to-scale`, `-p PACK` |
+| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for ENGINE` (experimental) |
+| `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |
+| `afk learn FILE.unitypackage` | which picture each model of a pack wears |
+| `afk collider ID` | fit simple collision shapes; `--json` or `--godot FILE.tscn` |
+| `afk describe todo\|add\|help` | words from a describer of your choice |
+| `afk reject`, `want`, `pick`, `approve`, `board`, `log` | per game: what was turned down, wanted and picked, in `.afk/log.tsv` |
+| `afk remove`, `sources`, `label`, `where` | manage folders, label packs, print the index path |
+
+## Formats it reads
+
+| Kind | Files | What is measured |
+|---|---|---|
+| Models | glTF (`.gltf`, `.glb`), FBX (binary), `.obj`, Godot `.tscn`, Unity `.prefab` and `.unity` (text) | size, triangles, colliders, LODs, parts, shape, colours, rigging |
+| Materials | Godot `.tres`, Unity `.mat` | roughness, metal, see-through, glow, tiling, colours |
+| Textures and sprites | `.png`, `.tga` (`.jpg`: pixel size only) | role, tiling, palette, stretch borders |
+| Sounds | `.wav` (`.ogg`, `.flac`: length only) | loudness, length, pitch, brightness, loops, hits |
+| Animations | clips in FBX and glTF | length, looping, movement, pose |
+| Packages | `.unitypackage` | unpacked once into afk's own folder |
+| Anything else | `.mp3`, `.psd`, fonts and the rest | name only |
+
+## Files
+
+Everything lives in `$AFK_HOME`, else `~/.afk`. `index.tsv` is one asset a line with every fact, made for
+grep (`afk where` prints its path); `index.bin` is the word index a search maps into memory.
+
+## License
+
+MIT. See [LICENSE](LICENSE). The pictures in `docs/` show public-domain models ([docs/CREDITS.md](docs/CREDITS.md)).

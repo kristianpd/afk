@@ -3,6 +3,7 @@ name = "afk"
 version = "0.1.0"
 edition = "2021"
 description = "Asset Finder Kit: find game assets across local libraries, from the command line"
+license = "MIT"
 publish = false
 
 [dependencies]
