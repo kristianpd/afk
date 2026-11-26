@@ -1478,3 +1478,21 @@ fn interfaces_and_effects_are_drawn_flat() {
     assert!(b.ok(&["find", "torch glow", "-k", "vfx"]).contains("Torch_Glow_01"));
     assert!(b.ok(&["show", "Menu_Panel_01"]).lines().next().unwrap_or("").contains("  ui  "), "shown as ui");
 }
+
+#[test]
+fn describers_adding_at_once_lose_nothing() {
+    let b = Box_::new("addrace");
+    b.library();
+    let ids: Vec<String> = ["guard tower", "crate"].iter().map(|n| b.id(n)).collect();
+    let all: Vec<String> = b.ok(&["where"]).lines().next().map(|p| std::fs::read_to_string(p.trim()).unwrap()).unwrap().lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').next().unwrap().to_string()).collect();
+    assert!(all.len() >= 5 && ids.iter().all(|i| all.contains(i)), "{}", all.len());
+    let kids: Vec<_> = all.iter().map(|id| {
+        let f = b.dir.join(format!("w-{id}.tsv"));
+        std::fs::write(&f, format!("{id}\twhat: thing {id}\n")).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_afk")).args(["describe", "add", f.to_str().unwrap(), "--by", "many"]).env("AFK_HOME", b.dir.join("home")).spawn().unwrap()
+    }).collect();
+    for mut k in kids { assert!(k.wait().unwrap().success()); }
+    let t = std::fs::read_to_string(b.dir.join("home/words/many.tsv")).unwrap();
+    for id in all.iter() { assert!(t.contains(&format!("{id}\twhat: thing {id}")), "{id} lost: {t}"); }
+    assert!(!b.dir.join("home/words/.many.lock").exists());
+}

@@ -42,6 +42,26 @@ words of the only one there is, or of AFK_WORDS=NAME (--words NAME); AFK_WORDS=n
 
 pub fn dir() -> PathBuf { home().join("words") }
 pub fn file(name: &str) -> PathBuf { dir().join(format!("{name}.tsv")) }
+/// One describer's words are changed by one `add` at a time: several describers working at once lose nothing.
+pub struct Lock(PathBuf);
+impl Drop for Lock { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+pub fn lock(name: &str) -> Result<Lock, String> {
+    let p = dir().join(format!(".{name}.lock"));
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    for _ in 0..1200 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(_) => return Ok(Lock(p)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // a lock left by an add that died is taken over after two minutes
+                let old = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 120);
+                if old { let _ = std::fs::remove_file(&p); continue; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+    }
+    Err(format!("{} is held by another add; if none is running, delete it", p.display()))
+}
 fn cache_file(name: &str) -> PathBuf { dir().join(format!(".{name}.cache")) }
 /// A describer's name: letters, digits, - and _, and not `none`.
 pub fn check(name: &str) -> Result<(), String> {

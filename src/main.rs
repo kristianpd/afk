@@ -679,7 +679,7 @@ fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, sa
 /// A person's width, height and depth, drawn beside models to scale.
 const PERSON: [f32; 3] = [0.5, 1.8, 0.3];
 /// The kinds a describer is shown a picture of.
-const PICTURED: [&str; 4] = ["model", "ui", "texture", "material"];
+const PICTURED: [&str; 5] = ["model", "ui", "vfx", "texture", "material"];
 fn describe_cmd(a: &Args, out: &mut String) -> Result<i32, String> {
     let by = a.get("by").unwrap_or("default");
     match a.words.first().map(|s| s.as_str()).unwrap_or("help") {
@@ -691,6 +691,7 @@ fn describe_cmd(a: &Args, out: &mut String) -> Result<i32, String> {
             let t = if src == "-" { let mut b = Vec::new(); std::io::Read::read_to_end(&mut std::io::stdin(), &mut b).map_err(|e| e.to_string())?; b } else { std::fs::read(src).map_err(|e| format!("{src}: {e}"))? };
             let t = String::from_utf8_lossy(&t);
             let ix = Index::open()?;
+            let _held = describe::lock(by)?;
             let mut all = describe::read(&String::from_utf8_lossy(&std::fs::read(describe::file(by)).unwrap_or_default()));
             let (mut stored, mut bad) = (0, 0);
             for (n, l) in t.lines().enumerate() {

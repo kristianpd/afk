@@ -110,7 +110,8 @@ sheet go on several, each saying which numbers it holds.
 
 ## Bring your own describer
 
-Measurements cannot say style, mood or what a thing really is. Any vision model can, and afk keeps what it says:
+Measurements cannot say style, mood or what a thing really is. Any vision model can, and afk keeps what it says.
+afk never calls a model itself: you run the loop below with the model you choose (we use Claude Sonnet; [Results](#results)). Several describers can work at once, and each describer's words are kept apart under its `--by` name.
 
 ```
 afk describe help                        # the format and the loop, to hand to the model
@@ -147,14 +148,15 @@ invented details:
 
 | Describer | Score | Invented |
 |---|---|---|
-| mid-size model, sheets of 9 | 179 | 0 |
-| mid-size model, one sheet of 36 | 178 | 1 |
-| large model, one sheet of 36 | 177 | 1 |
-| mid-size model, one picture per call | 175 | 1 |
-| small model | 162-166 | 4-5 |
+| Claude Sonnet, sheets of 9 | 179 | 0 |
+| Claude Sonnet, one sheet of 36 | 178 | 1 |
+| Claude Opus, one sheet of 36 | 177 | 1 |
+| Claude Sonnet, one picture per call | 175 | 1 |
+| Claude Haiku | 162-166 | 4-5 |
 
 Sheets lose nothing and take about ten times fewer calls (4 calls against 39).
-A mid-size model is the sweet spot; the smallest invents details.
+Sonnet is the sweet spot: Opus is no better for the same cost, and Haiku invents details. These are
+examples of one family's sizes; afk works the same with any model that can read a picture.
 
 **Picking.** An agent was given three broad game ideas and asked to pick a set of assets for each; 15
 runs, graded blind. Coverage of the roles asked for, quality of the picks, whether the set keeps one
@@ -164,9 +166,9 @@ look (0-2), and tool calls:
 |---|---|---|---|---|
 | plain file tools | 89% | 85% | 1.7 | 13 |
 | afk, no descriptions | 89% | 91% | 1.0 | 8 |
-| afk, described by a small model | 83% | 95% | 2.0 | 9 |
-| afk, described by a mid-size model | 98% | 91% | 1.3 | 9 |
-| afk, described by a large model | 86% | 93% | 2.0 | 10 |
+| afk, described by Haiku | 83% | 95% | 2.0 | 9 |
+| afk, described by Sonnet | 98% | 91% | 1.3 | 9 |
+| afk, described by Opus | 86% | 93% | 2.0 | 10 |
 
 This is a small sample (three prompts per setup). With plain file tools several picks were paths that
 did not exist. Descriptions mainly improved pick accuracy and keeping one look; which model described
