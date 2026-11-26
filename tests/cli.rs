@@ -1435,6 +1435,10 @@ fn interfaces_and_effects_are_drawn_flat() {
     // damaged: cut short, numbers that are not numbers, a parent that is itself
     put("Prefabs/Menu_Broken_01.prefab", ui[..ui.len() * 2 / 3].replace("200", "1e999").replace("{fileID: 0}", "{fileID: 2}").as_bytes(), &g('9'));
     put("Prefabs/Torch_Glow_01.prefab", fx.replace("FX_Flame_01", "Torch_Glow_01").as_bytes(), &g('8'));
+    // effects that cannot be laid out: one shows the picture it wears, the other says it has none
+    let off = fx.replace("m_Enabled: 1", "m_Enabled: 0");
+    put("Prefabs/FX/FX_Hidden_01.prefab", off.replace("FX_Flame_01", "FX_Hidden_01").as_bytes(), &g('7'));
+    put("Prefabs/FX/FX_Bare_01.prefab", off.replace("FX_Flame_01", "FX_Bare_01").replace(&g('e'), &g('0')).as_bytes(), &g('6'));
     b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
     b.ok(&["index"]);
     let o = b.ok(&["show", "Menu_Panel_01"]);
@@ -1447,6 +1451,9 @@ fn interfaces_and_effects_are_drawn_flat() {
     assert!(o.contains("user interface red blue") && o.contains("2 pictures laid out, 200x100 units"), "{o}");
     assert!(o.contains("effect orange") && o.contains("1 particle systems"), "{o}");
     assert!(o.contains("Menu_Broken_01") && std::fs::read(b.dir.join("s.png")).unwrap().starts_with(b"\x89PNG"), "{o}");
+    let o = b.ok(&["sheet", "FX_Hidden_01", "FX_Bare_01", "-o", "../e.png"]);
+    let said = |n: &str| o.lines().skip_while(|l| !l.contains(&format!("  {n}  "))).nth(1).unwrap_or("").trim().to_string();
+    assert_eq!((said("FX_Hidden_01").as_str(), said("FX_Bare_01").as_str()), ("effect: the picture its particles wear, not where they go", "effect: nothing in it can be drawn"), "{o}");
     // what draws flat is found as what it is, wherever it sits and whatever it is called
     assert!(b.ok(&["find", "menu panel", "-k", "ui"]).contains("Menu_Panel_01"));
     assert!(b.ok(&["find", "torch glow", "-k", "vfx"]).contains("Torch_Glow_01"));

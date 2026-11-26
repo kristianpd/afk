@@ -213,6 +213,23 @@ fn surface(path: &Path, pack: &str, c: &godot::Cache) -> Result<Facts, String> {
     print[26] = q(feel.bump / 30.0);
     Ok(Facts { tags: t.join(" "), print: if p.is_some() { hex(&print) } else { String::new() }, textures: textures.join(";"), ..Default::default() })
 }
+/// The first picture a scene or prefab's materials wear, or that it names itself: what an effect that cannot be laid out looks like.
+pub fn worn_by(path: &Path, pack: &str, c: &godot::Cache) -> Option<std::sync::Arc<crate::art::Pic>> {
+    let b = std::fs::metadata(path).ok().filter(|m| m.len() < 64 << 20).and_then(|_| std::fs::read(path).ok())?;
+    let t = String::from_utf8_lossy(&b);
+    let files: Vec<std::path::PathBuf> = if t.starts_with("[gd_") {
+        t.lines().filter(|l| l.starts_with("[ext_resource")).filter_map(|l| l.split_once("path=\"res://")?.1.split('"').next()).filter(|r| !r.split('/').any(|x| x == ".."))
+            .map(|r| godot::root(path, r, c).join(r)).collect()
+    } else { unity::guids_in(&t).filter_map(|g| c.guid(path, &g)).collect() };
+    for f in files.iter().take(200) {
+        match f.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+            Some("png" | "tga" | "jpg" | "jpeg") => if let Some(p) = c.pic(f) { return Some(p); },
+            Some("mat" | "tres") => if let Some((m, p)) = material(f).ok().and_then(|m| { let p = art_of(f, pack, m.base_tex.as_deref()?, c)?; Some((m, p)) }) { return Some(std::sync::Arc::new(tinted(&p, m.base))); },
+            _ => {}
+        }
+    }
+    None
+}
 fn art_of(path: &Path, pack: &str, t: &str, c: &godot::Cache) -> Option<std::sync::Arc<crate::art::Pic>> { c.pic(&texture_of(path, pack, t, c)?) }
 /// A picture as a colour laid over it makes it.
 pub fn tinted(p: &crate::art::Pic, by: [f32; 4]) -> crate::art::Pic {

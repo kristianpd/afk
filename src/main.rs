@@ -537,6 +537,14 @@ fn tile(r: &Rec, c: &Cache, side: usize, ppm: Option<f32>) -> Result<(art::Pic, 
         // a user interface or a particle effect: drawn flat
         if let Some(Ok((q, is))) = built(r, "prefab").map(|f| facts::flat::picture(&f, c, side)) { let t = facts::flat::text(&q, &is); return Ok((q, t)); }
         if r.kind != "vfx" { return o.map(|(s, p)| (facts::solid::draw_at(&s, &p, side, ppm), "nothing drawn in it".to_string())); }
+        // an effect not laid out: the picture its particles wear, marked so, else a card that says so
+        if picture(r).is_none() {
+            let worn = ["prefab", "tscn"].iter().filter_map(|e| built(r, e)).find_map(|f| facts::worn_by(&f, &r.pack, c));
+            return Ok(match worn {
+                Some(p) => (art::marked(&p, side, "effect"), "effect: the picture its particles wear, not where they go".into()),
+                None => (art::card(side, &["effect", "nothing in it", "can be drawn"]), "effect: nothing in it can be drawn".into()),
+            });
+        }
     }
     if r.kind == "material" {
         let (m, p) = material(r, c)?;

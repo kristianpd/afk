@@ -333,6 +333,24 @@ const FONT: [u64; 95] = [
 ];
 /// How wide a line of `s` is at scale `k`.
 fn wide(s: &str, k: usize) -> usize { s.chars().count() * 6 * k }
+/// A picture `side` across with a word in a box at its top left, saying what kind of drawing it is.
+pub fn marked(p: &Pic, side: usize, word: &str) -> Pic {
+    let side = side.max(wide(word, 1) + 8);
+    let k = (side as f32 / p.w.max(p.h).max(1) as f32).min(1.0);
+    let q = p.fit(((p.w as f32 * k) as usize).clamp(1, side), ((p.h as f32 * k) as usize).clamp(1, side));
+    let mut o = Pic::new(side, side, [0; 4]);
+    let (x, y) = ((side - q.w) / 2, (side - q.h) / 2);
+    for j in 0..q.h { for i in 0..q.w { o.px[(y + j) * side + x + i] = q.px[j * q.w + i]; } }
+    o.fill(0, 0, wide(word, 1) + 4, 13, [255, 255, 255, 255]);
+    write(&mut o, 2, 2, word, 1, [0, 0, 0, 255]);
+    o
+}
+/// A plain card with a few short lines on it, for a thing nothing can be drawn of.
+pub fn card(side: usize, lines: &[&str]) -> Pic {
+    let mut o = Pic::new(side, side, [236, 236, 236, 255]);
+    for (i, l) in lines.iter().enumerate() { let l = cut(l, side / 6); write(&mut o, side.saturating_sub(wide(&l, 1)) / 2, (side / 2 + i * 12).saturating_sub(lines.len() * 6), &l, 1, [60, 60, 60, 255]); }
+    o
+}
 /// Writes `s`; what the font lacks is written as a question mark.
 fn write(p: &mut Pic, x: usize, y: usize, s: &str, k: usize, c: Px) {
     for (i, ch) in s.chars().enumerate() {
