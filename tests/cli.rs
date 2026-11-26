@@ -379,7 +379,7 @@ fn sheets_show_sprites_and_boards_keep_picks() {
     let (steel, rust, zebra) = (b.id("steel frame"), b.id("rust frame"), b.id("zebra frame"));
     assert!(b.ok(&["show", &steel]).contains("borders left 6"));
     // picks are kept in the game, by look
-    assert_eq!(b.afk(&["pick", &steel]).0, 2, "which look is asked for");
+    assert_eq!(b.afk(&["unpick", &steel]).0, 2, "which look is asked for");
     b.ok(&["pick", &steel, &rust, "--look", "hud", "--note", "panels"]);
     b.ok(&["pick", &zebra, "--look", "shop"]);
     b.ok(&["approve", &steel, "--look", "hud"]);
@@ -1700,4 +1700,80 @@ fn a_picture_worn_by_many_of_a_pack_is_its_atlas_and_flat() {
     let gone = tags_of(&b, "Part_03");
     assert!(gone.contains("flat-coloured"), "{gone}");
     assert!(!b.ok(&["show", "Soft_01"]).contains("palette"));
+}
+
+fn split(b: &Box_, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
+    c.args(args).env("AFK_HOME", b.dir.join("home")).env("TMPDIR", b.tmp()).current_dir(b.dir.join("game"));
+    for (k, v) in env { c.env(k, v); }
+    let o = c.output().unwrap();
+    (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+#[test]
+fn pick_refuses_what_was_not_looked_at() {
+    let b = Box_::new("pick");
+    b.library();
+    let id = b.id("guard tower");
+    let w = format!("wall={id}");
+    let (c, o, e) = split(&b, &["pick", &w], &[]);
+    assert_eq!(c, 1, "{e}");
+    assert_eq!(o, "", "nothing on stdout");
+    assert!(e.contains(&format!("afk sheet {id}")), "{e}");
+    b.ok(&["sheet", &id]);
+    let (c, o, e) = split(&b, &["pick", &w], &[]);
+    assert_eq!(c, 0, "{e}");
+    let f: Vec<&str> = o.trim_end().split('\t').collect();
+    assert_eq!((f[0], f[1], f[2], f[3]), ("wall", id.as_str(), "model", "fort-pack"), "{o}");
+    assert!(Path::new(f[4]).is_file(), "{o}");
+    assert!(e.contains("sheet: "), "{e}");
+    // no role
+    assert!(split(&b, &["pick", &id], &[]).1.starts_with("-\t"));
+    // the log's window
+    let (c, o, _) = split(&b, &["pick", &w], &[("AFK_SEEN_HOURS", "0")]);
+    assert_eq!((c, o.as_str()), (1, ""));
+}
+
+#[test]
+fn pick_lets_sounds_pass_and_json_parses() {
+    let b = Box_::new("pickjson");
+    b.library();
+    let (c, o, e) = split(&b, &["pick", "hit=rifle_shot_far", "--json"], &[]);
+    assert_eq!(c, 0, "{e}");
+    assert!(o.starts_with("[{\"role\":\"hit\"") && o.contains("\"kind\":\"sound\"") && o.contains("rifle_shot_far.wav\"}]"), "{o}");
+    assert!(!e.contains("sheet:"), "no picture, no sheet: {e}");
+}
+
+#[test]
+fn pick_takes_the_pack_it_was_seen_in() {
+    let b = Box_::new("pickpack");
+    b.library();
+    let id = b.id("crate");
+    b.ok(&["sheet", "crate", "-p", "other-pack"]);
+    let (c, o, e) = split(&b, &["pick", &format!("box={id}")], &[]);
+    assert_eq!(c, 0, "{e}");
+    let f: Vec<&str> = o.trim_end().split('\t').collect();
+    assert_eq!(f[3], "other-pack", "{o}");
+    assert!(f[4].contains("other-pack"), "{o}");
+}
+
+#[test]
+fn pick_fails_cleanly_on_an_unknown_word() {
+    let b = Box_::new("pickbad");
+    b.library();
+    let (c, o, e) = split(&b, &["pick", "x=rifle_shot_far", "nosuchthing"], &[]);
+    assert_eq!((c, o.as_str()), (1, ""));
+    assert!(e.contains("nosuchthing"), "{e}");
+}
+
+#[test]
+fn pick_reads_the_seen_log_it_is_given() {
+    let b = Box_::new("pickseen");
+    b.library();
+    let id = b.id("guard tower");
+    let (a, z) = (b.dir.join("a.tsv"), b.dir.join("b.tsv"));
+    let (a, z) = (a.to_str().unwrap(), z.to_str().unwrap());
+    assert_eq!(split(&b, &["sheet", &id], &[("AFK_SEEN", a)]).0, 0);
+    assert_eq!(split(&b, &["pick", &id], &[("AFK_SEEN", a)]).0, 0);
+    assert_eq!(split(&b, &["pick", &id], &[("AFK_SEEN", z)]).0, 1);
 }

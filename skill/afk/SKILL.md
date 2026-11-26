@@ -30,8 +30,7 @@ It cannot know style or mood unless a describer wrote them (`is:` lines). You ju
    choose between them by number. Never pick a model, sprite, texture, material or UI piece you have not seen.
 5. **Check the set side by side.** Draw your picks together: `afk sheet ID ID ID ...`. Do they match in
    colour, detail and scale? Swap the odd one out.
-6. **Answer with `afk show ID ID ID --paths`**: one line a pick, number, id and the file to import. Add the `-p PACK`
-   you chose them in, so a file shipped in several packs comes from that one.
+6. **Answer with `afk pick ROLE=ID ROLE=ID ...`** (`wall=d7037c0e`): it prints role, id, kind, pack and the real path for each and draws the set together. It refuses what you have not seen on a sheet, so look first. Copy its paths, never type a path yourself. `-p PACK` takes that pack's copy.
    `afk like ID` finds more in the same look. Say "none" when nothing fits rather than forcing a weak pick.
 
 Sheets pick their own new file and print where; give `-o FILE.png` only to keep one somewhere.

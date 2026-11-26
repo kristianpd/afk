@@ -185,6 +185,7 @@ mattered little; afk took fewer calls than file tools.
 | `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles, `-p PACK`, `-c` collider, `--with broken`, `-n`, `--sheet`, `--to-scale`, `--paths`, `--json` |
 | `afk like ID` | what looks, sounds or is shaped most like it |
 | `afk show ID...` | everything known, with full paths |
+| `afk pick ROLE=ID...` | the answer: role, id, kind, pack and real path of each, one sheet of the set; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
 | `afk packs [WORDS]` / `afk list PACK` | the packs; what one holds, variants folded |
 | `afk sheet ID\|"QUESTION"...` | numbered pictures: `--on dark\|light\|check`, `--cell`, `--variants`, `--to-scale`, `-p PACK` |
 | `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for ENGINE` (experimental) |

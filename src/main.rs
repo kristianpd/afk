@@ -37,10 +37,11 @@ const HELP: &str = "afk, the asset finder kit: game assets in the folders you ha
       --sheet (-S)  and a sheet of the results: one call, text and picture     --paths  only: number, id, file
       \"is:\" lines say what a describer wrote it is; its words are searched too    --to-scale  models drawn at one scale
   afk sheet ID|\"QUESTION\"...   numbered pictures with name and size, a question to a row: look before you choose
-  afk show ID...           everything known about it, with full paths (--paths: one line each)
+  afk show ID...           everything known, with full paths (--paths: a line each)
   afk like ID              what looks, sounds or is shaped most like it
-  afk get ID... DEST       copy it and what it needs, with a credit line
-  afk describe help        have any model write what things are, for searching and is: lines
+  afk pick ROLE=ID...      the answer: real paths, only of what a sheet showed you
+  afk get ID... DEST       copy it and what it needs, with credit
+  afk describe help        have a model write what things are
 
 afk help all: the rest (browsing, boards of picks, making ready for an engine, colliders, sources)
 ";
@@ -87,6 +88,9 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --json      or  --godot FILE.tscn  to write a Godot scene (--force to overwrite)
   afk reject ID --why R   hide it in this game: thing look size broken need   [--note TEXT]
   afk unreject ID         show it again
+  afk pick ROLE=ID ROLE=NAME ...   the last step: a line each (role, id, kind, pack, file a game imports) and one sheet of the set on stderr;
+      refuses what has a picture and was not on a sheet in the last 2 hours (AFK_SEEN_HOURS), saying the afk sheet to run;
+      -p PACK that pack's copy   -o FILE.png   --json   AFK_SEEN=FILE where the seen log is (else seen.tsv in AFK_HOME)
   afk pick ID... --look L [--note TEXT]   put it in one of this game's looks (hud, desert); unpick takes it out
       --key NAME  the file name it gets   --side 128  the size it is made ready at
       --border 12,8,12,8      its stretch borders (left,top,right,bottom in the original picture's pixels) when the guess
@@ -207,6 +211,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         "migrate" => { need(2, "migrate PROJECT|FILE.unitypackage DEST --to ENGINE")?; carry(a, out)?; }
         "collider" => { need(1, "collider ID|FILE")?; fit_collider(a, out)?; }
         "sheet" => { if !a.on("pack") { need(1, "sheet ID|\"QUESTION\"... [-o FILE.png]")?; } sheet(a, out)?; }
+        "pick" if !a.on("look") && a.words != ["-"] => return pick_words(a, out),
         "pick" | "unpick" | "approve" => {
             need(1, &format!("{cmd} ID... --look NAME [--note TEXT]"))?;
             let look = a.get("look").filter(|l| !l.is_empty()).ok_or("which look? --look hud")?;
@@ -655,12 +660,91 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, S
         for p in &pages { if let Some(t) = (p.start..p.end).find(|i| recs[*i].kind == "model" && tiles[*i].pic.is_some()) { if let Some(pic) = tiles[t].pic.as_mut() { facts::solid::person(pic, k); } } }
     }
     // every one is on a sheet, and each sheet says which numbers it holds
+    seen_log(recs);
     if pages.len() > 1 { let _ = writeln!(out, "{} pictures on {} sheets:", recs.len(), pages.len()); }
     for (p, file) in pages.iter().zip(&files) {
         std::fs::write(file, art::encode(&art::sheet(&tiles[p.start..p.end], &p.groups, cell, p.cols, p.start + 1, &back))).map_err(|e| format!("{}: {e}", file.display()))?;
         if pages.len() > 1 { let _ = writeln!(out, "{say} {}  {}-{}", file.display(), p.start + 1, p.end); } else { let _ = writeln!(out, "{say} {}", file.display()); }
     }
     Ok(())
+}
+fn seen_file() -> PathBuf { std::env::var_os("AFK_SEEN").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join("seen.tsv")) }
+fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+/// What a sheet drew, one line each, so `pick` can tell what was looked at. Never fails a sheet.
+fn seen_log(recs: &[Rec]) {
+    let t = now_secs();
+    let buf: String = recs.iter().map(|r| format!("{t}\t{:08x}\t{}\n", r.id, r.pack.replace(['\t', '\n'], " "))).collect();
+    let f = seen_file();
+    let _ = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        std::fs::OpenOptions::new().create(true).append(true).open(&f)?.write_all(buf.as_bytes())?;
+        // past 40k lines (about a megabyte) keep the last 20k
+        if std::fs::metadata(&f)?.len() > 1_000_000 {
+            let text = std::fs::read_to_string(&f)?;
+            let n = text.lines().count();
+            if n > 40_000 {
+                let keep: String = text.lines().skip(n - 20_000).map(|l| format!("{l}\n")).collect();
+                util::write_atomic(&f, keep.as_bytes())?;
+            }
+        }
+        Ok(())
+    })();
+}
+/// The last time each id was drawn within the window, and the pack it showed then.
+fn seen_recent() -> HashMap<String, (u64, String)> {
+    let hours: f64 = std::env::var("AFK_SEEN_HOURS").ok().and_then(|h| h.parse().ok()).unwrap_or(2.0);
+    let now = now_secs();
+    let mut m: HashMap<String, (u64, String)> = HashMap::new();
+    for l in std::fs::read_to_string(seen_file()).unwrap_or_default().lines() {
+        let mut c = l.splitn(3, '\t');
+        let (Some(t), Some(id), Some(pack)) = (c.next().and_then(|t| t.parse::<u64>().ok()), c.next(), c.next()) else { continue };
+        if (now.saturating_sub(t) as f64) >= hours * 3600.0 { continue; }
+        if m.get(id).is_none_or(|o| o.0 <= t) { m.insert(id.into(), (t, pack.into())); }
+    }
+    m
+}
+/// `afk pick ROLE=ID...`: the answer, only of what was looked at.
+fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
+    let ix = Index::open()?;
+    let seen = seen_recent();
+    let (mut bad, mut picks): (Vec<String>, Vec<(String, Rec)>) = (Vec::new(), Vec::new());
+    for w in &a.words {
+        let (role, name) = match w.split_once('=') { Some((r, n)) if !r.is_empty() && !n.is_empty() && !r.contains(char::is_whitespace) => (r.to_string(), n), _ => ("-".to_string(), w.as_str()) };
+        match named(a, &ix, name) { Ok(r) => picks.push((role, ix.rec(r))), Err(e) => bad.push(format!("{w}: {e}")) }
+    }
+    if !bad.is_empty() { for e in bad { eprintln!("afk: {e}"); } return Ok(1); }
+    let mut picked = Vec::new();
+    let mut unseen: Vec<&Rec> = Vec::new();
+    for (role, r) in &picks {
+        let id = format!("{:08x}", r.id);
+        let pictured = PICTURED.contains(&r.kind.as_str()) || (r.kind == "scene" && !scene_only(r));
+        let at = seen.get(&id);
+        if pictured && at.is_none() { if !unseen.iter().any(|u| u.id == r.id) { unseen.push(r); } continue; }
+        let mut r = r.clone();
+        if let Some((_, pack)) = at { r.pack = pack.clone(); r = own_first(r); }
+        let r = asked(a, r);
+        picked.push((role.clone(), r));
+    }
+    if !unseen.is_empty() {
+        for r in &unseen { eprintln!("afk: {:08x} {} ({}) has not been on a sheet you looked at", r.id, r.name, r.kind); }
+        eprintln!("look first: afk sheet {}", unseen.iter().map(|r| format!("{:08x}", r.id)).collect::<Vec<_>>().join(" "));
+        return Ok(1);
+    }
+    let path = |r: &Rec| full(r).into_iter().next().unwrap_or_default();
+    if a.on("json") {
+        let v: Vec<String> = picked.iter().map(|(role, r)| format!("{{\"role\":{},\"id\":\"{:08x}\",\"kind\":{},\"pack\":{},\"path\":{}}}", json_str(role), r.id, json_str(&r.kind), json_str(&r.pack), json_str(&path(r)))).collect();
+        let _ = writeln!(out, "[{}]", v.join(","));
+    } else {
+        for (role, r) in &picked { let _ = writeln!(out, "{role}\t{:08x}\t{}\t{}\t{}", r.id, r.kind, r.pack, path(r)); }
+    }
+    let mut uniq = std::collections::HashSet::new();
+    let recs: Vec<Rec> = picked.iter().filter(|(_, r)| uniq.insert(r.id)).map(|(_, r)| r.clone()).collect();
+    if recs.iter().any(|r| PICTURED.contains(&r.kind.as_str()) || r.kind == "scene") {
+        let mut s = String::new();
+        draw(a, &ix, &recs, &[], &[], "sheet:", false, &mut s)?;
+        eprint!("{s}");
+    }
+    Ok(0)
 }
 /// A sheet of these, a question to a row or more: the same asset only once, from `--from`, as many as fit.
 const MOST_SHEETS: usize = 4;
