@@ -751,10 +751,12 @@ pub const TAG: u32 = 16;
 pub const PART: u32 = 32;
 /// The name of a material or picture it wears.
 pub const SKIN: u32 = 64;
+/// The sort of thing its name starts by saying (`Veh_` a vehicle, `Chr_` a character): its own, but a weak word.
+pub const SORT: u32 = 128;
 /// How many of a posting's low bits say where the word stood.
-pub const BITS: u32 = 7;
+pub const BITS: u32 = 8;
 pub const PARTS: usize = 6;
-pub const MAGIC: &[u8; 8] = b"AFKIDX05";
+pub const MAGIC: &[u8; 8] = b"AFKIDX06";
 pub const ROW: usize = 40;
 
 /// Write index.tsv and index.bin.
@@ -779,9 +781,16 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|p| !p.is_empty())) { *counts.entry(p).or_default().entry(&r.kind).or_default() += 1; }
         let all = crate::util::words(&r.name);
         let head = all.iter().rev().find(|w| !is_num(w) && w.len() > 1 && !words::BROKEN.contains(&w.as_str())).cloned();
+        // the word a name starts with, after a storage prefix or a pack's two-letter code, may say only what sort of thing it is
+        let lead = usize::from(all.first().is_some_and(|w| words::PREFIXES.contains(&w.as_str()) || (w.len() <= 2 && !is_num(w))));
         for (k, w) in all.iter().enumerate() {
             let bits = NAME | if head.as_ref() == Some(w) { HEAD } else { 0 };
             if k == 0 && words::PREFIXES.contains(&w.as_str()) { continue; }
+            if let Some(s) = words::sort_of(w).filter(|_| k == lead && all[k + 1..].iter().any(|x| !is_num(x))) {
+                add(&mut post, &singular(w), n, SORT);
+                add(&mut post, s, n, SORT);
+                continue;
+            }
             if !is_num(w) || w.len() > 2 || !w.starts_with('0') { add(&mut post, &singular(w), n, bits); }
             for (s, long) in words::SHORT.iter().filter(|(s, _)| s == w) { let _ = s; for l in long.split(' ') { add(&mut post, l, n, NAME); } }
             if let Some(next) = all.get(k + 1) {

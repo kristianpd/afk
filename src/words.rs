@@ -98,6 +98,28 @@ pub const FOLDERS: &[&str] = &["assets", "models", "model", "fbx", "obj", "prefa
     "unreal", "content", "staticmeshes", "static", "static_meshes", "glb", "gltf", "ui", "wav", "ogg", "export", "exports", "import", "imported", "art", "lods", "lod"];
 /// Prefixes of names that say how a file is stored (static or skinned mesh), not what it is.
 pub const PREFIXES: &[&str] = &["sm", "sk", "smesh", "skm"];
+/// The sort of thing a name's first word (after a prefix) says it is, in a short form or in full: `Veh_Pickup` is a
+/// vehicle. Such a word is searched as that sort, below the words that say what the thing is.
+pub fn sort_of(w: &str) -> Option<&'static str> {
+    Some(match w {
+        "veh" | "vehicle" | "vehicles" => "vehicle",
+        "chr" | "char" | "character" | "characters" => "character",
+        "bld" | "bldg" | "building" | "buildings" => "building",
+        "env" | "environment" => "environment",
+        "wep" | "wpn" | "weapon" | "weapons" => "weapon",
+        "prop" | "props" => "prop",
+        "item" | "items" => "item",
+        "fx" | "vfx" | "effect" | "effects" => "effect",
+        _ => return None,
+    })
+}
+/// Kinds of a thing that answer for it when the thing is of their sort, a line each: `SORT: WORD... / KIND...`. A
+/// question for one of the words finds things of that sort named by another word or a kind (a car: a vehicle called
+/// Pickup). Users add their own in `synonyms.txt`, in the same form.
+pub const KINDS_OF: &[&str] = &[
+    "vehicle: car / sedan saloon convertible convertable pickup hatchback coupe van taxi suv jeep limousine limo sportscar",
+    "character: person people citizen pedestrian civilian / man woman male female boy girl father mother kid child",
+];
 /// Words in the names of materials and pictures that say which map or file they are, not what is drawn.
 pub const SKIN_NOISE: &[&str] = &["mat", "mats", "material", "materials", "mtl", "tex", "texture", "textures", "albedo", "normal", "normals", "nrm", "norm",
     "diffuse", "diff", "basecolor", "basecolour", "base", "color", "colour", "col", "map", "maps", "ao", "orm", "arm", "rma", "mask", "masks", "rough",

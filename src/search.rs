@@ -1,5 +1,5 @@
 //! Searching: read only the word lists a question needs, score, keep one result per design.
-use crate::index::{Rec, BITS, FOLDER, HEAD, KINDS, MAGIC, NAME, PACK, PART, PARTS, ROW, SKIN, TAG};
+use crate::index::{Rec, BITS, FOLDER, HEAD, KINDS, MAGIC, NAME, PACK, PART, PARTS, ROW, SKIN, SORT, TAG};
 use crate::facts;
 use crate::util::*;
 use crate::words;
@@ -40,6 +40,9 @@ const SAID: f32 = 0.9;
 const IN_FOLDER: f32 = 0.55;
 const IN_SKIN: f32 = 0.5;
 const IN_PACK: f32 = 0.4;
+/// Where the sort its name starts with counts (`Veh_` for vehicle): its own, a little below a word of its name and
+/// above a describer's (lower, a knight character named `Chr_Knight` falls behind things only described as characters).
+const IN_SORT: f32 = 0.95;
 /// What a word found only in the files or the pack is said to be found in, by its bit.
 fn where_from(bits: u32) -> &'static str { if bits & FOLDER != 0 { "folder" } else if bits & SKIN != 0 { "material" } else { "pack" } }
 /// Borrowed words count less: a family's a little below one's own, a look-alike's below that.
@@ -159,7 +162,7 @@ impl Index {
             if k == 0 && crate::words::PREFIXES.contains(&w.as_str()) { continue; }
             let Some(i) = self.exact(&singular(&w)) else { continue };
             let (_, at, n) = self.term(i);
-            let s: HashSet<u32> = self.list(at, n).filter(|(_, b)| b & crate::index::NAME != 0).map(|(r, _)| r).collect();
+            let s: HashSet<u32> = self.list(at, n).filter(|(_, b)| b & (NAME | SORT) != 0).map(|(r, _)| r).collect();
             let all = match out { None => s, Some(o) => o.intersection(&s).copied().collect() };
             out = Some(all);
         }
@@ -227,6 +230,7 @@ impl Index {
 
     pub fn find(&self, question: &str, f: &Filter, want: usize) -> Answer {
         let groups = groups();
+        let kinds = kinds();
         let raw = crate::util::words(question);
         let letter = raw.iter().any(|w| matches!(w.as_str(), "button" | "key" | "trigger" | "letter"));
         let mut q: Vec<String> = raw.iter().filter(|w| !words::STOP.contains(&w.as_str()) || (letter && w.len() == 1)).map(|w| singular(w)).collect();
@@ -273,6 +277,20 @@ impl Index {
                 if !f.plain { for s in groups.get(&pair).into_iter().flatten() { if let Some(t) = self.exact(s) { list.push(Mean { term: t, close: 0.8, like: true }); } } }
                 if let Some(t) = said.and_then(|s| s.find(&pair)) { told.push(Mean { term: t, close: 1.0, like: false }); }
             }
+            // kinds of it answer for it in what is of their sort (a car: a vehicle called Pickup), like it elsewhere
+            let mut of_sort: HashMap<usize, HashSet<u32>> = HashMap::new();
+            if !f.plain {
+                for (sort, answers) in kinds.get(w).into_iter().flatten() {
+                    let Some(s) = self.exact(sort) else { continue };
+                    let (_, at, n) = self.term(s);
+                    let rows: HashSet<u32> = self.list(at, n).filter(|(_, b)| b & (NAME | SORT | TAG | FOLDER) != 0).map(|(r, _)| r).collect();
+                    for a in answers {
+                        let Some(t) = self.exact(a) else { continue };
+                        list.push(Mean { term: t, close: 0.8, like: true });
+                        of_sort.entry(t).or_default().extend(rows.iter().copied());
+                    }
+                }
+            }
             // rarer words say more, within limits; a word nothing carries counts as a rare one
             let rare = ((self.n as f32 + 1.0) / (direct as f32 + 1.0)).ln().clamp(1.0, 9.0);
             let mut weight = 0.7 + 0.06 * rare;
@@ -288,16 +306,17 @@ impl Index {
             let mut touched: Vec<u32> = Vec::new();
             for &Mean { term, close, like } in &list {
                 let (_, at, n) = self.term(term);
+                let sort = of_sort.get(&term);
                 for (r, bits) in self.list(at, n) {
-                    let place = if bits & NAME != 0 { 1.0 } else if bits & (TAG | PART) != 0 { 0.65 } else if bits & FOLDER != 0 { IN_FOLDER } else if bits & SKIN != 0 { IN_SKIN } else { IN_PACK };
-                    let like = like || bits == PART;
+                    let place = if bits & NAME != 0 { 1.0 } else if bits & SORT != 0 { IN_SORT } else if bits & (TAG | PART) != 0 { 0.65 } else if bits & FOLDER != 0 { IN_FOLDER } else if bits & SKIN != 0 { IN_SKIN } else { IN_PACK };
+                    let like = (like && !sort.is_some_and(|s| s.contains(&r))) || bits == PART;
                     // the word itself counts before any word like it, wherever either is
                     let v = close * place + if like { 0.0 } else { ITSELF };
                     if close >= 0.6 {
                         held[r as usize] |= bit;
-                        if !like { own[r as usize] |= bit | if bits & (NAME | FOLDER | TAG | SKIN) != 0 { HERE } else { 0 }; }
-                        if bits & (NAME | FOLDER | TAG | SKIN | PART) != 0 { mine[r as usize] |= bit; }
-                        if bits & (NAME | TAG | PART) != 0 { named_in[r as usize] |= bit; } else { from_file.entry(r).or_insert((i as u64) << 40 | (bits as u64) << 32 | term as u64); }
+                        if !like { own[r as usize] |= bit | if bits & (NAME | FOLDER | TAG | SKIN | SORT) != 0 { HERE } else { 0 }; }
+                        if bits & (NAME | FOLDER | TAG | SKIN | PART | SORT) != 0 { mine[r as usize] |= bit; }
+                        if bits & (NAME | TAG | PART | SORT) != 0 { named_in[r as usize] |= bit; } else { from_file.entry(r).or_insert((i as u64) << 40 | (bits as u64) << 32 | term as u64); }
                     }
                     let c = &mut now[r as usize];
                     if *c == 0.0 { touched.push(r); }
@@ -451,7 +470,7 @@ impl Index {
             if w.len() < 4 && t.len() > w.len() && t.starts_with(w.as_bytes()) { continue; }
             h.words.push(String::from_utf8_lossy(t).into_owned());
             for (r, bits) in self.list(at, n) {
-                if bits & (NAME | PART | FOLDER | SKIN) == 0 { continue; }
+                if bits & (NAME | PART | FOLDER | SKIN | SORT) == 0 { continue; }
                 let e = h.rows.entry(r).or_insert(false);
                 *e |= bits & NAME != 0;
             }
@@ -593,9 +612,24 @@ pub fn keep(row: &Row, f: &Filter, kind: Option<u32>) -> bool {
 pub fn groups() -> HashMap<String, Vec<String>> {
     let own = std::fs::read_to_string(home().join("synonyms.txt")).unwrap_or_default();
     let mut m: HashMap<String, Vec<String>> = HashMap::new();
-    for g in words::GROUPS.iter().copied().chain(own.lines().filter(|l| !l.starts_with('#'))) {
+    for g in words::GROUPS.iter().copied().chain(own.lines().filter(|l| !l.starts_with('#') && !l.contains(':'))) {
         let ws: Vec<String> = g.split_whitespace().map(|w| singular(&w.to_lowercase())).collect();
         for w in &ws { m.entry(w.clone()).or_default().extend(ws.iter().filter(|x| *x != w).cloned()); }
+    }
+    m
+}
+/// For a word, the sorts in which other words answer for it, and those words: `words::KINDS_OF` and the lines of
+/// `synonyms.txt` in its form (`SORT: WORD... / KIND...`).
+pub fn kinds() -> HashMap<String, Vec<(String, Vec<String>)>> {
+    let own = std::fs::read_to_string(home().join("synonyms.txt")).unwrap_or_default();
+    let mut m: HashMap<String, Vec<(String, Vec<String>)>> = HashMap::new();
+    let low = |s: &str| s.split_whitespace().map(|w| singular(&w.to_lowercase())).collect::<Vec<String>>();
+    for l in words::KINDS_OF.iter().copied().chain(own.lines().filter(|l| !l.starts_with('#'))) {
+        let Some((sort, rest)) = l.split_once(':') else { continue };
+        let (sort, (words, kinds)) = (low(sort), rest.split_once('/').unwrap_or((rest, "")));
+        let (words, kinds) = (low(words), low(kinds));
+        let [sort] = sort.as_slice() else { continue };
+        for w in &words { m.entry(w.clone()).or_default().push((sort.clone(), words.iter().chain(&kinds).filter(|x| *x != w).cloned().collect())); }
     }
     m
 }

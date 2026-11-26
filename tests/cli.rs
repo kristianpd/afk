@@ -2167,3 +2167,35 @@ fn a_hyphened_tag_is_one_word() {
     assert_eq!(c, 1, "a car-sized cube is no car: {o}");
     assert!(b.ok(&["find", "car-sized"]).starts_with("# car-sized: 2 match"), "{}", b.ok(&["find", "car-sized"]));
 }
+
+#[test]
+fn kinds_of_a_thing_answer_for_it_in_their_sort() {
+    let b = Box_::new("kinds");
+    let mut h = 100.0;
+    let mut put = |rel: &str| { h += 1.0; b.put(&format!("lib/{rel}.fbx"), &fixture::cube(50.0, h, 100.0, 1.0, true, true)); };
+    for n in ["SM_Veh_Pickup_01", "SM_Veh_Convertible_01", "Character_Father_01", "SM_Veh_Dinghy_01"] { put(&format!("town-pack/{n}")); }
+    for n in ["SM_Prop_Pickup_Health_01", "SM_Prop_Vehicle_Lift_01", "XY_Wep_Bow_01"] { put(&format!("other-pack/{n}")); }
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    // what has every word, before "-- these do not:"
+    let found = |q: &str| {
+        let o = b.afk(&["find", q, "-k", "model", "-n", "9"]).1;
+        let n: usize = o.lines().next().and_then(|l| l.split(": ").nth(1)?.strip_suffix(" match")?.parse().ok()).unwrap_or(0);
+        o.lines().skip(1).take(n).filter_map(|l| l.split_whitespace().nth(1)).map(String::from).collect::<Vec<_>>()
+    };
+    // a car: things whose name starts by saying they are vehicles and that are called a kind of car
+    let car = found("car");
+    assert!(car.contains(&"SM_Veh_Pickup_01".into()) && car.contains(&"SM_Veh_Convertible_01".into()), "{car:?}");
+    assert!(!car.contains(&"SM_Prop_Pickup_Health_01".into()), "a pickup that is no vehicle is no car: {car:?}");
+    assert_eq!(found("person"), vec!["Character_Father_01".to_string()]);
+    // the sort a name starts with is the thing's own word, but a weak one: Veh_ for vehicle, Wep_ for weapon
+    let v = found("vehicle");
+    assert!(v.len() == 4 && v[0] == "SM_Prop_Vehicle_Lift_01" && v.contains(&"SM_Veh_Pickup_01".into()), "the word in the name first: {v:?}");
+    assert_eq!(found("weapon"), vec!["XY_Wep_Bow_01".to_string()], "after a pack's two-letter code too");
+    assert!(b.ok(&["show", "SM_Veh_Pickup_01"]).contains("town-pack"), "a full name still finds it");
+    // the user's own, in the same form
+    assert!(!found("boat").contains(&"SM_Veh_Dinghy_01".into()));
+    std::fs::write(b.dir.join("home/synonyms.txt"), "# mine\nvehicle: boat / dinghy\n").unwrap();
+    assert_eq!(found("boat"), vec!["SM_Veh_Dinghy_01".to_string()]);
+    assert!(found("dinghy").contains(&"SM_Veh_Dinghy_01".into()));
+}
