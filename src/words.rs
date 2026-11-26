@@ -96,6 +96,8 @@ pub const STOP: &[&str] = &["a", "an", "the", "of", "for", "on", "in", "and", "o
 pub const FOLDERS: &[&str] = &["assets", "models", "model", "fbx", "obj", "prefabs", "prefab", "meshes", "mesh", "source", "sourcefiles", "files",
     "sprites", "textures", "texture", "png", "animations", "animation", "audio", "sounds", "extracted", "resources", "materials", "unity", "godot",
     "unreal", "content", "staticmeshes", "static", "static_meshes", "glb", "gltf", "ui", "wav", "ogg", "export", "exports", "import", "imported", "art", "lods", "lod"];
+/// Words in a name for a piece worn by or fixed onto something else (a hat for a character), not the thing itself.
+pub const WORN: &[&str] = &["attach", "attachment", "attachments", "accessory", "accessories"];
 /// Prefixes of names that say how a file is stored (static or skinned mesh), not what it is.
 pub const PREFIXES: &[&str] = &["sm", "sk", "smesh", "skm"];
 /// The sort of thing a name's first word (after a prefix) says it is, in a short form or in full: `Veh_Pickup` is a

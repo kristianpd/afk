@@ -2286,3 +2286,62 @@ fn pick_splits_pairs_handed_over_as_one_word() {
     assert_eq!(c, 0, "{e}");
     assert!(o.contains("\"role\":\"hit\"") && o.contains("\"role\":\"far\""), "{o}");
 }
+
+#[test]
+fn a_pack_with_nothing_by_that_name_offers_its_own_of_that_sort() {
+    let b = Box_::new("standins");
+    let mut h = 100.0;
+    let mut put = |rel: &str| { h += 1.0; b.put(&format!("lib/{rel}.fbx"), &fixture::cube(50.0, h, 100.0, 1.0, true, true)); };
+    for n in ["SK_Chr_Hunter_01", "SK_Chr_Thug_01", "SM_Prop_Barrel_01"] { put(&format!("west-pack/{n}")); }
+    for n in ["SM_Chr_Cowboy_01", "SM_Chr_Cowboy_02", "Lamp_01", "Boss_Thug_Big", "Boss_Thug_Small", "Boss_Statue"] { put(&format!("other-pack/{n}")); }
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "cowboy", "-p", "west-pack"]);
+    let said = o.lines().position(|l| l.starts_with("-- west-pack has nothing called that; its characters most like SM_Chr_Cowboy_0")).unwrap_or_else(|| panic!("{o}"));
+    let after: Vec<&str> = o.lines().skip(said + 1).collect();
+    assert!(after.iter().any(|l| l.contains("SK_Chr_Hunter_01")) && after.iter().any(|l| l.contains("SK_Chr_Thug_01")) && !o.contains("Barrel"), "{o}");
+    // --near names the pack the same way; what it holds by name needs no stand-in
+    assert!(b.ok(&["find", "cowboy", "--near", "west-pack"]).contains("-- west-pack has nothing called that; its characters"));
+    assert!(!b.ok(&["find", "barrel", "-p", "west-pack"]).contains("nothing called that"));
+    // namesakes of no sort: nothing offered
+    let (_, o) = b.afk(&["find", "lamp", "-p", "west-pack"]);
+    assert!(!o.contains("nothing called that"), "{o}");
+    // one question shows what lacks a word; among several, two with every word are enough
+    let o = b.ok(&["find", "boss thug", "-n", "6"]);
+    assert!(o.contains("-- these do not:\n") && o.contains("Boss_Statue"), "{o}");
+    let o = b.ok(&["find", "boss thug, barrel", "-n", "6"]);
+    assert!(!o.contains("these do not") && !o.contains("Boss_Statue") && o.contains("Boss_Thug_Small"), "{o}");
+    let (c, o) = b.afk(&["find", "door", "-k", "sound,ui"]);
+    assert!(c == 2 && o.contains("leave -k out"), "{o}");
+}
+
+#[test]
+fn a_file_holding_many_of_its_packs_models_comes_after_them() {
+    let b = Box_::new("holds");
+    // columns of index.tsv: id kind name pack w h d tris ... paths(20) tags(21) print(22) parts(23)
+    let row = |id: u32, name: &str, size: &str, parts: &str| {
+        let mut c = vec![String::new(); 25];
+        c[0] = format!("{id:08x}"); c[1] = "model".into(); c[2] = name.into(); c[3] = "folk".into();
+        for (i, x) in size.split(' ').enumerate() { c[4 + i] = x.into(); }
+        c[7] = "900".into(); c[14] = "fbx".into(); c[17] = "lib".into(); c[19] = format!("folk/{name}.fbx"); c[22] = parts.into();
+        c.join("\t") + "\n"
+    };
+    let mut t = String::new();
+    // every character at once, each a person high; a house put together of walls, each smaller than it
+    t += &row(1, "Characters", "2.0 1.9 0.6", "chr farmer;chr smith;chr guard;chr monk;chr baker");
+    for (i, n) in ["Farmer", "Smith", "Guard", "Monk", "Baker"].iter().enumerate() { t += &row(10 + i as u32, &format!("SM_Chr_{n}_01"), "2.0 1.9 0.5", ""); }
+    t += &row(2, "SM_Bld_House_Characters_01", "10 6 10", "bld wall a;bld wall b;bld wall c;bld wall d;bld roof");
+    for (i, n) in ["Wall_A", "Wall_B", "Wall_C", "Wall_D", "Roof"].iter().enumerate() { t += &row(20 + i as u32, &format!("SM_Bld_{n}_01"), "5 3 0.3", ""); }
+    std::fs::create_dir_all(b.dir.join("home")).unwrap();
+    // a hat worn by the farmer, with fewer words in its name than the farmer
+    t += &row(3, "Attach_Farmer", "0.4 0.3 0.4", "");
+    std::fs::write(b.dir.join("home/index.tsv"), t).unwrap();
+    b.ok(&["rebuild"]);
+    let o = b.ok(&["find", "farmer", "-n", "3"]);
+    assert!(o.lines().nth(1).is_some_and(|l| l.contains("SM_Chr_Farmer_01")), "the farmer, not what he wears: {o}");
+    let o = b.ok(&["find", "farmer attach", "-n", "3"]);
+    assert!(o.lines().nth(1).is_some_and(|l| l.contains("Attach_Farmer")), "{o}");
+    let o = b.ok(&["find", "characters", "-n", "10"]);
+    let at = |n: &str| o.lines().position(|l| l.contains(&format!("  {n}  "))).unwrap_or_else(|| panic!("{n}: {o}"));
+    assert!(at("Characters") > at("SM_Chr_Farmer_01") && at("Characters") > at("SM_Bld_House_Characters_01"), "{o}");
+}

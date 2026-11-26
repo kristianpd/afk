@@ -778,6 +778,23 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         let v = match post.get_mut(w) { Some(v) => v, None => post.entry(w.to_string()).or_default() };
         match v.last_mut() { Some(l) if *l >> BITS == r => *l |= f, _ => v.push(r << BITS | f) }
     };
+    // a file that holds several of its pack's own models (every character at once) is seldom the one asked for
+    let key = |s: &str| crate::util::words(s).into_iter().filter(|w| !is_num(w) && !words::PREFIXES.contains(&w.as_str()) && words::sort_of(w).is_none()).map(|w| singular(&w)).collect::<Vec<_>>().join(" ");
+    // they lie on top of each other, each about as big as the file; pieces put together are each smaller than it
+    let long = |s: &[f32; 3]| s.iter().copied().fold(0.0, f32::max);
+    let mut named: HashMap<(&str, String), [f32; 3]> = HashMap::new();
+    for r in recs.iter().filter(|r| r.kind == "model") {
+        let e = named.entry((r.pack.as_str(), key(&r.name))).or_insert([0.0; 3]);
+        if long(&r.facts.size) > long(e) { *e = r.facts.size; }
+    }
+    let holds = |r: &Rec| r.kind == "model" && !r.facts.parts.is_empty() && {
+        let me = key(&r.name);
+        let mut v: Vec<String> = r.facts.parts.split(';').map(key).filter(|k| !k.is_empty() && *k != me).collect();
+        v.sort();
+        v.dedup();
+        let big = |o: &[f32; 3]| long(o) >= 0.7 * long(&r.facts.size) && o[1] >= 0.7 * r.facts.size[1];
+        v.iter().filter(|k| named.get(&(r.pack.as_str(), (*k).clone())).is_some_and(big)).count() >= 4
+    };
     for (i, r) in recs.iter().enumerate() {
         let n = i as u32;
         ids.push((r.id, n));
@@ -835,7 +852,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         let k = KINDS.iter().position(|k| *k == r.kind).unwrap_or(0) as u32;
         let flag = |b: bool, s: u32| (b as u32) << s;
         let bits = k | flag(!r.facts.colliders.is_empty(), 4) | flag(!r.games.is_empty(), 6) | flag(r.has("broken"), 7) | (all.len().min(255) as u32) << 8
-            | flag(r.has("x100?"), 16) | flag(r.has("x0.01?"), 17) | flag(r.has("scale?"), 18);
+            | flag(r.has("x100?"), 16) | flag(r.has("x0.01?"), 17) | flag(r.has("scale?"), 18) | flag(holds(r), 19) | flag(all.iter().any(|w| words::WORN.contains(&w.as_str())), 20);
         rows.extend((tsv.len() as u64).to_le_bytes());
         let line = r.line();
         tsv.extend(line.as_bytes());

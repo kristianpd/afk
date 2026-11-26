@@ -20,6 +20,9 @@ pub const SAME: u8 = 2;
 pub const OTHER: u8 = 3;
 /// The kinds that have a look of their pack's: what is not of it is ordered after and marked.
 pub const STYLED: [&str; 5] = ["model", "scene", "vfx", "texture", "material"];
+/// Words in a name that say what sort of thing it is, and the sort said plainly.
+const SORT_WORDS: [(&str, &[&str]); 4] = [("character", &["chr", "character", "characters"]), ("building", &["bld", "building", "buildings"]), ("vehicle", &["veh", "vehicle", "vehicles"]),
+    ("weapon", &["wep", "weapon", "weapons"])];
 /// `lacks`: the question's words it has nothing for. `near`: those it has only a word like, and that word.
 #[derive(Default)]
 /// `said`: the field of its description a word of the question was found in only there.
@@ -375,6 +378,8 @@ impl Index {
         let whole = |r: u32| whole(r) && mine[r as usize] & hb == hb;
         let pack = f.pack.as_ref();
         let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32);
+        // a hat is what is meant only when a piece worn is asked for
+        let worn = q.iter().any(|w| crate::words::WORN.contains(&w.as_str()));
         let mut best: HashMap<u32, (u32, f32, f32, u32)> = HashMap::new();
         for r in seen {
             let s = total[r as usize] / sum_w;
@@ -386,7 +391,7 @@ impl Index {
             // a flat card is seldom what is meant by the name of a thing
             let long = row.size.iter().copied().fold(0.0, f32::max);
             let card = row.tris > 0 && row.tris <= 16 && long > 0.0 && row.size.iter().any(|x| *x < long * 0.002);
-            let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
+            let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } - if row.bits >> 19 & 1 != 0 { 0.3 } else { 0.0 } - if row.bits >> 20 & 1 != 0 && !worn { 0.1 } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
             // what has every word comes first, then what has something like each, then what lacks one
             let step = if whole(r) { 0 } else if held[r as usize] & need == need && mine[r as usize] & hb == hb { 1 } else if mine[r as usize] & hb == hb || held[r as usize] & hb == 0 { 2 } else { 3 } + minor as u32 + if named.is_some_and(|n| n != k as usize) { 4 } else { 0 };
             let e = best.entry(row.design).or_insert((u32::MAX, f32::MIN, 0.0, 0));
@@ -423,7 +428,8 @@ impl Index {
             for x in v.iter().filter(|x| whole(x.3)) { if let Some(t) = tiers.get(&x.3).filter(|t| **t < SAME) { c[*t as usize] += 1; } }
             c
         });
-        if f.near.is_some() { self.by_look(&mut v, |x| x.0, |x| x.3, &tiers, |x| !called.contains(&x.3)); }
+        // when neither the packs nor those that go with them have it, a look further off says too little to reorder by
+        if looks.is_some_and(|c| c[0] + c[1] > 0) { self.by_look(&mut v, |x| x.0, |x| x.3, &tiers, |x| !called.contains(&x.3)); }
         let designs: usize = kinds.iter().map(|k| k.1).sum();
         let top = v.iter().map(|x| x.2).fold(0.0, f32::max);
         let verdict = if designs > 0 { "strong" } else if v.first().is_some_and(|x| held[x.3 as usize] & need == need) && top >= 0.5 { "near" } else if top >= 0.5 { "fair" } else { "none" };
@@ -499,6 +505,31 @@ impl Index {
         }
         h.words.sort();
         h
+    }
+    /// What a pack holds in place of a thing it has nothing called: of the sort its namesakes elsewhere are (`like`,
+    /// best first: characters, buildings, vehicles, weapons), and its kind, nearest their look first; nothing when most of
+    /// them are of no such sort. The sort, said as a word, and the rows, one a design.
+    pub fn stand_ins(&self, like: &[u32], within: &HashSet<u32>, want: usize) -> (Option<&'static str>, Vec<u32>) {
+        let Some(&first) = like.first() else { return (None, vec![]) };
+        let kind = self.row(first).bits & 15;
+        let like: Vec<u32> = like.iter().copied().filter(|r| self.row(*r).bits & 15 == kind).take(6).collect();
+        let sort_of = |r: u32| { let w = crate::util::words(&self.head(r).2); SORT_WORDS.iter().position(|(_, s)| w.iter().any(|x| s.contains(&x.as_str()))) };
+        let mut count = [0usize; SORT_WORDS.len()];
+        for r in &like { if let Some(s) = sort_of(*r) { count[s] += 1; } }
+        let Some(sort) = (0..count.len()).max_by_key(|s| (count[*s], std::cmp::Reverse(*s))).filter(|s| count[*s] * 2 > like.len()) else { return (None, vec![]) };
+        let b = self.part(5);
+        let print = |r: u32| &b[r as usize * 32..][..32];
+        let mut best: HashMap<u32, (f32, u32)> = HashMap::new();
+        for &r in within {
+            let row = self.row(r);
+            if row.bits & 15 != kind || sort_of(r) != Some(sort) { continue; }
+            let d = like.iter().filter_map(|l| facts::apart(print(*l), print(r))).fold(1.0f32, f32::min);
+            let e = best.entry(row.design).or_insert((d, r));
+            if d < e.0 || d == e.0 && r < e.1 { *e = (d, r); }
+        }
+        let mut v: Vec<(f32, u32)> = best.into_values().collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        (Some(SORT_WORDS[sort].0), v.into_iter().take(want).map(|x| x.1).collect())
     }
     /// The rows whose own pack is this one (not those it only shares a file with).
     pub fn rows_of(&self, pack: &str) -> Vec<u32> {

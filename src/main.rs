@@ -36,7 +36,7 @@ const HELP: &str = "afk, the asset finder kit: game assets in the folders you ha
   afk find \"guard tower, sandbag wall\"    each part between commas (or quotes) is its own question; two or three words do best
       -k KIND  model anim sound ui texture material font scene vfx      -p PACK  one pack by its full name, or all with these words
       -s 8..14  longest side in metres     -t 5000  at most that many triangles     -n 10  results per question
-      --near PACK  that pack's first, then the packs that go with it, then its style; the rest say (other style)
+      --near PACK  its own first (or its own of that sort: characters for a cowboy), then packs that go with it
       \"N match\": they have every word. After \"-- these do not\", brackets say what is missing: (no skull), (cave for dungeon)
       --sheet (-S)  and a sheet of the results; sheet: PATH is the first line
       \"is:\" lines: what a describer wrote it is (searched too)
@@ -931,7 +931,9 @@ fn range(s: &str) -> Result<(f32, f32), String> {
 fn kind(a: &Args) -> Result<Option<String>, String> {
     let Some(k) = a.get("kind") else { return Ok(None) };
     let k = match k.trim_end_matches('s') { "audio" => "sound", "animation" => "anim", "sprite" | "icon" | "ui" => "ui", k => k }.to_string();
-    if KINDS.contains(&k.as_str()) { Ok(Some(k)) } else { Err(format!("no kind {k}; kinds are {}", KINDS.join(" "))) }
+    if KINDS.contains(&k.as_str()) { Ok(Some(k)) }
+    else if k.contains(',') { Err(format!("-k {k}: one kind; to ask for several kinds at once leave -k out: each question finds its own (\"door, footstep, health bar\")")) }
+    else { Err(format!("no kind {k}; kinds are {}", KINDS.join(" "))) }
 }
 fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
     let mut f = Filter { kind: kind(a)?, collider: a.on("collider"), in_game: a.on("in-game"), plain: a.on("plain"), pack: in_packs(a, ix)?.map(|x| x.0), near: near(a)?, ..Default::default() };
@@ -1008,13 +1010,29 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     if a.on("json") { out.push('['); }
     // which packs the words meant, unless it is the one named
     else if let Some((_, v)) = in_packs(a, &ix)?.filter(|x| x.1.len() != 1 || a.get("pack") != Some(x.1[0].as_str())) { let _ = writeln!(out, "in {}: {}{}", if v.len() == 1 { "pack".into() } else { format!("{} packs", v.len()) }, v[..v.len().min(6)].join(", "), if v.len() > 6 { "..." } else { "" }); }
+    // the pack the answer should come from: the one -p names, or those --near names
+    let home: Option<(std::collections::HashSet<u32>, String)> = if a.words.is_empty() || a.on("json") { None }
+        else if let (Some(p), Some(name)) = (&f.pack, a.get("pack")) { Some((p.clone(), name.to_string())) }
+        else { f.near.as_ref().map(|m| (m.iter().filter(|x| *x.1 == 0).flat_map(|x| ix.rows_of(x.0)).collect(), a.get("near").unwrap_or_default().to_string())) };
     for (i, q) in qs.iter().enumerate() {
         let mut r = if a.words.is_empty() { ix.every(&f, n * 2) } else { ix.find(q, &f, n * 2) };
         once(&ix, &mut r, n);
+        // nothing there by that name: what the pack has of the sort its namesakes elsewhere are, nearest their look
+        let mut stand: Option<(Option<&'static str>, String, Vec<u32>)> = None;
+        if let Some((rows, name)) = home.as_ref().filter(|h| !h.0.is_empty() && !r.hits.iter().any(|x| x.lacks.is_empty() && x.near.is_empty() && h.0.contains(&x.rec))) {
+            let wide = search::Filter { pack: None, near: None, hide: f.hide.clone(), kind: f.kind.clone(), ..Default::default() };
+            let g = ix.find(q, &wide, 12);
+            let like: Vec<u32> = g.hits.iter().filter(|x| x.lacks.is_empty() && x.near.is_empty() && !rows.contains(&x.rec) && search::STYLED.contains(&KINDS[(ix.row(x.rec).bits & 15) as usize])).map(|x| x.rec).collect();
+            let (sort, v) = ix.stand_ins(&like, rows, n.min(4));
+            if !v.is_empty() { stand = Some((sort, format!("{name} has nothing called that; its {}most like {} ({}):", sort.map(|x| format!("{x}s ")).unwrap_or_default(), ix.head(like[0]).2, ix.head(like[0]).3), v)); }
+        }
+        if let Some((_, _, v)) = &stand { r.hits.retain(|h| !v.contains(&h.rec)); }
         r.without.retain(|w| !r.hits.iter().any(|h| KINDS[(ix.row(h.rec).bits & 15) as usize] == w.0));
         r.without.truncate(3);
-        any |= r.verdict != "none";
-        picked.push((Some(if q.is_empty() { f.kind.clone().unwrap_or_default() } else { q.clone() }), r.hits.iter().map(|h| h.rec).collect()));
+        any |= r.verdict != "none" || stand.is_some();
+        let mut rows: Vec<u32> = stand.iter().flat_map(|s| s.2.iter().copied()).chain(r.hits.iter().map(|h| h.rec)).collect();
+        rows.truncate(n.max(stand.as_ref().map_or(0, |s| s.2.len())));
+        picked.push((Some(if q.is_empty() { f.kind.clone().unwrap_or_default() } else { q.clone() }), rows));
         if a.on("json") {
             let l = |v: &[String]| v.iter().map(|w| json_str(w)).collect::<Vec<_>>().join(",");
             let _ = write!(out, "{}{{\"question\":{},\"match\":{},\"designs\":{},\"unknown\":[{}],\"results\":[", if i > 0 { "," } else { "" }, json_str(q), json_str(r.verdict), r.designs, l(&r.unknown.iter().map(|u| u.0.clone()).collect::<Vec<_>>()));
@@ -1046,7 +1064,17 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
         let spelt = r.unknown.iter().map(|(w, s)| match s { Some(s) => format!("{w} (is it {s}?)"), None => w.clone() }).collect::<Vec<_>>().join(", ");
         let slips: String = r.slips.iter().map(|(w, s)| format!("  (is {w} {s}?)")).collect();
         let _ = writeln!(out, "{}# {q}: {head}{}{slips}", if i > 0 { "\n" } else { "" }, if spelt.is_empty() { String::new() } else { format!("  (no asset has: {spelt})") });
+        if let Some((_, said, v)) = &stand {
+            let _ = writeln!(out, "-- {said}");
+            for x in v {
+                let _ = writeln!(out, "{}", line(&asked(a, ix.rec(*x)), brief(a)).trim_end());
+                if let Some(t) = ix.is(*x) { let _ = writeln!(out, "  {}: {}", t.head(), t.short()); }
+            }
+            if !r.hits.is_empty() { out.push_str("-- elsewhere, by name:\n"); }
+        }
         for (k, h) in r.hits.iter().enumerate() {
+            // several questions at once: what lacks a word is only noise beside two that have every one
+            if k == shown && qs.len() > 1 && shown >= 2 && r.verdict != "all" { break; }
             if k == shown && k > 0 && r.verdict != "all" { out.push_str("-- these do not:\n"); }
             let _ = write!(out, "{}", line(&asked(a, ix.rec(h.rec)), brief(a)));
             for (w, t) in &h.near { let _ = if w == t { write!(out, "  (only in it: {w})") } else { write!(out, "  ({t} for {w})") }; }
@@ -1057,7 +1085,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             if let (Some((at, w)), None) = (&h.from, &h.said) { let _ = write!(out, "  ({at}: {w})"); }
             if h.other { out.push_str("  (other style)"); }
             out.push('\n');
-            if let Some(t) = is { let _ = writeln!(out, "  {}: {}", t.head(), t.short()); }
+            if let Some(t) = is.filter(|_| !h.other) { let _ = writeln!(out, "  {}: {}", t.head(), t.short()); }
         }
         if theme.is_none() && !matches!(r.verdict, "strong" | "all") && !q.is_empty() && theme::named_by_packs(&ix, q) { theme = Some(q.clone()); }
         // what else lacks a word is said only when what is shown may be the wrong kind: not when it is the thing asked for
