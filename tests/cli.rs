@@ -1911,9 +1911,9 @@ fn a_theme_is_answered_with_packs() {
     assert!(under(&o, "big-pack")[1].starts_with("holds: Crates 40, Cellar 3"), "{o}");
     // what has the word outside the packs shown, and how to find it
     assert!(o.contains("\nalso: sound 1 with cellar  (afk find \"cellar\" -k sound)\n"), "{o}");
-    // every word before some: the pack with both comes first; the labelled one says the word it lacks
+    // a label outweighs a few things with each word; the labelled one says the word it lacks
     let o = b.ok(&["theme", "pirate cellar", "--no-sheet"]);
-    assert_eq!(ranked(&o)[..2], ["rum-pack", "sea-pack"], "{o}");
+    assert_eq!(ranked(&o)[..2], ["sea-pack", "rum-pack"], "{o}");
     assert_eq!(under(&o, "sea-pack")[0], "has: pirate (label); no: cellar", "{o}");
     assert!(under(&o, "rum-pack")[0].starts_with("has: pirate 2 (") && under(&o, "rum-pack")[0].contains(", cellar 1 (Cellar_Rum_01)"), "{o}");
     // -n, and how many more fit
@@ -1976,4 +1976,84 @@ fn find_says_a_question_of_pack_words_may_be_a_theme() {
     assert!(o.ends_with("a theme? afk theme \"harbour\"\n"), "{o}");
     assert!(!b.ok(&["find", "pirate"]).contains("a theme?"), "a label has it, but so do things themselves");
     assert!(!b.afk(&["find", "zeppelin"]).1.contains("a theme?"), "no pack has it");
+}
+#[test]
+fn a_theme_ranks_by_label_and_by_rare_words() {
+    let b = Box_::new("themerank");
+    let cube = |h: f64| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    let word = |mut i: usize| { let mut w = String::new(); for _ in 0..3 { w.push((b'a' + (i % 26) as u8) as char); i /= 26; } w };
+    // a pack labelled with the first word that holds nothing of the second, and a big one with one thing for each
+    for n in ["Rope_01", "Sail_01", "Anchor_01", "Cannon_01"] { b.put(&format!("lib/sea-pack/Props/{n}.fbx"), &cube(100.0)); }
+    for i in 0..30 { b.put(&format!("lib/misc-pack/Things/Thing_{}.fbx", word(i * 5 + 1)), &cube(100.0 + i as f64)); }
+    for n in ["Pirate_Hat_01", "Tavern_Sign_01"] { b.put(&format!("lib/misc-pack/Things/{n}.fbx"), &cube(90.0)); }
+    // a word four packs' labels have, and one word only one has
+    for p in ["stone-a", "stone-b", "stone-c", "stone-gothic"] { for n in ["Wall_01", "Arch_01", "Step_01"] { b.put(&format!("lib/{p}/Walls/{n}.fbx"), &cube(100.0)); } }
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    b.ok(&["label", "sea-pack", "pirate", "ships"]);
+    for p in ["stone-a", "stone-b", "stone-c"] { b.ok(&["label", p, "stone", "castle"]); }
+    b.ok(&["label", "stone-gothic", "stone", "gothic"]);
+    let o = b.ok(&["theme", "pirate tavern", "--no-sheet"]);
+    assert_eq!(ranked(&o)[..2], ["sea-pack", "misc-pack"], "{o}");
+    // the rare word says more: the pack with both words of its label first, then by the common word alone
+    let o = b.ok(&["theme", "gothic stone", "--no-sheet"]);
+    assert_eq!(ranked(&o)[0], "stone-gothic", "{o}");
+    let o = b.ok(&["theme", "gothic castle", "--no-sheet"]);
+    assert_eq!(ranked(&o)[0], "stone-gothic", "one pack has gothic, three have castle: {o}");
+}
+#[test]
+fn a_theme_says_only_what_says_something() {
+    let b = Box_::new("themesays");
+    themed(&b);
+    // models outside the packs shown are in the count of packs that fit, not on an also line
+    let o = b.ok(&["theme", "cellar", "-n", "1", "--no-sheet"]);
+    assert!(o.contains("\nalso: sound 1 with cellar") && !o.contains("also: model"), "{o}");
+    // the head line counts no pictures or materials
+    b.put("lib/keep-pack/Textures/Cellar_Stone.png", &fixture::png(16, 16, |_, _| [90, 90, 90, 255]));
+    b.ok(&["index"]);
+    let o = b.ok(&["theme", "cellar", "--no-sheet"]);
+    assert!(o.lines().nth(1).unwrap().ends_with("keep-pack  6 model"), "{o}");
+}
+#[test]
+fn a_hyphened_word_is_one_word() {
+    let b = Box_::new("themehyphen");
+    let cube = |h: f64| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    for p in ["lab-pack", "sci-pack", "fi-pack"] { for n in ["Desk_01", "Lamp_01", "Chair_01"] { b.put(&format!("lib/{p}/Props/{n}.fbx"), &cube(100.0)); } }
+    for n in ["SciFi_Crate_01", "Box_01", "Shelf_01"] { b.put(&format!("lib/crate-pack/Props/{n}.fbx"), &cube(100.0)); }
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    b.ok(&["label", "lab-pack", "sci-fi", "lab"]);
+    b.ok(&["label", "sci-pack", "sci", "museum"]);
+    b.ok(&["label", "fi-pack", "fi", "museum"]);
+    let o = b.ok(&["theme", "sci-fi", "--no-sheet"]);
+    assert_eq!(ranked(&o), ["lab-pack", "crate-pack"], "never two loose halves: {o}");
+    assert!(o.starts_with("# theme: sci-fi: 2 packs\n"), "{o}");
+}
+#[test]
+fn a_theme_row_is_biggest_first_and_needs_three_things() {
+    let b = Box_::new("themerow");
+    let cube = |w: f64, h: f64| fixture::cube(w, h, w, 1.0, true, true);
+    for (n, h) in [("Cup_01", 10.0), ("Plate_01", 8.0), ("Spoon_01", 6.0)] { b.put(&format!("lib/inn-pack/Props/{n}.fbx"), &cube(10.0, h)); }
+    for (n, h) in [("House_01", 700.0), ("Barn_01", 800.0)] { b.put(&format!("lib/inn-pack/Buildings/{n}.fbx"), &cube(600.0, h)); }
+    for n in ["Mug_01", "Bottle_01"] { b.put(&format!("lib/tiny-pack/{n}.fbx"), &cube(10.0, 10.0)); }
+    // no folder says anything: what the names start with
+    for n in ["Barrel_Oak", "Barrel_Pine", "Crate_Big"] { b.put(&format!("lib/loose-pack/{n}.fbx"), &cube(50.0, 50.0)); }
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    for p in ["inn-pack", "tiny-pack", "loose-pack"] { b.ok(&["label", p, "inn"]); }
+    let seen = b.dir.join("seen.tsv");
+    let env = [("AFK_SEEN", seen.to_str().unwrap())];
+    let (c, o) = b.with_env(&["theme", "inn"], &env);
+    assert_eq!(c, 0, "{o}");
+    assert_eq!(under(&o, "tiny-pack").last(), Some(&"(nothing to draw)"), "{o}");
+    assert!(!under(&o, "inn-pack").contains(&"(nothing to draw)"), "{o}");
+    assert!(under(&o, "loose-pack").contains(&"holds: barrel 2, crate 1"), "{o}");
+    let ids: Vec<String> = std::fs::read_to_string(&seen).unwrap().lines().map(|l| l.split('\t').nth(1).unwrap().to_string()).collect();
+    let name = |id: &str| b.ok(&["show", id]).split_whitespace().nth(1).unwrap().to_string();
+    let names: Vec<String> = ids.iter().map(|i| name(i)).collect();
+    // inn-pack's row: the buildings, biggest first, then the props; loose-pack's three; nothing of tiny-pack
+    let inn: Vec<&str> = names.iter().map(|s| s.as_str()).filter(|n| !n.starts_with("Barrel") && !n.starts_with("Crate")).collect();
+    assert_eq!(inn[..2], ["Barn_01", "House_01"], "{names:?}");
+    assert_eq!(names.len(), 8, "{names:?}");
+    assert!(!names.iter().any(|n| n.starts_with("Mug") || n.starts_with("Bottle")), "{names:?}");
 }
