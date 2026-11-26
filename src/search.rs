@@ -11,10 +11,13 @@ pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); PAR
 pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u32 }
 
 #[derive(Default)]
-/// `near`: packs whose look comes first, 0 for those named and 1 for the packs that go with them.
+/// `near`: packs whose look comes first, 0 for those named, 1 for the packs that go with them, `SAME` for the other
+/// packs of their style.
 pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>>, pub near: Option<HashMap<String, u8>> }
-/// What is not in the packs asked to come first, nor in the packs that go with them.
-pub const OTHER: u8 = 2;
+/// Of the style of the packs asked to come first, but not among those that go with them: after them, unmarked.
+pub const SAME: u8 = 2;
+/// Of another style than the packs asked to come first (or of none measured): last, and marked.
+pub const OTHER: u8 = 3;
 /// The kinds that have a look of their pack's: what is not of it is ordered after and marked.
 pub const STYLED: [&str; 5] = ["model", "scene", "vfx", "texture", "material"];
 /// `lacks`: the question's words it has nothing for. `near`: those it has only a word like, and that word.
@@ -416,7 +419,7 @@ impl Index {
         let tiers: HashMap<u32, u8> = match f.near.as_ref() { Some(n) => v.iter().map(|x| (x.3, self.tier(x.3, n))).collect(), None => HashMap::new() };
         let looks = f.near.as_ref().map(|_| {
             let mut c = [0usize; 2];
-            for x in v.iter().filter(|x| whole(x.3)) { if let Some(t) = tiers.get(&x.3).filter(|t| **t < OTHER) { c[*t as usize] += 1; } }
+            for x in v.iter().filter(|x| whole(x.3)) { if let Some(t) = tiers.get(&x.3).filter(|t| **t < SAME) { c[*t as usize] += 1; } }
             c
         });
         if f.near.is_some() { self.by_look(&mut v, |x| x.0, |x| x.3, &tiers, |x| !called.contains(&x.3)); }

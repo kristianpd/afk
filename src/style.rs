@@ -14,6 +14,16 @@ const LABELS: f32 = 0.6;
 const FILES: f32 = 0.5;
 /// Shared label words this rare in all (the sum of ln(packs / packs with the word)) say two packs are of one world.
 const SAME_WORLD: f32 = 3.0;
+/// Two packs this near in style alone (the share of flat-coloured and of detailed models, log10 of median triangles and
+/// of triangles a metre; not colour, nor labels, nor files) are of one style. Settled on a real library: at 0.5 a
+/// maker's big flat-coloured family holds together (a town, a city and a dungeon of one look are within it) and none of
+/// its textured packs is; half the flat family's pairs are nearer, and only one in twenty of the flat-textured pairs is
+/// under 0.9.
+pub const SAME_STYLE: f32 = 0.5;
+/// A pack with fewer look-alikes than this (packs of the same style) takes the packs that go with it more from its
+/// label words: of a textured pirate pack's few look-alikes, most are of other worlds.
+const LONE: usize = 12;
+const LABELS_LONE: f32 = 0.9;
 /// The file beside the index.
 pub const FILE: &str = "styles.tsv";
 
@@ -74,8 +84,20 @@ impl Styles {
         let rare = df.iter().map(|(w, n)| (w.to_string(), (words.len() as f32 / n).ln())).collect();
         Some(Styles { packs, at, words, rare })
     }
-    /// How far apart two packs' looks are.
-    fn apart(&self, a: usize, b: usize) -> f32 {
+    /// How far apart two packs are in style alone.
+    fn style_apart(&self, a: usize, b: usize) -> f32 {
+        let (x, y) = (&self.packs[a].v, &self.packs[b].v);
+        [0, 1, 6, 7].iter().map(|i| (x[*i] - y[*i]) * (x[*i] - y[*i])).sum::<f32>().sqrt()
+    }
+    /// The packs of the same style as a pack, nearest first; none when it has no style.
+    pub fn same(&self, pack: &str) -> Vec<String> {
+        let Some(&a) = self.at.get(pack) else { return vec![] };
+        let mut v: Vec<(f32, usize)> = (0..self.packs.len()).filter(|b| *b != a).map(|b| (self.style_apart(a, b), b)).filter(|x| x.0 < SAME_STYLE).collect();
+        v.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        v.into_iter().map(|(_, b)| self.packs[b].name.clone()).collect()
+    }
+    /// How far apart two packs' looks are, as `a` sees it: a pack with few look-alikes leans more on its labels.
+    fn apart(&self, a: usize, b: usize, lone: bool) -> f32 {
         let (x, y) = (&self.packs[a], &self.packs[b]);
         let d = x.v.iter().zip(&y.v).map(|(p, q)| (p - q) * (p - q)).sum::<f32>().sqrt();
         let (wa, wb) = (&self.words[a], &self.words[b]);
@@ -84,12 +106,14 @@ impl Styles {
         // most labels little
         let labels = (wa.intersection(wb).map(|s| w(s)).sum::<f32>() / SAME_WORLD).min(1.0);
         let files = x.shared.get(&y.name).copied().unwrap_or(0) as f32 / x.files.min(y.files).max(1) as f32;
-        d * (1.0 - LABELS * labels) * (1.0 - FILES * files.min(1.0))
+        let pull: f32 = if lone { LABELS_LONE } else { LABELS };
+        d * (1.0 - pull * labels) * (1.0 - FILES * files.min(1.0))
     }
     /// The `n` packs nearest a pack's look, nearest first, leaving out those named; none when it has no style.
     pub fn near(&self, pack: &str, n: usize, but: &[&str]) -> Vec<String> {
         let Some(&a) = self.at.get(pack) else { return vec![] };
-        let mut v: Vec<(f32, usize)> = (0..self.packs.len()).filter(|b| *b != a && !but.contains(&self.packs[*b].name.as_str())).map(|b| (self.apart(a, b), b)).collect();
+        let lone = (0..self.packs.len()).filter(|b| *b != a && self.style_apart(a, *b) < SAME_STYLE).count() < LONE;
+        let mut v: Vec<(f32, usize)> = (0..self.packs.len()).filter(|b| *b != a && !but.contains(&self.packs[*b].name.as_str())).map(|b| (self.apart(a, b, lone), b)).collect();
         v.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         v.into_iter().take(n).map(|(_, b)| self.packs[b].name.clone()).collect()
     }

@@ -2230,3 +2230,29 @@ fn near_a_pack_only_what_is_named_for_the_thing_moves_up() {
     let o = b.ok(&["find", "street lamp", "--near", "town", "-n", "3"]);
     assert_eq!(order(&o), ["Streetlamp_01", "Street_Lamp_01", "Street_Clamp_01"], "{o}");
 }
+#[test]
+fn the_other_style_mark_is_of_style_alone() {
+    let b = Box_::new("samestyle");
+    // the town, eight look-alikes, a city of the same style in other colours, a detailed keep
+    let near: Vec<String> = (0..8).map(|i| format!("near-{i}")).collect();
+    let mut packs: Vec<(&str, usize, u32, &str, &str)> = near.iter().enumerate().map(|(i, n)| (n.as_str(), 40, 305 + 5 * i as u32, "flat-coloured vivid", "")).collect();
+    packs.extend([("town", 40, 300, "flat-coloured vivid", ""), ("city", 40, 300, "flat-coloured muted dark", ""), ("keep", 40, 6000, "detailed muted dark", "")]);
+    styled_library(&b, &packs, &[]);
+    assert!(!goes(&b.ok(&["packs", "town"])).contains(&"city".into()), "the city is not among the nearest few");
+    let o = b.ok(&["find", "road", "--near", "town", "-n", "20"]);
+    let order: Vec<&str> = o.lines().filter(|l| l.contains("Road_")).map(|l| l.split_whitespace().nth(2).unwrap()).collect();
+    assert_eq!(order.len(), 11, "{o}");
+    assert_eq!((order[0], order[9], order[10]), ("town", "city", "keep"), "named, those that go with it, the same style, the rest: {o}");
+    let marked: Vec<&str> = o.lines().filter(|l| l.ends_with("  (other style)")).map(|l| l.split_whitespace().nth(2).unwrap()).collect();
+    assert_eq!(marked, ["keep"], "{o}");
+}
+#[test]
+fn a_pack_with_few_look_alikes_leans_on_its_labels() {
+    let b = Box_::new("lone");
+    // a detailed pirate pack, a few detailed packs of other worlds, and a flat-coloured pirate pack
+    let grim: Vec<String> = (0..4).map(|i| format!("grim-{i}")).collect();
+    let mut packs: Vec<(&str, usize, u32, &str, &str)> = grim.iter().map(|g| (g.as_str(), 40, 20000, "detailed muted dark", "")).collect();
+    packs.extend([("realm", 40, 6000, "detailed muted dark", ""), ("isle", 40, 300, "flat-coloured vivid", "")]);
+    styled_library(&b, &packs, &[("realm", "pirate harbour ships"), ("isle", "pirate harbour ships")]);
+    assert_eq!(goes(&b.ok(&["packs", "realm"]))[0], "isle");
+}

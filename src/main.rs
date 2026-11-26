@@ -926,7 +926,7 @@ fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
     Ok(f)
 }
 
-/// The packs `--near` names (0) and the packs that go with each (1).
+/// The packs `--near` names (0), the packs that go with each (1) and the other packs of their style (`search::SAME`).
 fn near(a: &Args) -> Result<Option<HashMap<String, u8>>, String> {
     let Some(v) = a.get("near") else { return Ok(None) };
     let t = pack_table();
@@ -946,6 +946,7 @@ fn near(a: &Args) -> Result<Option<HashMap<String, u8>>, String> {
     let mut m: HashMap<String, u8> = names.iter().map(|n| (n.to_string(), 0)).collect();
     if let Some(s) = style::Styles::open() {
         for n in &names { for o in s.near(n, 8, &names) { m.entry(o).or_insert(1); } }
+        for n in &names { for o in s.same(n) { m.entry(o).or_insert(search::SAME); } }
     }
     Ok(Some(m))
 }
