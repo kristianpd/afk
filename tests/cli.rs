@@ -391,7 +391,7 @@ fn sheets_show_sprites_and_get_makes_them_ready() {
     assert!(std::fs::read(b.dir.join("game/s.png")).unwrap().starts_with(b"\x89PNG"));
     let o = b.ok(&["sheet", "-p", "hud", "-o", "p.png", "--on", "check"]);
     assert!(o.contains("Steel") && o.contains("Rust") && !o.contains("Zebra"), "{o}");
-    assert!(b.ok(&["sheet", "frame"]).contains("wrote "), "with no -o it picks its own file");
+    assert!(b.ok(&["sheet", "frame"]).contains("sheet: "), "with no -o it picks its own file");
     assert_eq!(b.afk(&["sheet", "frame", "-o", "x.png", "--on", "purple"]).0, 2);
     let (steel, rust, zebra) = (b.id("steel frame"), b.id("rust frame"), b.id("zebra frame"));
     assert!(b.ok(&["show", &steel]).contains("borders left 6"));
@@ -463,7 +463,8 @@ fn finishes_fold_cards_sink_and_long_packs_are_summed_up() {
     assert!(o.contains("too many to name; afk packs big-pack FOLDER") && o.contains("Set0: ") && o.len() < 2000, "{o}");
     assert!(b.ok(&["packs", "big-pack", "set1"]).contains("Thing"));
     let o = b.ok(&["sheet", "-p", "big", "--variants", "-o", "g.png"]);
-    assert!(o.starts_with(&format!("{} more than fit", o.split(' ').next().unwrap())), "{o}");
+    let more = o.lines().find(|l| !l.starts_with("sheet: ") && !l.ends_with(" sheets:")).unwrap();
+    assert!(o.starts_with(&format!("{} pictures on 4 sheets:\nsheet: ", o.split(' ').next().unwrap())) && more.ends_with("for the next"), "{o}");
 }
 
 #[test]
@@ -1089,14 +1090,14 @@ fn a_sheet_with_no_file_named_gets_its_own() {
         p
     };
     let (old, young, other) = (aged("afk-sheet-1-0.png", 25), aged("afk-sheet-2-0.png", 23), aged("mine.png", 99));
-    let (one, two) = (named_png(&b.ok(&["sheet", "guard tower", "-k", "model"]), "wrote "), named_png(&b.ok(&["sheet", "crate", "-k", "model"]), "wrote "));
+    let (one, two) = (named_png(&b.ok(&["sheet", "guard tower", "-k", "model"]), "sheet: "), named_png(&b.ok(&["sheet", "crate", "-k", "model"]), "sheet: "));
     assert!(!old.exists() && young.exists() && other.exists());
     assert_ne!(one, two, "two sheets never share a file");
     for p in [&one, &two] { assert_eq!(p.parent().unwrap().canonicalize().unwrap(), own, "{}", p.display()); }
     let name = one.file_name().unwrap().to_string_lossy().into_owned();
     assert!(name.starts_with("afk-sheet-") && name.ends_with(".png"), "{name}");
     // -o still says where, and is said in full
-    let p = named_png(&b.ok(&["sheet", "crate", "-k", "model", "-o", "mine.png"]), "wrote ");
+    let p = named_png(&b.ok(&["sheet", "crate", "-k", "model", "-o", "mine.png"]), "sheet: ");
     assert_eq!(p, b.dir.join("game/mine.png"));
 }
 
@@ -1106,16 +1107,17 @@ fn find_with_a_sheet_says_and_draws_the_same_results() {
     b.library();
     let plain = b.ok(&["find", "guard tower", "crate"]);
     let o = b.ok(&["find", "guard tower", "crate", "--sheet"]);
-    assert!(o.starts_with(&plain), "the text results come first, as they are: {o}");
     let p = named_png(&o, "sheet: ");
+    let first = format!("sheet: {}\n", p.display());
+    assert!(o.starts_with(&first) && o[first.len()..].starts_with(&plain), "where the sheet is, then the text results as they are: {o}");
     assert!(p.starts_with(b.tmp()), "{o}");
     // numbered as a sheet of those ids would be, one question after the other
     let (tower, crate_) = (b.id("guard tower"), b.id("crate"));
-    let list: Vec<&str> = o[plain.len()..].lines().filter(|l| l.starts_with("  ")).collect();
+    let list: Vec<&str> = o[first.len() + plain.len()..].lines().filter(|l| l.starts_with("  ")).collect();
     assert!(list[0].starts_with(&format!("  1  {tower}")) && list.iter().any(|l| l.contains(&crate_)), "{o}");
     // the legend says each result once: number, id, name, since the facts are in the results above
     for l in &list { assert_eq!(l.split("  ").filter(|p| !p.is_empty()).count(), 3, "{o}"); }
-    assert!(!o[plain.len()..].contains("tri") && !o[plain.len()..].contains("is:"), "{o}");
+    assert!(!o[first.len() + plain.len()..].contains("tri") && !o[first.len() + plain.len()..].contains("is:"), "{o}");
     let ids: Vec<&str> = list.iter().map(|l| &l[5..13]).collect();
     let mut args = vec!["sheet", "-o", "ids.png"];
     args.extend(ids.iter().copied());
@@ -1128,7 +1130,7 @@ fn find_with_a_sheet_says_and_draws_the_same_results() {
     // a sheet of two questions is taller than of one with as many pictures: each starts its row under its label
     let tall = |o: &str| { let b = std::fs::read(named_png(o, "sheet: ")).unwrap(); u32::from_be_bytes([b[20], b[21], b[22], b[23]]) };
     let two = tall(&b.ok(&["find", "guard tower", "crate", "-k", "model", "-n", "1", "--sheet"]));
-    let one = tall(&b.ok(&["sheet", &tower, &crate_, "-o", "x.png"]).replace("wrote ", "sheet: "));
+    let one = tall(&b.ok(&["sheet", &tower, &crate_, "-o", "x.png"]));
     assert!(two > one, "{two} {one}");
     assert_eq!(b.afk(&["find", "crate", "--sheet", "--json"]).0, 2);
 }
@@ -1140,7 +1142,7 @@ fn paths_are_one_line_a_result() {
     let (tower, crate_) = (b.id("guard tower"), b.id("crate"));
     let lib = b.dir.join("lib").canonicalize().unwrap();
     let check = |o: &str, want: &[&str]| {
-        let l: Vec<Vec<&str>> = o.lines().filter(|l| !l.starts_with("wrote ")).map(|l| l.split('\t').collect()).collect();
+        let l: Vec<Vec<&str>> = o.lines().filter(|l| !l.starts_with("sheet: ")).map(|l| l.split('\t').collect()).collect();
         assert_eq!(l.len(), want.len(), "{o}");
         for (i, (l, id)) in l.iter().zip(want).enumerate() {
             assert_eq!((l.len(), l[0], l[1]), (3, (i + 1).to_string().as_str(), *id), "{o}");
@@ -1173,7 +1175,7 @@ fn every_numbered_picture_is_on_a_sheet() {
         let o = b.ok(args);
         let listed: Vec<usize> = o.lines().filter(|l| l.starts_with(' ')).filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect();
         let (mut held, mut files) = (Vec::new(), Vec::new());
-        for l in o.lines().filter_map(|l| l.strip_prefix("wrote ")) {
+        for l in o.lines().filter_map(|l| l.strip_prefix("sheet: ")) {
             let (f, range) = match l.split_once("  ") { Some((f, r)) => (f, Some(r)), None => (l, None) };
             let png = std::fs::read(f).unwrap();
             let (w, h) = (u32::from_be_bytes(png[16..20].try_into().unwrap()) as usize, u32::from_be_bytes(png[20..24].try_into().unwrap()) as usize);
@@ -1353,12 +1355,16 @@ fn sheets_to_scale() {
     let b = Box_::new("toscale");
     b.library();
     let (tower, crate_) = (b.id("guard tower"), b.id("crate"));
-    let px = |o: &str| { let f = named_png(o, "wrote "); std::fs::read(f).unwrap() };
+    let px = |o: &str| { let f = named_png(o, "sheet: "); std::fs::read(f).unwrap() };
     let plain = px(&b.ok(&["sheet", &tower, &crate_, "-o", "p.png"]));
     let scaled = px(&b.ok(&["sheet", &tower, &crate_, "--to-scale", "-o", "s.png"]));
     assert_ne!(plain, scaled);
     let o = b.ok(&["find", "guard tower, crate", "-k", "model", "--sheet", "--to-scale"]);
-    named_png(&o, "sheet: ");
+    let p = named_png(&o, "sheet: ");
+    // a reader that keeps only the first line (head) still has where the sheet is
+    assert!(o.starts_with(&format!("sheet: {}\n", p.display())), "{o}");
+    let o = b.ok(&["sheet", &tower, &crate_, "-o", "q.png"]);
+    assert!(o.starts_with(&format!("sheet: {}\n", b.dir.join("game/q.png").display())), "{o}");
 }
 
 #[test]
@@ -1585,7 +1591,7 @@ fn a_file_in_two_packs_is_handed_out_from_the_pack_asked() {
     let b = Box_::new("ownpath");
     b.library();
     // what pick hands out after a find with a sheet
-    let path = |args: &[&str]| { let o = b.ok(args); let id = &o.lines().nth(1).unwrap()[..8]; b.ok(&["pick", &format!("crate={id}")]).lines().next().unwrap().split('\t').nth(4).unwrap().to_string() };
+    let path = |args: &[&str]| { let o = b.ok(args); let id = &o.lines().nth(2).unwrap()[..8]; b.ok(&["pick", &format!("crate={id}")]).lines().next().unwrap().split('\t').nth(4).unwrap().to_string() };
     assert!(path(&["find", "crate", "-n", "1", "--sheet"]).contains("/fort-pack/"), "unasked, the first pack's copy");
     let o = path(&["find", "crate", "-p", "other-pack", "-n", "1", "--sheet"]);
     assert!(o.contains("/other-pack/") && o.ends_with("SM_Prop_Crate_01.fbx"), "{o}");
@@ -1947,9 +1953,11 @@ fn a_theme_draws_a_row_a_pack() {
     let env = [("AFK_SEEN", seen.to_str().unwrap())];
     let (c, o) = b.with_env(&["theme", "cellar", "-n", "2"], &env);
     assert_eq!(c, 0, "{o}");
-    assert!(o.starts_with(&b.ok(&["theme", "cellar", "-n", "2", "--no-sheet"])), "the text first, as it is without a sheet: {o}");
+    // spec: the sheet's path is the first line, then the text as it is without a sheet
     let p = named_png(&o, "sheet: ");
-    assert!(p.starts_with(b.tmp()) && o.ends_with(&format!("sheet: {}\n", p.display())), "{o}");
+    let first = format!("sheet: {}\n", p.display());
+    assert!(p.starts_with(b.tmp()) && o.starts_with(&first), "{o}");
+    assert!(o[first.len()..].starts_with(&b.ok(&["theme", "cellar", "-n", "2", "--no-sheet"])), "{o}");
     // keep-pack's five designs, then big-pack's ten: its cellar things first
     let ids: Vec<String> = std::fs::read_to_string(&seen).unwrap().lines().map(|l| l.split('\t').nth(1).unwrap().to_string()).collect();
     assert_eq!(ids.len(), 15, "{ids:?}");

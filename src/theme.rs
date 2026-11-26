@@ -198,14 +198,7 @@ pub fn run(a: &Args, out: &mut String) -> Result<i32, String> {
         }
     }
     if !rows.iter().any(|r| !r.1.is_empty()) { return Ok(if any { 0 } else { 1 }); }
-    // the text first, then the drawing
-    {
-        use std::io::Write;
-        let mut o = std::io::stdout();
-        let _ = o.write_all(out.as_bytes());
-        let _ = o.flush();
-        out.clear();
-    }
+    // the drawing puts where it is above the text
     let (mut recs, mut groups_at) = (Vec::new(), Vec::new());
     for (label, v) in rows.into_iter().filter(|r| !r.1.is_empty()) {
         groups_at.push((recs.len(), label));

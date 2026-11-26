@@ -637,11 +637,14 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &st
     }
     // every one is on a sheet, and each sheet says which numbers it holds
     seen_log(recs);
-    if pages.len() > 1 { let _ = writeln!(out, "{} pictures on {} sheets:", recs.len(), pages.len()); }
+    // where the sheets are leads the output, so a reader that keeps only the first lines still has it
+    let mut head = String::new();
+    if pages.len() > 1 { let _ = writeln!(head, "{} pictures on {} sheets:", recs.len(), pages.len()); }
     for (p, file) in pages.iter().zip(&files) {
         std::fs::write(file, art::encode(&art::sheet(&tiles[p.start..p.end], &p.groups, cell, p.cols, p.start + 1, &back))).map_err(|e| format!("{}: {e}", file.display()))?;
-        if pages.len() > 1 { let _ = writeln!(out, "{say} {}  {}-{}", file.display(), p.start + 1, p.end); } else { let _ = writeln!(out, "{say} {}", file.display()); }
+        if pages.len() > 1 { let _ = writeln!(head, "{say} {}  {}-{}", file.display(), p.start + 1, p.end); } else { let _ = writeln!(head, "{say} {}", file.display()); }
     }
+    out.insert_str(0, &head);
     Ok(())
 }
 fn seen_file() -> PathBuf { std::env::var_os("AFK_SEEN").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join("seen.tsv")) }
@@ -855,7 +858,7 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
             *rows = all;
         }
     }
-    sheet_of(a, &ix, groups, "wrote", Legend::Full, out)
+    sheet_of(a, &ix, groups, "sheet:", Legend::Full, out)
 }
 fn add(a: &Args, out: &mut String) -> Result<(), String> {
     let p = std::fs::canonicalize(&a.words[0]).map_err(|e| format!("{}: {e}", a.words[0]))?;
