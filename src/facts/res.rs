@@ -193,7 +193,7 @@ pub fn written(text: &str) -> Option<Vec<(Surface, Option<String>)>> {
     let at = text.find("_surfaces = ")? + 12;
     let v = T { s: text, at, left: 100_000, ext: &mut ext, sub: &mut sub }.value(0)?;
     let V::A(l) = v else { return None };
-    Some(l.iter().filter_map(|s| { let mut f = surface(s, &ext)?; let id = match s.get("material") { Some(V::In(i)) => sub.get(*i).cloned(), _ => None }; if id.is_some() { f.mat = None; } Some((f, id)) }).collect())
+    Some(l.iter().filter_map(|s| { let f = surface(s, &ext)?; let id = match s.get("material") { Some(V::In(i)) => sub.get(*i).cloned(), _ => None }; Some((f, id)) }).collect())
 }
 /// A mesh Godot makes by itself from a few numbers, when it is one with flat faces.
 pub fn made(kind: &str, body: &[(&str, &str)]) -> Option<Surface> {
@@ -382,7 +382,9 @@ pub mod tests {
         let b = dressed();
         for n in 0..b.len() { let _ = surfaces(&b[..n]); }
         for n in 4..b.len() { for x in [0, 0x7f, 0xff] { let mut c = b.clone(); c[n] = x; let _ = surfaces(&c); } }
-        assert_eq!(surfaces(&b[..b.len() - 2]).unwrap()[0].p.len(), 4, "one that cannot be read does not cost the mesh");
+        let cut = surfaces(&b[..b.len() - 2]).unwrap();
+        assert_eq!(cut[0].p.len(), 4, "one that cannot be read does not cost the mesh");
+        assert!(cut[0].own.is_none(), "a damaged material beside the mesh is left out, not half read");
     }
     #[test]
     fn meshes_made_from_numbers() {

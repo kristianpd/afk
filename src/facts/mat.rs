@@ -405,6 +405,9 @@ mod tests {
         assert_eq!(s(&["bark.png", "bark.png"]).as_deref(), Some("res://bark.png"));
         assert_eq!(s(&["bark.png", "bark_normal.png"]).as_deref(), Some("res://bark.png"));
         assert_eq!(s(&["bark.png", "leaf.png"]), None);
+        // one named as a colour is picked as well as one named as nothing
+        assert_eq!(s(&["bark_albedo.png", "bark_normal.png", "bark_mask.png"]).as_deref(), Some("res://bark_albedo.png"));
+        assert_eq!(s(&["bark_albedo.png", "bark_roughness.png"]).as_deref(), Some("res://bark_albedo.png"));
         assert_eq!(s(&[]), None);
     }
     pub const U: &str = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  serializedVersion: 6\n  m_Name: Crate\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n  m_ShaderKeywords: _EMISSION _NORMALMAP\n  m_SavedProperties:\n    serializedVersion: 3\n    m_TexEnvs:\n    - _BumpMap:\n        m_Texture: {fileID: 2800000, guid: 11111111111111111111111111111111, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: 22222222222222222222222222222222, type: 3}\n        m_Scale: {x: 2, y: 4}\n        m_Offset: {x: 0.5, y: 0.25}\n    - _MetallicGlossMap:\n        m_Texture: {fileID: 2800000, guid: 33333333333333333333333333333333, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    - _DetailMask:\n        m_Texture: {fileID: 0}\n    m_Floats:\n    - _BumpScale: 0.7\n    - _Cutoff: 0.3\n    - _Glossiness: 0.4\n    - _Mode: 1\n    m_Colors:\n    - _Color: {r: 1, g: 0.5, b: 0.25, a: 1}\n    - _EmissionColor: {r: 4, g: 2, b: 0, a: 1}\n";

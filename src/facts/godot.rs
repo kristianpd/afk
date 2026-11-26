@@ -691,6 +691,23 @@ mesh = SubResource("Mesh_none")
         }
         std::fs::remove_dir_all(&d).unwrap();
     }
+    /// A scene that places itself is followed four deep and no further; a damaged material it names costs nothing.
+    #[test]
+    fn scenes_in_scenes_stop_and_damage_is_grey() {
+        let d = std::env::temp_dir().join(format!("afk-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("project.godot"), "").unwrap();
+        std::fs::write(d.join("bad.tres"), b"[gd_reso\xff\x00\x01").unwrap();
+        let f = d.join("a.tscn");
+        std::fs::write(&f, "[gd_scene format=3]\n[ext_resource type=\"PackedScene\" path=\"res://a.tscn\" id=\"1\"]\n[ext_resource type=\"Material\" path=\"res://bad.tres\" id=\"2\"]\n[sub_resource type=\"PlaneMesh\" id=\"P\"]\n[node name=\"A\" type=\"MeshInstance3D\"]\nmesh = SubResource(\"P\")\nmaterial_override = ExtResource(\"2\")\n[node name=\"B\" parent=\".\" instance=ExtResource(\"1\")]\n").unwrap();
+        let c = Cache::default();
+        let (a, s) = (read(&f, &c).unwrap(), solid(&f, &c).unwrap());
+        // the scene and four below it, two triangles each
+        assert_eq!((a.tris, s.tris.len()), (10, 10));
+        assert_eq!(s.mats.iter().map(|m| (m.name.as_str(), m.base)).collect::<Vec<_>>(), [("bad", [0.8, 0.8, 0.8, 1.0])]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     /// A scene that stands a model file and says of its pieces what they wear and which are hidden.
     #[test]
     fn a_model_file_dressed_by_a_scene() {

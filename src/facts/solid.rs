@@ -479,6 +479,29 @@ pub mod tests {
         assert!(d(&a, &b) < 0.02 && d(&a, &c) > d(&a, &b) * 5.0, "{} {}", d(&a, &b), d(&a, &c));
         assert!(d(&p(&ball()), &p(&block(2.0, 2.0, 2.0))) > 0.1);
     }
+    /// A big block with a small one beside it, each with its own material, the small one `side` wide.
+    fn two(big: Mat, small: Mat, side: f32) -> Solid {
+        let mut s = block(1.0, 1.0, 1.0);
+        s.tris.extend(block(side, side, side).tris.into_iter().map(|mut t| { for p in &mut t.p { p[0] += 3.0; } t.mat = 1; t }));
+        s.mats = vec![big, small];
+        s
+    }
+    #[test]
+    fn colours_need_enough_seen_and_told() {
+        let red = |a: f32| Mat { base: [0.8, 0.1, 0.1, a], ..Default::default() };
+        let c = |s: &Solid| shape(s, &[]).unwrap().colours.iter().map(|c| c.0).collect::<Vec<_>>();
+        // cut out of a picture, as leaves are: about one point in a hundred left to see is too few, four is enough
+        assert!(c(&two(red(0.05), red(1.0), 0.1)).is_empty());
+        assert_eq!(c(&two(red(0.05), red(1.0), 0.2)), ["red"]);
+        // most of it with no colour of its own: what little has one does not speak for it
+        let blank = Mat { base: [1.0; 4], ..Default::default() };
+        assert!(c(&two(blank.clone(), red(1.0), 0.5)).is_empty());
+        assert_eq!(c(&two(blank, red(1.0), 1.0)), ["red"]);
+        // white that was chosen is a colour, even as one plain paint all over
+        let mut b = block(1.0, 1.0, 1.0);
+        b.mats[0] = Mat { base: [1.0; 4], sure: true, ..Default::default() };
+        assert_eq!(c(&b), ["white"]);
+    }
     #[test]
     fn it_is_drawn_in_its_colours() {
         let mut s = block(1.0, 1.0, 1.0);
