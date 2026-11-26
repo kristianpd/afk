@@ -72,9 +72,9 @@ fn find_measures_and_folds() {
     b.library();
     let o = b.ok(&["find", "guard tower", "crate"]);
     // node scale doubles the 0.5 m width, and the turned parent swaps it with the depth
-    assert!(o.contains("SM_Bld_GuardTower_01  fort-pack  1.0x9.0x1.0m  12 tri  col: 1 mesh  twin  2 variants  [fbx]"), "{o}");
+    assert!(o.contains("SM_Bld_GuardTower_01  fort-pack  1.0x9.0x1.0m  12 tri  col: 1 mesh  2 variants  [fbx]  has: destroyed"), "{o}");
     assert!(!o.contains("GuardTower_02"), "variants are one result: {o}");
-    assert!(o.contains("GuardTower_Destroyed_01  fort-pack") && o.contains("broken twin"), "{o}");
+    assert!(o.contains("GuardTower_Destroyed_01  fort-pack") && o.contains("  broken  ") && !o.contains("twin"), "{o}");
     assert_eq!(o.matches("SM_Prop_Crate_01").count(), 1, "the same file in two packs is one result: {o}");
     assert!(o.contains("[fbx prefab]"), "{o}");
     // synonym, joined word, sound, size filter
@@ -84,7 +84,6 @@ fn find_measures_and_folds() {
     assert!(b.ok(&["find", "skull icon", "-k", "ui"]).contains("64x64px"));
     let o = b.ok(&["find", "crate", "tower", "-b"]);
     assert!(o.contains("GuardTower") && !o.contains("Crate"), "only things with a broken twin: {o}");
-    assert!(!b.ok(&["find", "crate"]).contains("twin"));
     // a texture named like a model does not outrank it
     b.put("lib/models/fort-pack/Textures/Crate.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\x01\0");
     b.ok(&["index"]);
@@ -283,7 +282,8 @@ fn catalogue_and_labels() {
     let b = Box_::new("list");
     b.library();
     let o = b.ok(&["list", "fort"]);
-    assert!(o.contains("Bld_GuardTower x2 1.0x9.0x1.0 twin") && o.contains("Prop_Crate 1.0x1.0x1.0"), "{o}");
+    assert!(o.contains("Bld_GuardTower x2 1.0x9.0x1.0,") && o.contains("Prop_Crate 1.0x1.0x1.0"), "{o}");
+    assert_eq!(b.afk(&["ls", "fort"]).0, 2, "one name a command");
     b.ok(&["label", "fort-pack", "medieval", "low", "poly"]);
     b.ok(&["index", "--names"]);
     assert!(b.ok(&["packs", "medieval"]).contains("fort-pack"));
@@ -1251,9 +1251,11 @@ fn described_words_are_found_below_names_and_said() {
     assert_eq!(b.afk(&["find", "pirate"]).0, 1);
     b.fed(&["describe", "add", "-"], &format!("{crate_}\twhat: treasure chest; also: loot; use: prop; style: pirate; mood: -; look: old wood\n{tower}\twhat: tower of crates; use: building; style: pirate; look: mossy stone\n"));
     let o = b.ok(&["find", "pirate chest"]);
-    assert!(first(&o).starts_with(&crate_) && first(&o).ends_with("(described: style: pirate)"), "{o}");
-    assert!(o.lines().nth(2).unwrap() == "  is: what: treasure chest; also: loot; use: prop; style: pirate; mood: -; look: old wood", "{o}");
-    assert!(first(&b.ok(&["find", "treasure"])).ends_with("(described: what: treasure chest)"));
+    // the is: line says what the words were, without the search words or a mood that is not set
+    assert!(first(&o).starts_with(&crate_) && !first(&o).contains("(described:"), "{o}");
+    assert!(o.lines().nth(2).unwrap() == "  is: what: treasure chest; use: prop; style: pirate; look: old wood", "{o}");
+    assert!(b.ok(&["show", &crate_]).contains("  is: what: treasure chest; also: loot; use: prop; style: pirate; mood: -; look: old wood"), "show says it all");
+    assert!(first(&b.ok(&["find", "treasure"])).starts_with(&crate_));
     // through the same word groups and other forms as names
     assert!(first(&b.ok(&["find", "mossy rock"])).starts_with(&tower), "rock and stone stand for each other");
     // a name match comes before a described one
@@ -1268,7 +1270,7 @@ fn described_words_are_found_below_names_and_said() {
     assert!(b.ok(&["show", &var]).lines().nth(1) == Some("  is (like SM_Bld_GuardTower_01): what: tower of crates; use: building; style: pirate; look: mossy stone"), "a variant borrows its design's words");
     assert!(first(&b.ok(&["find", "mossy", "-s", "7..8.5"])).starts_with(&var));
     // sheets, like and json say it too
-    assert!(b.ok(&["sheet", &crate_, "-o", "c.png"]).contains("\n       is: what: treasure chest"));
+    assert!(b.ok(&["sheet", &crate_, "-o", "c.png"]).contains("\n       is: what: treasure chest; use: prop; style: pirate; look: old wood\n"));
     assert!(b.ok(&["show", &crate_, "--json"]).contains("\"is\":\"what: treasure chest"));
     assert!(b.ok(&["find", "pirate chest", "--json"]).contains("\"is\":\"what: treasure chest"));
 }
@@ -1523,12 +1525,12 @@ fn undescribed_kin_borrow_words_below_their_own() {
     let o = b.ok(&["find", "keg", "-n", "20"]);
     let (keg, own, fam, looks) = (at(&o, "SM_Prop_Keg_01"), at(&o, "SM_Prop_Barrel_01"), at(&o, "SM_Prop_Barrel_B"), at(&o, "SM_Prop_Barrel_Tall_01"));
     assert!(keg < own && own < fam && fam < looks && looks < usize::MAX, "{o}");
-    assert!(o.lines().nth(own).unwrap().ends_with("(described: also: cask, keg)"), "{o}");
+    assert!(!o.lines().nth(own).unwrap().contains("(described:") && o.lines().nth(own + 1).unwrap().starts_with("  is: "), "{o}");
     // a family member borrows every field, and says whose
-    assert!(o.lines().nth(fam).unwrap().ends_with("(borrowed: also: cask, keg)"), "{o}");
-    assert_eq!(o.lines().nth(fam + 1), Some("  is (like SM_Prop_Barrel_01): what: oak barrel; also: cask, keg; use: prop; style: medieval; mood: calm; look: clean wood"), "{o}");
+    assert!(!o.lines().nth(fam).unwrap().contains("(borrowed:"), "{o}");
+    assert_eq!(o.lines().nth(fam + 1), Some("  is (like SM_Prop_Barrel_01): what: oak barrel; use: prop; style: medieval; mood: calm; look: clean wood"), "{o}");
     // a look-alike sharing a word of the name borrows what it is and its use, never its style, mood or look
-    assert_eq!(o.lines().nth(looks + 1), Some("  is (like SM_Prop_Barrel_01): what: oak barrel; also: cask, keg; use: prop"), "{o}");
+    assert_eq!(o.lines().nth(looks + 1), Some("  is (like SM_Prop_Barrel_01): what: oak barrel; use: prop"), "{o}");
     let o = b.ok(&["find", "medieval", "-n", "20"]);
     assert!(at(&o, "SM_Prop_Barrel_B") < usize::MAX && at(&o, "SM_Prop_Barrel_Tall_01") == usize::MAX, "{o}");
     // one as close with no word of its name in common, one far, and those of another pack borrow nothing

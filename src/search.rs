@@ -43,6 +43,16 @@ pub struct Is<'a> { pub text: &'a str, pub like: Option<String> }
 impl Is<'_> {
     /// `is` for its own words, `is (like NAME)` for borrowed ones.
     pub fn head(&self) -> String { match &self.like { Some(n) => format!("is (like {n})"), None => "is".into() } }
+    /// The words as a result line says them: without the other words people search for, or a mood that is not set.
+    pub fn short(&self) -> String {
+        let (mut keep, mut drop) = (Vec::new(), false);
+        for p in self.text.split("; ") {
+            // a part that starts with its field's name starts a field; one that does not belongs to the field before
+            if let Some((k, v)) = p.split_once(": ").filter(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase())) { drop = k == "also" || (k == "mood" && v.trim() == "-"); }
+            if !drop { keep.push(p); }
+        }
+        keep.join("; ")
+    }
 }
 /// What an index word is to a word of a question: the word itself or a form of it, or only something like it.
 #[derive(Clone, Copy)]
@@ -579,5 +589,12 @@ mod tests {
     #[test]
     fn slips() {
         for (a, b, n) in [("tresure", "treasure", 1), ("barell", "barrel", 2), ("craet", "crate", 1), ("crate", "crate", 0), ("", "abc", 3), ("sword", "words", 2)] { assert_eq!(slip(a.as_bytes(), b.as_bytes()), n, "{a} {b}"); }
+    }
+    #[test]
+    fn a_result_line_says_what_it_is_without_search_words_or_an_unset_mood() {
+        let s = |t: &str| super::Is { text: t, like: None }.short();
+        assert_eq!(s("what: oak barrel; also: cask, keg; use: prop; style: pirate; mood: -; look: wet wood"), "what: oak barrel; use: prop; style: pirate; look: wet wood");
+        assert_eq!(s("what: hut; also: a; b; mood: gloomy; look: thatch"), "what: hut; mood: gloomy; look: thatch", "a mood that is set stays; what spills out of also goes with it");
+        assert_eq!(s("a hut with no fields"), "a hut with no fields");
     }
 }

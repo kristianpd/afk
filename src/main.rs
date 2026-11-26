@@ -220,7 +220,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         "pick" => return pick_words(a, out),
         "packs" => packs(a, out)?,
         "theme" => { need(1, "theme \"WORDS\"... [-n 5] [-k KIND] [--no-sheet]")?; return theme::run(a, out); }
-        "list" | "ls" => { need(1, "list PACK [WORDS]")?; list(a, out)?; }
+        "list" => { need(1, "list PACK [WORDS]")?; list(a, out)?; }
         "get" => {
             need(2, "get ID... DEST")?;
             let ix = Index::open()?;
@@ -601,7 +601,7 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &st
         else if lines == Legend::Names { let _ = writeln!(out, "{:>3}  {:08x}  {}", i + 1, r.id, r.name); }
         else if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some("engine scene only")).collect::<Vec<_>>().join(", ")); }
         else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
-        if lines == Legend::Full && !a.on("paths") { if let Some(w) = ix.is_of(r) { let _ = writeln!(out, "       {}: {}", w.head(), w.text); } }
+        if lines == Legend::Full && !a.on("paths") { if let Some(w) = ix.is_of(r) { let _ = writeln!(out, "       {}: {}", w.head(), w.short()); } }
         tiles.push(art::Tile { name: short(r), size: tile_size(r), pic: p });
     }
     // a person beside the first model of each sheet, for its size
@@ -977,10 +977,12 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             let _ = write!(out, "{}", line(&asked(a, ix.rec(h.rec))));
             for (w, t) in &h.near { let _ = if w == t { write!(out, "  (only in it: {w})") } else { write!(out, "  ({t} for {w})") }; }
             if !h.lacks.is_empty() { let _ = write!(out, "  (no {})", h.lacks.join(", no ")); }
-            if let Some(f) = &h.said { let _ = write!(out, "  ({}: {f})", if h.lent { "borrowed" } else { "described" }); }
+            let is = ix.is(h.rec);
+            // the is: line under it says what the words were
+            if let (Some(f), None) = (&h.said, &is) { let _ = write!(out, "  ({}: {f})", if h.lent { "borrowed" } else { "described" }); }
             if let (Some((at, w)), None) = (&h.from, &h.said) { let _ = write!(out, "  ({at}: {w})"); }
             out.push('\n');
-            if let Some(t) = ix.is(h.rec) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); }
+            if let Some(t) = is { let _ = writeln!(out, "  {}: {}", t.head(), t.short()); }
         }
         if theme.is_none() && !matches!(r.verdict, "strong" | "all") && !q.is_empty() && theme::named_by_packs(&ix, q) { theme = Some(q.clone()); }
         if r.verdict != "strong" && !r.without.is_empty() { let _ = writeln!(out, "not shown: {}", r.without.iter().map(|(k, w, n)| format!("{n} {k} without \"{w}\"")).collect::<Vec<_>>().join(", ")); }
@@ -1182,7 +1184,9 @@ fn measured(r: &Rec, kind: bool) -> String {
     if f.lods > 1 { put(format!("{} lods", f.lods)); }
     if f.ms > 0 && r.kind != "model" { put(format!("{:.1}s", f.ms as f32 / 1000.0)); }
     if f.px[0] > 0 { put(format!("{}x{}px", f.px[0], f.px[1])); }
-    if !r.flags.is_empty() { put(r.flags.clone()); }
+    // has: says what it comes broken as
+    let flags: Vec<&str> = r.flags.split(' ').filter(|f| !f.is_empty() && *f != "twin").collect();
+    if !flags.is_empty() { put(flags.join(" ")); }
     if matches!(r.kind.as_str(), "sound" | "texture" | "material" | "anim") {
         // what the name and the pack already say is not said again
         let said: Vec<String> = util::words(&r.name).into_iter().chain(util::words(&r.pack)).map(|w| singular(&w)).collect();
@@ -1394,7 +1398,6 @@ fn list(a: &Args, out: &mut String) -> Result<(), String> {
             if *n > 1 { let _ = write!(s, " x{n}"); }
             if let Some(m) = metres(&r.facts) { let _ = write!(s, " {}", m.trim_end_matches('m')); }
             if r.facts.ms > 0 { let _ = write!(s, " {:.1}s", r.facts.ms as f32 / 1000.0); }
-            if r.has("twin") { s.push_str(" twin"); }
             if !r.games.is_empty() { s.push_str(" in-game"); }
             all.push((place.clone(), s));
         }
