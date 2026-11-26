@@ -53,7 +53,7 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "mat" | "wav" => 2, "png" | "tga" => 4, "fbx" | "glb" | "gltf" | "obj" => 5, "tscn" => 7, "prefab" | "unity" => 1, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 4, "fbx" | "glb" | "gltf" | "obj" => 5, "tscn" => 7, "prefab" | "unity" => 2, _ => 0 } }
 /// A print as it is kept in a line.
 pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<[u8; 32]> {
