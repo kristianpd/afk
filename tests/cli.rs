@@ -178,6 +178,14 @@ fn packs_are_named_or_said_to_be_missing() {
     assert!(b.ok(&["packs", "other"]).contains("other-pack  1 model"));
     assert!(b.ok(&["sheet", "-p", "fort-pack", "-k", "model", "--brief", "-o", "s.png"]).matches("SM_Prop_Crate").count() == 1);
     assert!(b.ok(&["help"]).len() < 1500 && b.ok(&["help", "all"]).contains("afk reject"));
+    // the short help is for picking; engines never opened come last, under their own heading
+    let h = b.ok(&["help"]);
+    for c in ["theme", "packs", "find", "sheet", "show", "like", "pick", "get"] { assert!(h.contains(&format!("\n  afk {c} ")), "{c}: {h}"); }
+    assert!(!h.contains("afk score") && !h.contains("afk describe"), "{h}");
+    let all = b.ok(&["help", "all"]);
+    let (on, off) = all.split_once("\nexperimental:\n").unwrap_or_else(|| panic!("{all}"));
+    assert!(!on.contains("migrate") && !on.contains("unreal") && on.contains("--for godot"), "{on}");
+    assert!(off.contains("afk migrate") && off.contains("--for unity|unreal|gltf"), "{off}");
 }
 
 #[test]

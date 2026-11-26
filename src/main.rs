@@ -43,9 +43,8 @@ const HELP: &str = "afk, the asset finder kit: game assets in the folders you ha
   afk like ID              what looks, sounds or is shaped most like it
   afk pick ROLE=ID...      the answer: real paths, only of what a sheet showed you
   afk get ID... DEST       copy it and what it needs, with credit
-  afk describe help        have a model write what things are
 
-afk help all: the rest (browsing, boards, engines, colliders, sources, score)
+afk help all: the rest
 ";
 const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part between commas (or each quoted part) is its own question
       -k KIND      model anim sound ui texture material font scene vfx (with no words: what there is of it)
@@ -85,10 +84,9 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --credits FILE)
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
-      --for godot|unity|unreal|gltf   made ready for that engine: its own files as they are, else converted (experimental), and what was lost said
+      --for godot   made ready for it: its own files as they are, else converted, and what was lost said
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
       --related   with its other states and its parts (the wreck, the open lid, the wheels)
-  afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   (experimental) a whole project for another engine; Unity prefabs and scenes become Godot scenes
   afk learn FILE.unitypackage... [-p PACK]   read which picture each model of a pack wears, for models taken out of it without (the pack: its folder's name)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
@@ -117,6 +115,10 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk index [--names]     read what changed (--names: skip measuring)
   afk label PACK WORDS    theme or style words for a pack, searched at once (below names and folders) and by -p
   afk where               the index file: one asset a line, tab separated, made for grep
+
+experimental:
+  afk get ID... DEST --for unity|unreal|gltf   made ready for that engine, converted where it must be; never opened in it
+  afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
 ";
 
 struct Args { words: Vec<String>, opts: HashMap<String, String> }
