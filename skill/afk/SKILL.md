@@ -20,7 +20,7 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    with name and size; the list under the results says which id). `-p PACK` only to stay strictly inside one.
    A role the pack names differently (a "cowboy" in a pack of Hunters and Thugs) gets `-- PACK has nothing called
    that; its characters most like ...`: its own of the same sort, nearest in look. Try those before leaving the pack.
-   Leave `-k` out to ask for models, sounds, animations and UI in one find: each question finds its own kind.
+   Leave `-k` out to ask for models, sounds, animations and UI in one find (each question finds its own kind), or give several: `-k sound,anim`.
 3. **Throw out wrong sizes.** Text: width x height x depth; sheet: the longest side (`-s 1..4` keeps that). Compare
    with the real thing (a tent 2-4 m long, a lantern 0.3 m, a door 2 m high); several times off is wrong.
 4. **Choose on the picture, from 4-6 candidates a role.** A name shows neither style nor truth (a "Bar" may be a

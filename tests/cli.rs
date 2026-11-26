@@ -2292,8 +2292,8 @@ fn a_pack_with_nothing_by_that_name_offers_its_own_of_that_sort() {
     let b = Box_::new("standins");
     let mut h = 100.0;
     let mut put = |rel: &str| { h += 1.0; b.put(&format!("lib/{rel}.fbx"), &fixture::cube(50.0, h, 100.0, 1.0, true, true)); };
-    for n in ["SK_Chr_Hunter_01", "SK_Chr_Thug_01", "SM_Prop_Barrel_01"] { put(&format!("west-pack/{n}")); }
-    for n in ["SM_Chr_Cowboy_01", "SM_Chr_Cowboy_02", "Lamp_01", "Boss_Thug_Big", "Boss_Thug_Small", "Boss_Statue"] { put(&format!("other-pack/{n}")); }
+    for n in ["SK_Chr_Hunter_01", "SK_Chr_Thug_01", "SM_Prop_Barrel_01", "SK_Chr_Rifleman_01", "SM_Prop_Console_01"] { put(&format!("west-pack/{n}")); }
+    for n in ["SM_Chr_Cowboy_01", "SM_Chr_Cowboy_02", "Lamp_01", "Boss_Thug_Big", "Boss_Thug_Small", "Boss_Statue", "SM_Chr_Soldier_01", "SM_Prop_Terminal_01"] { put(&format!("other-pack/{n}")); }
     b.ok(&["add", "../lib", "--name", "lib"]);
     b.ok(&["index"]);
     let o = b.ok(&["find", "cowboy", "-p", "west-pack"]);
@@ -2311,8 +2311,20 @@ fn a_pack_with_nothing_by_that_name_offers_its_own_of_that_sort() {
     assert!(o.contains("-- these do not:\n") && o.contains("Boss_Statue"), "{o}");
     let o = b.ok(&["find", "boss thug, barrel", "-n", "6"]);
     assert!(!o.contains("these do not") && !o.contains("Boss_Statue") && o.contains("Boss_Thug_Small"), "{o}");
-    let (c, o) = b.afk(&["find", "door", "-k", "sound,ui"]);
-    assert!(c == 2 && o.contains("leave -k out"), "{o}");
+    // a word like it in the pack's own names is its answer: no stand-ins, and it comes before the word itself elsewhere
+    let o = b.ok(&["find", "soldier", "-p", "west-pack"]);
+    assert!(!o.contains("nothing called that") && o.lines().nth(1).is_some_and(|l| l.contains("SK_Chr_Rifleman_01")), "{o}");
+    let o = b.ok(&["find", "terminal", "--near", "west-pack"]);
+    assert!(o.lines().nth(1).is_some_and(|l| l.contains("SM_Prop_Console_01")) && !o.contains("these do not:\nSM") && o.contains("SM_Prop_Terminal_01"), "{o}");
+    let console = o.lines().position(|l| l.contains("SM_Prop_Console_01")).unwrap();
+    assert!(o.lines().position(|l| l.contains("SM_Prop_Terminal_01")).unwrap() > console && !o.lines().take(console).any(|l| l.contains("these do not")), "{o}");
+    // several kinds at once
+    let o = b.ok(&["find", "thug", "-k", "model,sound"]);
+    assert!(o.contains("SK_Chr_Thug_01"), "{o}");
+    let (c, o) = b.afk(&["find", "thug", "-k", "sound,ui"]);
+    assert!(!o.contains("SK_Chr_Thug_01"), "{c} {o}");
+    let (c, o) = b.afk(&["find", "door", "-k", "sound,bogus"]);
+    assert!(c == 2 && o.contains("no kind bogu"), "{o}");
 }
 
 #[test]

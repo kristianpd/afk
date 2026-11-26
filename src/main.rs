@@ -928,15 +928,20 @@ fn range(s: &str) -> Result<(f32, f32), String> {
     let (x, y) = s.split_once("..").ok_or_else(bad)?;
     Ok((n(x, 0.0)?, n(y, f32::MAX)?))
 }
+fn one_kind(k: &str) -> Result<String, String> {
+    let k = match k.trim().trim_end_matches('s') { "audio" => "sound", "animation" => "anim", "sprite" | "icon" | "ui" => "ui", k => k }.to_string();
+    if KINDS.contains(&k.as_str()) { Ok(k) } else { Err(format!("no kind {k}; kinds are {}", KINDS.join(" "))) }
+}
 fn kind(a: &Args) -> Result<Option<String>, String> {
-    let Some(k) = a.get("kind") else { return Ok(None) };
-    let k = match k.trim_end_matches('s') { "audio" => "sound", "animation" => "anim", "sprite" | "icon" | "ui" => "ui", k => k }.to_string();
-    if KINDS.contains(&k.as_str()) { Ok(Some(k)) }
-    else if k.contains(',') { Err(format!("-k {k}: one kind; to ask for several kinds at once leave -k out: each question finds its own (\"door, footstep, health bar\")")) }
-    else { Err(format!("no kind {k}; kinds are {}", KINDS.join(" "))) }
+    match a.get("kind") { Some(k) if !k.contains(',') => one_kind(k).map(Some), _ => Ok(None) }
+}
+/// `-k sound,anim`: any of these kinds, as a set of kind bits (0 for any kind)
+fn kinds(a: &Args) -> Result<u32, String> {
+    let Some(k) = a.get("kind").filter(|k| k.contains(',')) else { return Ok(0) };
+    k.split(',').filter(|x| !x.trim().is_empty()).try_fold(0u32, |m, x| { let k = one_kind(x)?; Ok(m | 1 << KINDS.iter().position(|y| *y == k).unwrap_or(0)) })
 }
 fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
-    let mut f = Filter { kind: kind(a)?, collider: a.on("collider"), in_game: a.on("in-game"), plain: a.on("plain"), pack: in_packs(a, ix)?.map(|x| x.0), near: near(a)?, ..Default::default() };
+    let mut f = Filter { kind: kind(a)?, kinds: kinds(a)?, collider: a.on("collider"), in_game: a.on("in-game"), plain: a.on("plain"), pack: in_packs(a, ix)?.map(|x| x.0), near: near(a)?, ..Default::default() };
     if let Some(w) = a.get("with") {
         let l = kin::labels(w);
         if l.is_empty() { return Err(format!("--with {w}: broken, parts, states, or one of {}", kin::known())); }
@@ -1019,7 +1024,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
         once(&ix, &mut r, n);
         // nothing there by that name: what the pack has of the sort its namesakes elsewhere are, nearest their look
         let mut stand: Option<(Option<&'static str>, String, Vec<u32>)> = None;
-        if let Some((rows, name)) = home.as_ref().filter(|h| !h.0.is_empty() && !r.hits.iter().any(|x| x.lacks.is_empty() && x.near.is_empty() && h.0.contains(&x.rec))) {
+        if let Some((rows, name)) = home.as_ref().filter(|h| !h.0.is_empty() && !r.hits.iter().any(|x| x.lacks.is_empty() && h.0.contains(&x.rec))) {
             let wide = search::Filter { pack: None, near: None, hide: f.hide.clone(), kind: f.kind.clone(), ..Default::default() };
             let g = ix.find(q, &wide, 12);
             let like: Vec<u32> = g.hits.iter().filter(|x| x.lacks.is_empty() && x.near.is_empty() && !rows.contains(&x.rec) && search::STYLED.contains(&KINDS[(ix.row(x.rec).bits & 15) as usize])).map(|x| x.rec).collect();
@@ -1045,7 +1050,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             out.push_str("]}");
             continue;
         }
-        let shown = r.hits.iter().filter(|h| h.lacks.is_empty() && h.near.is_empty()).count();
+        let shown = r.hits.iter().filter(|h| h.lacks.is_empty() && (h.near.is_empty() || h.kin)).count();
         let head = match r.verdict {
             "none" if r.hits.is_empty() => match &f.kind { Some(k) if none_of(&ix, k) => format!("there is no {k} in the library"), _ => "nothing matches".into() },
             "all" => format!("{} designs{}", r.designs, if r.designs > r.hits.len() { format!(", the first {}; -n for more", r.hits.len()) } else { String::new() }),
