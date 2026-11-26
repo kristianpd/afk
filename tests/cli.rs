@@ -2067,7 +2067,8 @@ fn styled_library(b: &Box_, packs: &[(&str, usize, u32, &str, &str)], labels: &[
         for i in 0..*n {
             id += 1;
             let kind = if tris == &0 { "sound" } else { "model" };
-            let name = format!("{}_{i:02}", if kind == "sound" { "Hit" } else { "Cube" });
+            // two of each pack are roads, one design
+            let name = format!("{}_{i:02}", if i < 2 { "Road" } else if kind == "sound" { "Hit" } else { "Cube" });
             let size = if kind == "sound" { "\t\t".to_string() } else { "3.00\t3.00\t3.00".into() };
             t.push_str(&format!("{id:08x}\t{kind}\t{name}\t{pack}\t{size}\t{}\t\t\t\t\t\t{}\t\t\t{}\tlib\t\tlib/{pack}/{name}.fbx\t{}\t\t\t\t\n", if *tris > 0 { tris.to_string() } else { String::new() }, if kind == "sound" { "wav" } else { "fbx" }, if i < 10 { *also } else { "" }, if kind == "sound" { "" } else { *tags }));
         }
@@ -2112,10 +2113,41 @@ fn a_theme_says_which_packs_go_with_each() {
     styled_library(&b, &[
         ("town", 40, 300, "flat-coloured vivid", ""), ("shops", 40, 310, "flat-coloured vivid", ""), ("keep", 40, 6000, "detailed muted dark", ""),
         ("a-yard", 40, 550, "flat-coloured vivid", ""), ("b-yard", 40, 150, "flat-coloured vivid", ""), ("c-yard", 40, 2400, "flat-coloured vivid", ""),
-    ], &[("town", "brick street"), ("shops", "brick")]);
-    let o = b.ok(&["theme", "brick street", "--no-sheet"]);
+    ], &[("town", "brick suburb"), ("shops", "brick")]);
+    let o = b.ok(&["theme", "brick suburb", "--no-sheet"]);
     assert_eq!(ranked(&o), ["town", "shops"], "{o}");
     let g = |p: &str| goes(&under(&o, p).join("\n"));
     assert_eq!(g("town"), ["shops", "a-yard", "b-yard", "c-yard"], "the four nearest: {o}");
     assert_eq!(g("shops"), ["a-yard", "b-yard", "c-yard", "keep"], "not the packs shown above it: {o}");
+}
+#[test]
+fn find_near_a_pack_puts_its_look_first() {
+    let b = Box_::new("near");
+    // nine grim packs, further and further from the town; a sound pack; the town's look-alike; the town
+    let grim: Vec<String> = (0..9).map(|i| format!("grim-{i}")).collect();
+    let mut packs: Vec<(&str, usize, u32, &str, &str)> = grim.iter().enumerate().map(|(i, g)| (g.as_str(), 40, 6000 + 1000 * i as u32, "detailed muted dark", "")).collect();
+    packs.extend([("noise", 5, 0, "", ""), ("shops", 40, 310, "flat-coloured vivid", ""), ("town", 40, 300, "flat-coloured vivid", "")]);
+    styled_library(&b, &packs, &[]);
+    let order = |o: &str| o.lines().filter(|l| l.contains("Road_")).map(|l| l.split_whitespace().nth(2).unwrap().to_string()).collect::<Vec<_>>();
+    let plain = b.ok(&["find", "road", "-n", "20"]);
+    assert_eq!(order(&plain)[..2], ["grim-0", "grim-1"], "{plain}");
+    assert!(!plain.contains("other style"), "{plain}");
+    let o = b.ok(&["find", "road", "--near", "town", "-n", "20"]);
+    // the town, then the eight that go with it in their order, then the rest
+    let v = order(&o);
+    assert_eq!(v[0], "town", "{o}");
+    let mut family = v[1..9].to_vec();
+    family.sort();
+    assert_eq!(family, ["grim-0", "grim-1", "grim-2", "grim-3", "grim-4", "grim-5", "grim-6", "shops"], "{o}");
+    assert_eq!(v[9..11], ["grim-7", "grim-8"], "{o}");
+    let marked: Vec<&str> = o.lines().filter(|l| l.ends_with("  (other style)")).map(|l| l.split_whitespace().nth(2).unwrap()).collect();
+    assert_eq!(marked, ["grim-7", "grim-8"], "{o}");
+    // a sound has no look: never marked, in its place
+    assert_eq!(v.iter().position(|p| p == "noise"), order(&plain).iter().position(|p| p == "noise"), "{o}");
+    assert!(o.starts_with("# road: 12 match (model 11, sound 1; 1 in town, 8 in packs that go with it)\n"), "{o}");
+    // -p still keeps to a pack; --near only orders
+    let o = b.ok(&["find", "road", "--near", "town", "-p", "grim-8"]);
+    assert!(order(&o) == ["grim-8"] && o.contains("(other style)"), "{o}");
+    let (c, o) = b.afk(&["find", "road", "--near", "twon"]);
+    assert!(c == 2 && o.contains("--near twon: no pack is called that; closest: town"), "{o}");
 }

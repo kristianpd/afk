@@ -11,16 +11,23 @@ pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); PAR
 pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u32 }
 
 #[derive(Default)]
-pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>> }
+/// `near`: packs whose look comes first, 0 for those named and 1 for the packs that go with them.
+pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>>, pub near: Option<HashMap<String, u8>> }
+/// What is not in the packs asked to come first, nor in the packs that go with them.
+pub const OTHER: u8 = 2;
+/// The kinds that have a look of their pack's: what is not of it is ordered after and marked.
+pub const STYLED: [&str; 5] = ["model", "scene", "vfx", "texture", "material"];
 /// `lacks`: the question's words it has nothing for. `near`: those it has only a word like, and that word.
 #[derive(Default)]
 /// `said`: the field of its description a word of the question was found in only there.
 /// `from`: where a word of the question was found when that was only in its folder, its materials or its pack: `("folder", "kitchen")`.
 /// `lent`: those words were borrowed from a family member or a look-alike.
-pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)>, pub lent: bool }
+/// `other`: asked for near some packs, it is of a look neither theirs nor of the packs that go with them.
+pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)>, pub lent: bool, pub other: bool }
 /// `kinds`: how many designs of each kind have every word, most first. `without`: how many designs of each kind lack only that word.
+/// `looks`: asked for near some packs, how many designs with every word are in them and how many in the packs that go with them.
 #[derive(Default)]
-pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<(String, Option<String>)>, pub slips: Vec<(String, String)>, pub designs: usize, pub kinds: Vec<(&'static str, usize)>, pub without: Vec<(&'static str, String, usize)> }
+pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<(String, Option<String>)>, pub slips: Vec<(String, String)>, pub designs: usize, pub kinds: Vec<(&'static str, usize)>, pub without: Vec<(&'static str, String, usize)>, pub looks: Option<[usize; 2]> }
 /// See `Index::held_by`.
 #[derive(Default)]
 pub struct Held { pub words: Vec<String>, pub rows: HashMap<u32, bool> }
@@ -376,6 +383,14 @@ impl Index {
             for x in v.iter_mut().filter(|x| x.0 == 0 && sort_of(x.3) == *lead) { x.1 += 0.1; }
             sort(&mut v);
         }
+        // near some packs: within each step, theirs first, then the packs that go with them, then the rest
+        let tiers: HashMap<u32, u8> = match f.near.as_ref() { Some(n) => v.iter().map(|x| (x.3, self.tier(x.3, n))).collect(), None => HashMap::new() };
+        let looks = f.near.as_ref().map(|_| {
+            let mut c = [0usize; 2];
+            for x in v.iter().filter(|x| whole(x.3)) { if let Some(t) = tiers.get(&x.3).filter(|t| **t < OTHER) { c[*t as usize] += 1; } }
+            c
+        });
+        if f.near.is_some() { self.by_look(&mut v, |x| x.0, |x| x.3, &tiers); }
         let designs: usize = kinds.iter().map(|k| k.1).sum();
         let top = v.iter().map(|x| x.2).fold(0.0, f32::max);
         let verdict = if designs > 0 { "strong" } else if v.first().is_some_and(|x| held[x.3 as usize] & need == need) && top >= 0.5 { "near" } else if top >= 0.5 { "fair" } else { "none" };
@@ -396,12 +411,34 @@ impl Index {
             let from = from_file.get(&rec).filter(|x| (**x >> 40) < 31 && named_in[rec as usize] >> (**x >> 40) & 1 == 0)
                 .map(|x| (where_from((*x >> 32 & 0xff) as u32), String::from_utf8_lossy(self.term((*x & 0xffff_ffff) as usize).0).into_owned()));
             let lent = from_said.get(&rec).is_some_and(|x| x.2);
-            Hit { rec, score, lacks, near, said, from, lent }
+            let other = tiers.get(&rec) == Some(&OTHER) && STYLED.contains(&sort_of(rec));
+            Hit { rec, score, lacks, near, said, from, lent, other }
         }).collect();
         // kinds to say were left out, when the question may have asked for too much
         let mut without: Vec<(&'static str, String, usize)> = without.into_iter().filter(|((k, _), _)| kind.is_none() && !matches!(*k, "texture" | "material" | "scene" | "font")).map(|((k, b), n)| (k, q[b as usize].clone(), n)).collect();
         without.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
-        Answer { hits, verdict, unknown, slips, designs, kinds, without }
+        Answer { hits, verdict, unknown, slips, designs, kinds, without, looks }
+    }
+    /// How near a row's packs are to those asked for: 0 theirs, 1 of the packs that go with them, `OTHER` else.
+    pub fn tier(&self, r: u32, near: &HashMap<String, u8>) -> u8 {
+        let line = self.raw(r);
+        let col = |i: usize| line.split(|b| *b == b'\t').nth(i).unwrap_or(&[]);
+        std::iter::once(col(3)).chain(col(16).split(|b| *b == b',')).filter_map(|p| near.get(std::str::from_utf8(p).ok()?).copied()).min().unwrap_or(OTHER)
+    }
+    /// Orders a ranked list by look within each of its steps: the rows of kinds with a look move up by their tier, the
+    /// others (sounds, animations) keep their places.
+    pub fn by_look<T: Copy>(&self, v: &mut [T], step: impl Fn(&T) -> u32, rec: impl Fn(&T) -> u32, tiers: &HashMap<u32, u8>) {
+        let styled = |r: u32| STYLED.contains(&KINDS[(self.row(r).bits & 15) as usize]);
+        let mut i = 0;
+        while i < v.len() {
+            let mut j = i;
+            while j < v.len() && step(&v[j]) == step(&v[i]) { j += 1; }
+            let slots: Vec<usize> = (i..j).filter(|k| styled(rec(&v[*k]))).collect();
+            let mut moved: Vec<T> = slots.iter().map(|k| v[*k]).collect();
+            moved.sort_by_key(|x| tiers.get(&rec(x)).copied().unwrap_or(OTHER));
+            for (k, x) in slots.into_iter().zip(moved) { v[k] = x; }
+            i = j;
+        }
     }
     /// What has one word of a theme, through the same forms and groups as `find`: the index words it can mean (for
     /// matching pack names and labels), and the rows that have it themselves, in a name, part, folder or material or
@@ -474,6 +511,10 @@ impl Index {
         }
         let mut v: Vec<(u32, f32)> = best.into_values().map(|(d, o)| (o, d)).collect();
         v.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        if let Some(n) = f.near.as_ref() {
+            let tiers: HashMap<u32, u8> = v.iter().map(|x| (x.0, self.tier(x.0, n))).collect();
+            self.by_look(&mut v, |_| 0, |x| x.0, &tiers);
+        }
         v.truncate(want);
         Some(v)
     }

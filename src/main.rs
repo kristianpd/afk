@@ -127,7 +127,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by", "near"];
         let flags = ["collider", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -191,7 +191,11 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let _ = writeln!(out, "# like {}", line(&ix.rec(r)));
             let v = ix.like(r, &f, n).ok_or("nothing is known of what it is like; afk index measures files it can read")?;
             if v.is_empty() { out.push_str("nothing is like it\n"); return Ok(1); }
-            for (o, d) in v { let _ = writeln!(out, "{:>3.0}%  {}", 100.0 - d * 400.0, line(&ix.rec(o))); if let Some(t) = ix.is(o) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); } }
+            for (o, d) in v {
+                let other = f.near.as_ref().is_some_and(|n| ix.tier(o, n) == search::OTHER && search::STYLED.contains(&KINDS[(ix.row(o).bits & 15) as usize]));
+                let _ = writeln!(out, "{:>3.0}%  {}{}", 100.0 - d * 400.0, line(&ix.rec(o)), if other { "  (other style)" } else { "" });
+                if let Some(t) = ix.is(o) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); }
+            }
         }
         "score" => { need(1, "score GOLD.tsv [--accept]")?; return score(a, out); }
         "find" => { if !a.on("kind") { need(1, "find \"what you need\"")?; } return find(a, out); }
@@ -898,7 +902,7 @@ fn kind(a: &Args) -> Result<Option<String>, String> {
     if KINDS.contains(&k.as_str()) { Ok(Some(k)) } else { Err(format!("no kind {k}; kinds are {}", KINDS.join(" "))) }
 }
 fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
-    let mut f = Filter { kind: kind(a)?, collider: a.on("collider"), in_game: a.on("in-game"), plain: a.on("plain"), pack: in_packs(a, ix)?.map(|x| x.0), ..Default::default() };
+    let mut f = Filter { kind: kind(a)?, collider: a.on("collider"), in_game: a.on("in-game"), plain: a.on("plain"), pack: in_packs(a, ix)?.map(|x| x.0), near: near(a)?, ..Default::default() };
     if let Some(w) = a.get("with") {
         let l = kin::labels(w);
         if l.is_empty() { return Err(format!("--with {w}: broken, parts, states, or one of {}", kin::known())); }
@@ -910,6 +914,29 @@ fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
     Ok(f)
 }
 
+/// The packs `--near` names (0) and the packs that go with each (1).
+fn near(a: &Args) -> Result<Option<HashMap<String, u8>>, String> {
+    let Some(v) = a.get("near") else { return Ok(None) };
+    let t = pack_table();
+    let names: Vec<&str> = v.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if names.is_empty() { return Err("--near PACK: a pack's full name, several between commas".into()); }
+    for n in &names {
+        if t.iter().any(|p| p[0] == *n) { continue; }
+        // the closest names: most words shared, then the longest start shared
+        let want: Vec<String> = util::words(n);
+        let mut c: Vec<(usize, usize, &str)> = t.iter().map(|p| {
+            let have = util::words(&p[0]);
+            (want.iter().filter(|w| have.contains(w)).count(), p[0].bytes().zip(n.bytes()).take_while(|(x, y)| x.eq_ignore_ascii_case(y)).count(), p[0].as_str())
+        }).filter(|x| x.0 + x.1 > 0).collect();
+        c.sort_by(|x, y| y.0.cmp(&x.0).then(y.1.cmp(&x.1)).then(x.2.cmp(y.2)));
+        return Err(format!("--near {n}: no pack is called that{}", if c.is_empty() { "; afk packs lists them".into() } else { format!("; closest: {}", c.iter().take(3).map(|x| x.2).collect::<Vec<_>>().join(", ")) }));
+    }
+    let mut m: HashMap<String, u8> = names.iter().map(|n| (n.to_string(), 0)).collect();
+    if let Some(s) = style::Styles::open() {
+        for n in &names { for o in s.near(n, 8, &names) { m.entry(o).or_insert(1); } }
+    }
+    Ok(Some(m))
+}
 /// What `-p` lets through, and the packs that is: one named in full is that one alone.
 fn in_packs(a: &Args, ix: &Index) -> Result<Option<(std::collections::HashSet<u32>, Vec<String>)>, String> {
     let Some(p) = a.get("pack") else { return Ok(None) };
@@ -974,8 +1001,11 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             // an agent that asks for everything at once does better with a few short questions
             "none" if q.split_whitespace().count() >= 5 => "no one thing is all of that; closest (ask 2-3 short questions in one go):".into(),
             "none" => "no good match; closest:".into(),
-            "strong" if r.kinds.len() > 1 => format!("{} match ({})", r.designs, r.kinds.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")),
-            "strong" => format!("{} match", r.designs),
+            "strong" => {
+                let mut said: Vec<String> = if r.kinds.len() > 1 { vec![r.kinds.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")] } else { vec![] };
+                if let (Some([mine, theirs]), Some(n)) = (r.looks, a.get("near")) { said.push(format!("{mine} in {}, {theirs} in packs that go with {}", if n.contains(',') { "the packs named" } else { n }, if n.contains(',') { "them" } else { "it" })); }
+                format!("{} match{}", r.designs, if said.is_empty() { String::new() } else { format!(" ({})", said.join("; ")) })
+            }
             "near" => "nothing has every word itself; near:".into(),
             _ => "nothing has every word; closest:".into(),
         };
@@ -992,6 +1022,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             // the is: line under it says what the words were
             if let (Some(f), None) = (&h.said, &is) { let _ = write!(out, "  ({}: {f})", if h.lent { "borrowed" } else { "described" }); }
             if let (Some((at, w)), None) = (&h.from, &h.said) { let _ = write!(out, "  ({at}: {w})"); }
+            if h.other { out.push_str("  (other style)"); }
             out.push('\n');
             if let Some(t) = is { let _ = writeln!(out, "  {}: {}", t.head(), t.short()); }
         }
