@@ -241,7 +241,20 @@ impl<'a> Carry<'a> {
         if self.unity {
             let all = godot::guids(root);
             for (g, p) in &all { if let Ok(r) = p.strip_prefix(self.base) { self.guid.insert(g.clone(), r.to_string_lossy().replace('\\', "/")); } }
-            self.project = Arc::new(Project::new(Arc::new(all)));
+            let mut project = Project::new(Arc::new(all));
+            // one prefab may be made of what a pack beside it holds: those files are reached from here
+            if self.only.is_some() {
+                let pack = root.ancestors().take(4).find(|a| a.join(godot::PACKAGE).is_file()).unwrap_or(root);
+                let top = pack.parent().unwrap_or(pack);
+                let up = self.base.strip_prefix(top).map(|r| r.components().count()).unwrap_or(0);
+                for (g, p) in self.cache.beside(root).iter() {
+                    if self.guid.contains_key(g) || p.starts_with(pack) { continue; }
+                    let Ok(r) = p.strip_prefix(top) else { continue };
+                    self.guid.insert(g.clone(), format!("{}{}", "../".repeat(up), r.to_string_lossy().replace('\\', "/")));
+                }
+                project = project.with(self.cache.beside(root));
+            }
+            self.project = Arc::new(project);
         }
         if let Some(f) = self.only.take() { self.reach(&f)?; }
         let files = std::mem::take(&mut self.files);
@@ -318,7 +331,9 @@ impl<'a> Carry<'a> {
                 }
             }
         }
-        self.files.retain(|f| seen.contains(f));
+        let mut kept: Vec<String> = seen.into_iter().filter(|f| f.starts_with("../") || self.files.binary_search(f).is_ok()).collect();
+        kept.sort();
+        self.files = kept;
         Ok(())
     }
     fn picture(&mut self, f: &str) -> Result<(), String> {

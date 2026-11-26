@@ -93,8 +93,8 @@ impl Cache {
     /// The file a guid means, in the file's project or a pack unpacked beside it.
     pub fn guid(&self, file: &Path, g: &str) -> Option<PathBuf> { self.project(file)?.file(g).cloned() }
     /// The files of the packs `afk add` unpacked beside this one, by guid: a pack may use what another holds.
-    fn beside(&self, root: &Path) -> Arc<HashMap<String, PathBuf>> {
-        let Some(top) = root.ancestors().take(2).find(|a| a.join(PACKAGE).is_file()).and_then(Path::parent) else { return Default::default() };
+    pub fn beside(&self, root: &Path) -> Arc<HashMap<String, PathBuf>> {
+        let Some(top) = root.ancestors().take(4).find(|a| a.join(PACKAGE).is_file()).and_then(Path::parent) else { return Default::default() };
         let mut m = self.others.lock().unwrap_or_else(|e| e.into_inner());
         m.entry(top.to_path_buf()).or_insert_with(|| {
             let mut all = HashMap::new();

@@ -1087,7 +1087,9 @@ fn a_package_is_added_found_and_got_with_only_what_it_needs() {
     // a pack that holds what another pack has
     let camp = format!("%YAML 1.1\n--- !u!1001 &50\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications: []\n  m_SourcePrefab: {{fileID: 100100000, guid: {HUT}, type: 3}}\n");
     let g = "12".repeat(16);
-    b.put("camp.unitypackage", &package(&[(format!("{g}/asset"), camp.into_bytes()), (format!("{g}/asset.meta"), format!("fileFormatVersion: 2\nguid: {g}\n").into_bytes()), (format!("{g}/pathname"), b"Assets/Camp/Camp_01.prefab\n00".to_vec())]));
+    b.put("camp.unitypackage", &package(&[(format!("{g}/asset"), camp.into_bytes()), (format!("{g}/asset.meta"), format!("fileFormatVersion: 2\nguid: {g}\n").into_bytes()), (format!("{g}/pathname"), b"Assets/Vendor/Camp/Camp_01.prefab\n00".to_vec()),
+        // a folder of its own is listed, the one above it is not: the project is found two folders down
+        (format!("{}/asset.meta", "34".repeat(16)), format!("fileFormatVersion: 2\nguid: {}\nfolderAsset: yes\n", "34".repeat(16)).into_bytes()), (format!("{}/pathname", "34".repeat(16)), b"Assets/Vendor/Camp\n00".to_vec())]));
     b.ok(&["add", "../camp.unitypackage"]);
     b.ok(&["index"]);
     assert!(first(&b.ok(&["find", "camp", "-k", "model"])).contains("Camp_01  camp  0.5x1.0x1.0m"));
@@ -1102,6 +1104,17 @@ fn a_package_is_added_found_and_got_with_only_what_it_needs() {
     for p in ["Scenes/Yard.tscn", "Paint/Coat.tres", "Art/wall.png", "Code/Door.cs"] { assert!(!has(p), "{p} is not needed"); }
     let hut = std::fs::read_to_string(b.dir.join("got/Prefabs/Hut.tscn")).unwrap();
     assert!(hut.contains("path=\"res://Paint/Red.tres\"") && hut.contains("size = Vector3(1, 2, 3)"), "{hut}");
+    // a prefab of one pack made of another's brings what it holds from there
+    let id = first(&b.ok(&["find", "camp", "-k", "model"]))[..8].to_string();
+    let o = b.ok(&["get", &id, "../camp", "--for", "godot"]);
+    let mut all = vec![];
+    let mut todo = vec![b.dir.join("camp")];
+    while let Some(d) = todo.pop() { for e in std::fs::read_dir(&d).unwrap().flatten() { if e.path().is_dir() { todo.push(e.path()) } else { all.push(e.path().strip_prefix(b.dir.join("camp")).unwrap().to_string_lossy().replace('\\', "/")) } } }
+    for end in ["Camp_01.tscn", "/Hut.tscn", "/Hut.fbx", "/Red.tres"] { assert!(all.iter().any(|f| f.ends_with(end)), "{end}: {all:?}\n{o}"); }
+    assert!(!all.iter().any(|f| f.ends_with("Yard.tscn") || f.ends_with("Coat.tres")), "{all:?}");
+    assert!(!o.contains("not in the project"), "{o}");
+    let camp = std::fs::read_to_string(b.dir.join("camp").join(all.iter().find(|f| f.ends_with("Camp_01.tscn")).unwrap())).unwrap();
+    assert!(camp.contains("Hut.tscn\""), "{camp}");
     for cut in [0, 5, 10, 200, z.len() / 2, z.len() - 400] {
         b.put("cut.unitypackage", &z[..cut]);
         let (c, o) = b.afk(&["add", "../cut.unitypackage", "--name", &format!("cut{cut}")]);
