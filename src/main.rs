@@ -33,17 +33,18 @@ const HELP: &str = "afk, the asset finder kit: game assets in the folders you ha
   afk find \"guard tower, sandbag wall\"    each part between commas (or quotes) is its own question; two or three words do best
       -k KIND  model anim sound ui texture material font scene vfx      -p PACK  one pack by its full name, or all with these words
       -s 8..14  longest side in metres     -t 5000  at most that many triangles     -n 10  results per question
-      \"N match\": they have every word. After \"-- these do not\", the brackets say what is missing: (no skull), (cave for dungeon)
-      --sheet (-S)  and a sheet of the results: one call, text and picture     --paths  only: number, id, file
-      \"is:\" lines say what a describer wrote it is; its words are searched too    --to-scale  models drawn at one scale
+      \"N match\": they have every word. After \"-- these do not\", brackets say what is missing: (no skull), (cave for dungeon)
+      --sheet (-S)  and a sheet of the results: text and picture     --paths  only: number, id, file
+      \"is:\" lines: what a describer wrote it is (searched too)    --to-scale  models at one scale
   afk sheet ID|\"QUESTION\"...   numbered pictures with name and size, a question to a row: look before you choose
+  afk score GOLD.tsv       benchmark a gold file: hit@5, recall@10, MRR
   afk show ID...           everything known, with full paths (--paths: a line each)
   afk like ID              what looks, sounds or is shaped most like it
   afk pick ROLE=ID...      the answer: real paths, only of what a sheet showed you
   afk get ID... DEST       copy it and what it needs, with credit
   afk describe help        have a model write what things are
 
-afk help all: the rest (browsing, boards of picks, making ready for an engine, colliders, sources)
+afk help all: the rest (browsing, boards, engines, colliders, sources, score)
 ";
 const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part between commas (or each quoted part) is its own question
       -k KIND      model anim sound ui texture material font scene vfx (with no words: what there is of it)
@@ -65,6 +66,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)
   afk show ID|NAME...     everything known about an asset, with full paths   (--paths: number TAB id TAB the main file; -p PACK: that pack's copy of a file in several)
   afk packs [WORDS]       the packs, what is in them, their labels
+  afk score GOLD.tsv      a search benchmark: lines QUERY TAB FLAGS TAB ID ID... (the right answers); prints hit@5, recall@10 and MRR a query and in all,
+                          and against GOLD.base.tsv what got better or worse (exit 1 if it fell); --accept keeps this run as the base; -n 20 depth
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on)
   afk sheet ID|\"QUESTION\"...   numbered pictures of sprites, textures, materials, models and sounds, and what each is like
       -o FILE.png  where (else new files in the temp folder); too many to see at once go on more sheets, each saying its numbers
@@ -121,7 +124,7 @@ impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "b" => "twin", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
         let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "look", "like", "key", "side", "border", "credits", "rate", "level", "for", "to", "with", "into", "by", "words"];
-        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale"];
+        let flags = ["collider", "twin", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -186,6 +189,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             if v.is_empty() { out.push_str("nothing is like it\n"); return Ok(1); }
             for (o, d) in v { let _ = writeln!(out, "{:>3.0}%  {}", 100.0 - d * 400.0, line(&ix.rec(o))); if let Some(t) = ix.is(o) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); } }
         }
+        "score" => { need(1, "score GOLD.tsv [--accept]")?; return score(a, out); }
         "find" => { if !a.on("kind") { need(1, "find \"what you need\"")?; } return find(a, out); }
         "show" => {
             need(1, "show ID...")?;
@@ -1070,6 +1074,125 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
         for (i, r) in picked.into_iter().flat_map(|p| p.1).filter(|r| seen.insert(*r)).enumerate() { out.push_str(&path_line(i, &asked(a, ix.rec(r)))); }
     }
     Ok(if any { 0 } else { 1 })
+}
+
+/// Splits a flags string at spaces, keeping what is in double quotes together.
+fn split_flags(s: &str) -> Vec<String> {
+    let (mut v, mut cur, mut q, mut any) = (Vec::new(), String::new(), false, false);
+    for c in s.chars() {
+        match c {
+            '"' => { q = !q; any = true; }
+            c if c.is_whitespace() && !q => { if any || !cur.is_empty() { v.push(std::mem::take(&mut cur)); any = false; } }
+            c => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() { v.push(cur); }
+    v
+}
+
+/// The ids of what a query finds, in rank order, as `find` would show them (at most `depth`).
+fn ranked(a: &Args, ix: &Index, q: &str, depth: usize) -> Result<Vec<u32>, String> {
+    let f = filter(a, ix)?;
+    let mut r = if q.is_empty() { ix.every(&f, depth * 2) } else { ix.find(q, &f, depth * 2) };
+    once(ix, &mut r, depth);
+    Ok(r.hits.iter().map(|h| ix.rec(h.rec).id).collect())
+}
+
+/// One query's measures: hit@5, recall@10, reciprocal rank, and where the first right answer is.
+fn measure(found: &[u32], right: &[u32]) -> (f64, f64, f64, Option<usize>) {
+    let first = found.iter().position(|i| right.contains(i)).map(|p| p + 1);
+    let hit = if found.iter().take(5).any(|i| right.contains(i)) { 1.0 } else { 0.0 };
+    let got = right.iter().filter(|i| found.iter().take(10).any(|f| f == *i)).count();
+    let recall = if right.is_empty() { 0.0 } else { got as f64 / right.len().min(10) as f64 };
+    (hit, recall, first.map(|p| 1.0 / p as f64).unwrap_or(0.0), first)
+}
+
+fn score(a: &Args, out: &mut String) -> Result<i32, String> {
+    let t0 = std::time::Instant::now();
+    let path = PathBuf::from(&a.words[0]);
+    let text = String::from_utf8_lossy(&std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?).into_owned();
+    let depth: usize = a.get("n").map(|s| s.parse().ok().filter(|n| *n >= 10).ok_or(format!("-n {s}: a number, 10 or more"))).transpose()?.unwrap_or(20);
+    let base_path = {
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        path.with_file_name(format!("{name}.base.tsv"))
+    };
+    let mut base: HashMap<(String, String), (f64, f64, f64)> = HashMap::new();
+    if !a.on("accept") {
+        if let Ok(t) = std::fs::read_to_string(&base_path) {
+            for l in t.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+                let c: Vec<&str> = l.split('\t').collect();
+                if c.len() < 5 { continue; }
+                if let (Ok(x), Ok(y), Ok(z)) = (c[2].parse(), c[3].parse(), c[4].parse()) { base.insert((c[0].to_string(), c[1].to_string()), (x, y, z)); }
+            }
+        }
+    }
+    let have_base = !base.is_empty();
+    let ix = Index::open()?;
+    let (mut gone, mut rows, mut lost): (Vec<String>, Vec<(String, String, f64, f64, f64)>, bool) = (Vec::new(), Vec::new(), false);
+    let mut worse = false;
+    for (n, l) in text.lines().enumerate().map(|(i, l)| (i + 1, l)) {
+        if l.trim().is_empty() || l.starts_with('#') { continue; }
+        let c: Vec<&str> = l.split('\t').collect();
+        let bad = |why: &str, out: &mut String| { let _ = writeln!(out, "line {n}: {why}; skipped"); };
+        if c.len() < 3 || c[0].trim().is_empty() { bad("want QUERY TAB FLAGS TAB ID ID...", out); continue; }
+        let (q, flags) = (c[0].trim(), c[1].trim());
+        let mut right: Vec<u32> = Vec::new();
+        let mut ok = true;
+        for w in c[2].split_whitespace() {
+            match u32::from_str_radix(w, 16) {
+                Ok(v) if w.len() == 8 => {
+                    if ix.by_id(w).is_empty() { let m = format!("{w}"); if !gone.contains(&m) { gone.push(m); } } else { right.push(v); }
+                }
+                _ => { bad(&format!("{w} is not an 8-hex id"), out); ok = false; break; }
+            }
+        }
+        if !ok { continue; }
+        let qa = match Args::parse(split_flags(flags)) { Ok(x) => x, Err(e) => { bad(&e, out); continue; } };
+        if let Some(w) = qa.get("words") { std::env::set_var("AFK_WORDS", w); }
+        let found = match ranked(&qa, &ix, q, depth) { Ok(f) => f, Err(e) => { bad(&e, out); continue; } };
+        let (h, r, rr, first) = measure(&found, &right);
+        let label = if flags.is_empty() { q.to_string() } else { format!("{q} [{flags}]") };
+        let at = first.map(|p| format!("first right at {p}")).unwrap_or_else(|| format!("none in the first {depth}"));
+        let mut line = format!("{label}  {h:.0} {r:.2} {rr:.2}  ({at})");
+        if let Some(&(oh, or, orr)) = base.get(&(q.to_string(), flags.to_string())) {
+            let moved = |a: f64, b: f64| (a - b).abs() > 1e-4;
+            if moved(h, oh) || moved(r, or) || moved(rr, orr) {
+                let better = h + r + rr > oh + or + orr;
+                let _ = write!(line, "  {}: hit@5 {oh:.0} -> {h:.0}, recall@10 {or:.2} -> {r:.2}, rr {orr:.2} -> {rr:.2}", if better { "better" } else { "worse" });
+            }
+            if oh >= 1.0 && h < 1.0 { lost = true; }
+        }
+        out.push_str(&line);
+        out.push('\n');
+        rows.push((q.to_string(), flags.to_string(), h, r, rr));
+    }
+    for g in &gone { let _ = writeln!(out, "gone: {g} is no longer in the index"); }
+    let k = rows.len().max(1) as f64;
+    let mean = |f: fn(&(String, String, f64, f64, f64)) -> f64| rows.iter().map(f).sum::<f64>() / k;
+    let (h, r, m) = (mean(|x| x.2) * 100.0, mean(|x| x.3) * 100.0, mean(|x| x.4));
+    let mut sum = format!("{} queries: hit@5 {h:.1}%  recall@10 {r:.1}%  MRR {m:.3}", rows.len());
+    if have_base {
+        let old: Vec<&(f64, f64, f64)> = rows.iter().filter_map(|x| base.get(&(x.0.clone(), x.1.clone()))).collect();
+        if !old.is_empty() {
+            let ok = old.len() as f64;
+            let (oh, or, om) = (old.iter().map(|x| x.0).sum::<f64>() / ok * 100.0, old.iter().map(|x| x.1).sum::<f64>() / ok * 100.0, old.iter().map(|x| x.2).sum::<f64>() / ok);
+            // the same queries, then and now
+            let new: Vec<&(String, String, f64, f64, f64)> = rows.iter().filter(|x| base.contains_key(&(x.0.clone(), x.1.clone()))).collect();
+            let (nh, nr, nm) = (new.iter().map(|x| x.2).sum::<f64>() / ok * 100.0, new.iter().map(|x| x.3).sum::<f64>() / ok * 100.0, new.iter().map(|x| x.4).sum::<f64>() / ok);
+            let _ = write!(sum, "   against the base: hit@5 {:+.1}  recall@10 {:+.1}  MRR {:+.3}", nh - oh, nr - or, nm - om);
+            worse = nh - oh < -0.5 || nr - or < -0.5 || (nm - om) * 100.0 < -0.5;
+        }
+    }
+    out.push_str(&sum);
+    out.push('\n');
+    if a.on("accept") {
+        let t: String = rows.iter().map(|x| format!("{}\t{}\t{}\t{}\t{}\n", x.0, x.1, x.2, x.3, x.4)).collect();
+        util::write_atomic(&base_path, t.as_bytes()).map_err(|e| format!("{}: {e}", base_path.display()))?;
+        let _ = writeln!(out, "base kept in {}", base_path.display());
+    }
+    let _ = writeln!(out, "took {:.2} s", t0.elapsed().as_secs_f64());
+    if worse || lost { let _ = writeln!(out, "worse than the base{}", if lost { ": a query lost its hit@5" } else { "" }); }
+    Ok(if worse || lost { 1 } else { 0 })
 }
 
 /// One thing under two names, in two packs, is one answer: the better one is kept.

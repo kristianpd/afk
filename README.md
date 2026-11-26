@@ -143,6 +143,11 @@ Libraries: a commercial library of about 170 low-poly packs (~100k assets), and 
 | storing 100k descriptions | 2 s |
 | indexing the 34k-asset test library, facts cached | 16 s |
 
+**Search quality.** `afk score GOLD.tsv` runs a gold file through `find` with no model involved: a line is
+`QUERY<TAB>FLAGS<TAB>ID ID...`, the ids being the right answers, judged once by a person or by a model looking at
+sheets. A project keeps its own gold file outside this repository and runs `afk score` after each change; `--accept`
+keeps the run as `GOLD.base.tsv`, and later runs say which queries got better or worse and exit 1 if the summary fell.
+
 **Describing.** 36 mixed assets described, then scored by a blind judge (out of 180) and counted for
 invented details:
 
@@ -183,6 +188,7 @@ mattered little; afk took fewer calls than file tools.
 | `afk add FOLDER [--game]` | search a folder too (`--game`: a project that uses assets); also takes `.unitypackage` files |
 | `afk index [--names]` | read what changed; `--names` skips measuring |
 | `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles, `-p PACK`, `-c` collider, `--with broken`, `-n`, `--sheet`, `--to-scale`, `--paths`, `--json` |
+| `afk score GOLD.tsv [--accept]` | a search benchmark: queries with the right answers, hit@5, recall@10 and MRR; against the kept base it says better or worse and exits 1 if it fell |
 | `afk like ID` | what looks, sounds or is shaped most like it |
 | `afk show ID...` | everything known, with full paths |
 | `afk pick ROLE=ID...` | the answer: role, id, kind, pack and real path of each, one sheet of the set; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |

@@ -1787,3 +1787,85 @@ fn a_name_with_a_prefix_is_found_by_name() {
     let o = b.ok(&["show", "SM_Bld_GuardTower_02", "--paths"]);
     assert!(o.trim_end().ends_with("SM_Bld_GuardTower_02.fbx"), "{o}");
 }
+
+fn gold(b: &Box_, lines: &str) -> String {
+    b.put("gold/g.tsv", lines.as_bytes());
+    b.dir.join("gold/g.tsv").to_str().unwrap().to_string()
+}
+
+#[test]
+fn score_counts_a_first_ranked_answer_and_an_absent_one() {
+    let b = Box_::new("score");
+    b.library();
+    let (tower, skull) = (b.id("guard tower"), b.id("skull icon"));
+    let g = gold(&b, &format!("# a comment\n\nguard tower\t\t{tower}\nguard tower\t\t{skull}\n"));
+    let (c, o) = b.afk(&["score", &g]);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("guard tower  1 1.00 1.00  (first right at 1)"), "{o}");
+    assert!(o.contains("guard tower  0 0.00 0.00  (none in the first 20)"), "{o}");
+    assert!(o.contains("2 queries: hit@5 50.0%  recall@10 50.0%  MRR 0.500"), "{o}");
+    assert!(o.contains("took "), "{o}");
+}
+
+#[test]
+fn score_reports_a_bad_line_and_a_gone_id_and_goes_on() {
+    let b = Box_::new("scorebad");
+    b.library();
+    let tower = b.id("guard tower");
+    let g = gold(&b, &format!("guard tower\n\tfirst\t{tower}\nguard tower\t\tzzzz\nguard tower\t--nosuch\t{tower}\nguard tower\t\t{tower} deadbeef\nguard tower\t\t{tower} deadbeef\n"));
+    let (c, o) = b.afk(&["score", &g]);
+    assert_eq!(c, 0, "{o}");
+    for n in [1, 2, 3, 4] { assert!(o.contains(&format!("line {n}: ")), "line {n}: {o}"); }
+    assert_eq!(o.matches("gone: deadbeef").count(), 1, "{o}");
+    assert!(o.contains("2 queries: hit@5 100.0%"), "the good line scored, the gone id left out: {o}");
+}
+
+#[test]
+fn score_keeps_a_base_and_says_worse_when_it_fell() {
+    let b = Box_::new("scorebase");
+    b.library();
+    let tower = b.id("guard tower");
+    let g = gold(&b, &format!("guard tower\t\t{tower}\n"));
+    let (c, o) = b.afk(&["score", &g, "--accept"]);
+    assert_eq!(c, 0, "{o}");
+    let base = b.dir.join("gold/g.base.tsv");
+    assert!(std::fs::read_to_string(&base).unwrap().starts_with("guard tower\t\t1"), "base written");
+    let (c, o) = b.afk(&["score", &g]);
+    assert_eq!(c, 0, "{o}");
+    assert!(!o.contains("worse") && !o.contains("better"), "{o}");
+    // a base that expected more than there is
+    std::fs::write(&base, "guard tower\t\t1\t1\t1\n").unwrap();
+    let g2 = gold(&b, &format!("guard tower\t\t{tower}\nguard tower\t-k sound\t{tower}\n"));
+    let (c, o) = b.afk(&["score", &g2]);
+    assert_eq!(c, 0, "a query the base lacks is not compared: {o}");
+    std::fs::write(&base, "guard tower\t\t1\t1\t1\nguard tower\t-k sound\t1\t1\t1\n").unwrap();
+    let (c, o) = b.afk(&["score", &g2]);
+    assert_eq!(c, 1, "{o}");
+    assert!(o.contains("worse: hit@5 1 -> 0"), "{o}");
+    assert!(o.contains("against the base: hit@5 -50.0"), "{o}");
+}
+
+#[test]
+fn score_honours_the_flags_of_a_line() {
+    let b = Box_::new("scoreflags");
+    b.library();
+    let rifle = b.id("distant gun -k sound");
+    let g = gold(&b, &format!("distant gun\t-k sound\t{rifle}\ndistant gun\t-k model\t{rifle}\n"));
+    let (c, o) = b.afk(&["score", &g]);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("distant gun [-k sound]  1 1.00 1.00"), "{o}");
+    assert!(o.contains("distant gun [-k model]  0 0.00 0.00"), "{o}");
+}
+
+#[test]
+fn score_says_better_when_a_measure_rose() {
+    let b = Box_::new("scorebetter");
+    b.library();
+    let tower = b.id("guard tower");
+    let g = gold(&b, &format!("guard tower\t\t{tower}\n"));
+    b.ok(&["score", &g, "--accept"]);
+    std::fs::write(b.dir.join("gold/g.base.tsv"), "guard tower\t\t0\t0\t0\n").unwrap();
+    let (c, o) = b.afk(&["score", &g]);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("better: hit@5 0 -> 1"), "{o}");
+}
