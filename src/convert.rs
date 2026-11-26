@@ -50,6 +50,8 @@ pub struct Job {
     script: Vec<String>,
     /// Meshes of the next FBX that Godot is to keep as files of their own: name and place.
     pub meshes: Vec<(String, String)>,
+    /// A scale for the next model's import settings (Godot's root scale); the model's file is never changed.
+    pub scale: Option<f32>,
 }
 fn ends(p: &str, e: &str) -> bool { p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e)) }
 fn stem(n: &str) -> &str { n.rsplit_once('.').map_or(n, |x| x.0) }
@@ -58,7 +60,7 @@ impl Job {
     pub fn new(to: To, dest: &Path, force: bool) -> Job {
         let full = absolute(dest);
         let root = full.ancestors().find(|a| match to { To::Godot => a.join("project.godot").is_file(), To::Unity => a.join("Assets").is_dir() && a.join("ProjectSettings").is_dir(), _ => false }).unwrap_or(&full).to_path_buf();
-        Job { to, dest: full, root, force, textures: "Textures".into(), materials: "Materials".into(), wrote: vec![], kept: vec![], exact: Default::default(), near: Default::default(), left: Default::default(), put: Default::default(), taken: Default::default(), script: vec![], meshes: vec![] }
+        Job { to, dest: full, root, force, textures: "Textures".into(), materials: "Materials".into(), wrote: vec![], kept: vec![], exact: Default::default(), near: Default::default(), left: Default::default(), put: Default::default(), taken: Default::default(), script: vec![], meshes: vec![], scale: None }
     }
     /// Its place in the project.
     fn rel(&self, at: &str) -> String { self.dest.join(at).strip_prefix(&self.root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or(at.into()) }
@@ -258,7 +260,7 @@ impl Job {
         match self.to {
             To::Godot => {
                 let list: Vec<String> = ties.iter().map(|(n, p)| format!("\"{}\": {{\n\"use_external/enabled\": true,\n\"use_external/fallback_path\": \"{q}\",\n\"use_external/path\": \"{q}\"\n}}", n.replace(['"', '\\'], ""), q = self.res(p))).collect();
-                let t = format!("[remap]\n\nimporter=\"scene\"\nimporter_version=1\ntype=\"PackedScene\"\n\n[deps]\n\nsource_file=\"{}\"\n\n[params]\n\nnodes/use_name_suffixes=false\nnodes/use_node_type_suffixes=false\n_subresources={{\n\"materials\": {{\n{}\n}}{}\n}}\nfbx/importer=0\n", self.res(at), list.join(",\n"), if meshes.is_empty() { String::new() } else { format!(",\n\"meshes\": {{\n{}\n}}", meshes.iter().map(|(n, p)| format!("\"{}\": {{\n\"save_to_file/enabled\": true,\n\"save_to_file/path\": \"{}\"\n}}", n.replace(['"', '\\'], ""), self.res(p))).collect::<Vec<_>>().join(",\n")) });
+                let t = format!("[remap]\n\nimporter=\"scene\"\nimporter_version=1\ntype=\"PackedScene\"\n\n[deps]\n\nsource_file=\"{}\"\n\n[params]\n\nnodes/use_name_suffixes=false\nnodes/use_node_type_suffixes=false\n_subresources={{\n\"materials\": {{\n{}\n}}{}\n}}\nfbx/importer=0\n{}", self.res(at), list.join(",\n"), if meshes.is_empty() { String::new() } else { format!(",\n\"meshes\": {{\n{}\n}}", meshes.iter().map(|(n, p)| format!("\"{}\": {{\n\"save_to_file/enabled\": true,\n\"save_to_file/path\": \"{}\"\n}}", n.replace(['"', '\\'], ""), self.res(p))).collect::<Vec<_>>().join(",\n")) }, self.root_scale());
                 self.write(&format!("{at}.import"), t.as_bytes())?;
             }
             To::Unity => {
@@ -392,6 +394,14 @@ impl Job {
         Ok(format!("{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{b}],\"metallicFactor\":{},\"roughnessFactor\":{}{base}{mr}}}{normal}{occ}{emit}{alpha}{}{ext}}}", json_str(&m.name), fl(m.metal), fl(m.rough), if m.two { ",\"doubleSided\":true" } else { "" }))
     }
     /// A model file for this engine. `at` has no ending yet; what it became is given back.
+    /// The import setting line for `scale`, when there is one.
+    fn root_scale(&self) -> String { self.scale.map_or(String::new(), |s| format!("nodes/root_scale={s}\n")) }
+    /// Godot's import settings for a glTF it reads as it is, when they must say a scale.
+    fn scaled(&mut self, at: &str) -> Result<(), String> {
+        if self.to != To::Godot || self.scale.is_none() { return Ok(()); }
+        let t = format!("[remap]\n\nimporter=\"scene\"\nimporter_version=1\ntype=\"PackedScene\"\n\n[deps]\n\nsource_file=\"{}\"\n\n[params]\n\n{}", self.res(at), self.root_scale());
+        self.write(&format!("{at}.import"), t.as_bytes())
+    }
     pub fn model(&mut self, from: &Path, at: &str, pack: &str, c: &Cache) -> Result<String, String> {
         let ext = from.extension().unwrap_or_default().to_string_lossy().to_lowercase();
         let find = |t: &str| find_of(from, pack, t, c);
@@ -403,6 +413,7 @@ impl Job {
             self.exact.insert(format!("the {ext} as it is"));
             for m in facts::gltf::beside(from) { let d = at.rsplit_once('/').map_or(String::new(), |x| format!("{}/", x.0)); let p = from.parent().unwrap_or(from).join(&m); if p.is_file() { self.copy(&p, &format!("{d}{m}"))?; } else { self.left.insert(format!("{m}: not found beside {}", from.display())); } }
             if ext == "obj" { self.meta(&t, "ModelImporter:\n  serializedVersion: 22200\n  externalObjects: {}\n")?; }
+            self.scaled(&t)?;
             return Ok(t);
         }
         let s = facts::solid(from, c)?;
@@ -414,6 +425,7 @@ impl Job {
         }
         let at = format!("{at}.{}", if self.to == To::Unity { "fbx" } else { "glb" });
         self.made(&s, &at, &find)?;
+        self.scaled(&at)?;
         Ok(at)
     }
     /// glTF has no material files, so a material comes on a square.

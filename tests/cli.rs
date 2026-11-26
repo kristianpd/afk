@@ -2436,3 +2436,100 @@ fn a_file_many_packs_carry_takes_no_words_from_their_names() {
     // the file of two packs has the word from its pack; the one of four lacks it
     assert!(o.starts_with("# snow ground: 1 match") && rock < grass && o.contains("these do not"), "{o}");
 }
+
+#[test]
+fn a_model_far_off_its_real_size_says_so_and_get_can_scale_its_import() {
+    let b = Box_::new("realsize");
+    b.put("lib/models/farm-pack/FBX/SM_Animal_Cow.fbx", &fixture::cube(20.0, 30.0, 25.0, 1.0, true, true));
+    b.put("lib/models/farm-pack/FBX/SM_Prop_Door_01.fbx", &fixture::cube(50.0, 210.0, 5.0, 1.0, true, true));
+    b.put("lib/models/farm-pack/Textures/Cow_Texture.png", &fixture::png(4, 4, |_, _| [200, 100, 50, 255]));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "cow", "-k", "model"]);
+    assert!(o.contains("(small for a cow: x"), "the size is not left bare to be trusted: {o}");
+    assert!(!b.ok(&["find", "door", "-k", "model"]).contains(" for a door"), "a door of 2 m is right");
+    let id = b.id("cow");
+    let src = b.dir.join("lib/models/farm-pack/FBX/SM_Animal_Cow.fbx");
+    let before = std::fs::read(&src).unwrap();
+    let dest = b.dir.join("game/art");
+    let said = b.ok(&["get", &id, dest.to_str().unwrap(), "--for", "godot"]);
+    assert!(said.contains("small for a cow") && said.contains("--real-size"), "{said}");
+    assert!(said.contains("its pack has one named like it: Cow_Texture"), "a picture of its name in its pack is said: {said}");
+    assert!(!std::fs::read_to_string(dest.join("SM_Animal_Cow.fbx.import")).unwrap().contains("root_scale"), "no scale unless asked");
+    let dest2 = b.dir.join("game/art2");
+    let said = b.ok(&["get", &id, dest2.to_str().unwrap(), "--for", "godot", "--real-size"]);
+    assert!(said.contains("in its import settings") && said.contains("the file is as it was"), "{said}");
+    let imp = std::fs::read_to_string(dest2.join("SM_Animal_Cow.fbx.import")).unwrap();
+    assert!(imp.lines().any(|l| l.starts_with("nodes/root_scale=") && l[17..].parse::<f32>().is_ok_and(|s| s > 2.0)), "{imp}");
+    assert_eq!(std::fs::read(&src).unwrap(), before, "the library's file is never changed");
+    assert_eq!(std::fs::read(dest2.join("SM_Animal_Cow.fbx")).unwrap(), before, "nor the copy: the scale is in the import settings");
+}
+
+#[test]
+fn folder_words_are_searched_below_names_and_body_and_music_folders_are_said() {
+    let b = Box_::new("folderwords");
+    b.put("lib/models/body-pack/Characters/Masculine/SM_Chr_Hero_01.fbx", &fixture::cube(50.0, 180.0, 30.0, 1.0, true, true));
+    b.put("lib/models/body-pack/Characters/Feminine/SM_Chr_Hero_Knight.fbx", &fixture::cube(50.0, 170.0, 30.0, 1.0, true, true));
+    b.put("lib/models/body-pack/Characters/SM_Chr_Hero_Femn_03.fbx", &fixture::cube(50.0, 175.0, 30.0, 1.0, true, true));
+    b.put("lib/models/body-pack/Characters/SM_Chr_Male_Hero_04.fbx", &fixture::cube(50.0, 185.0, 30.0, 1.0, true, true));
+    b.put("lib/audio/tune-pack/Music/candyland.wav", &fixture::tone(1.0, 0.3));
+    b.put("lib/audio/tune-pack/Hits/music_box_hit.wav", &fixture::hiss(0.3, 0.3));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "male hero", "-n", "6"]);
+    let line = |n: &str| o.lines().find(|l| l.contains(n)).unwrap_or_else(|| panic!("{n}: {o}")).to_string();
+    assert!(line("Hero_01").contains("body: male") && line("Hero_Knight").contains("body: female") && line("Hero_Femn_03").contains("body: female"), "{o}");
+    // the name's word comes before the folder's, and the folder's before nothing
+    let at = |n: &str| o.find(n).unwrap_or(usize::MAX);
+    assert!(at("Male_Hero_04") < at("Hero_01") && at("Hero_01") < at("Hero_Knight"), "{o}");
+    let m = b.ok(&["find", "music", "-k", "sound"]);
+    assert!(m.contains("candyland") && m.lines().find(|l| l.contains("candyland")).unwrap().contains("folder: music"), "a track named by its title alone says its folder: {m}");
+    assert!(!m.lines().find(|l| l.contains("music_box_hit")).is_some_and(|l| l.contains("folder:")), "a name that says it needs no folder: {m}");
+    let at = |n: &str| m.find(n).unwrap_or(usize::MAX);
+    assert!(at("music_box_hit") < at("candyland"), "a name's word ranks above a folder's: {m}");
+}
+
+#[test]
+fn most_hits_in_one_big_folder_say_how_to_list_it_all() {
+    let b = Box_::new("folderhint");
+    for t in ["happy_bounce", "calm_lake", "epic_story", "fun_circus", "dark_cave", "kids_play", "misty_woods", "war_drums", "harp_loop", "sunrise"] {
+        b.put(&format!("lib/audio/tune-pack/Bonus_Music/music_{t}.wav"), &fixture::tone(1.0 + t.len() as f32 / 10.0, 0.3));
+    }
+    b.put("lib/audio/tune-pack/Hits/punch.wav", &fixture::hiss(0.3, 0.3));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "music", "-k", "sound", "-n", "3"]);
+    assert!(o.contains("folder Bonus_Music holds 10 sounds like these: afk packs tune-pack music -k sound"), "{o}");
+    let all = b.ok(&["packs", "tune-pack", "music", "-k", "sound"]);
+    assert!(all.contains("sunrise") && all.contains("happy_bounce"), "the hint's command lists them: {all}");
+    assert!(!b.ok(&["find", "music", "-k", "sound", "-n", "20"]).contains("folder Bonus_Music holds"), "nothing to say when all are shown");
+    assert!(!b.ok(&["find", "punch", "-k", "sound"]).contains("holds"), "one hit is no folder of them");
+    let c = b.ok(&["find", "cheerful music", "-k", "sound", "-n", "2"]);
+    assert!(c.lines().nth(1).is_some_and(|l| l.contains("music_happy_bounce")), "a mood finds its word's like: {c}");
+}
+
+#[test]
+fn whole_words_rank_before_words_found_inside_another() {
+    let b = Box_::new("wholewords");
+    let cube = |h| fixture::cube(40.0, h, 80.0, 1.0, true, true);
+    b.put("lib/models/street-pack/FBX/SM_Prop_Hotdog.fbx", &cube(20.0));
+    b.put("lib/models/street-pack/FBX/SM_Prop_Cart_HotDog.fbx", &cube(300.0));
+    b.put("lib/models/street-pack/FBX/SM_Prop_GuardTower.fbx", &cube(900.0));
+    b.put("lib/models/street-pack/FBX/SM_Prop_Tower.fbx", &cube(800.0));
+    b.put("lib/models/street-pack/FBX/SM_Chr_Dog.fbx", &cube(60.0));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "dog", "-n", "5"]);
+    let lines: Vec<&str> = o.lines().skip(1).collect();
+    assert!(lines[0].contains("SM_Chr_Dog") && !lines[0].contains("part of"), "{o}");
+    for n in ["SM_Prop_Hotdog", "SM_Prop_Cart_HotDog"] {
+        assert!(lines.iter().any(|l| l.contains(n) && l.contains("(dog: part of hotdog)")), "the partial is kept, after, and marked: {n}: {o}");
+    }
+    assert!(!o.contains("these do not"), "a word inside a name still answers: {o}");
+    let t = b.ok(&["find", "tower", "-n", "5"]);
+    assert!(t.find("SM_Prop_Tower").unwrap() < t.find("SM_Prop_GuardTower").unwrap(), "{t}");
+    // a file's whole name is still found, and the word written as one still is
+    assert!(b.ok(&["find", "guardtower"]).lines().nth(1).unwrap().contains("SM_Prop_GuardTower"));
+    assert!(b.ok(&["find", "hot dog", "-n", "2"]).lines().skip(1).all(|l| l.to_ascii_lowercase().contains("hotdog")));
+    assert!(b.ok(&["show", "SM_Prop_Cart_HotDog"]).contains("SM_Prop_Cart_HotDog"), "a name with a half kept inside a word is found by name");
+}

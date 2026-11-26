@@ -43,8 +43,33 @@ pub const GROUPS: &[&str] = &[
     // what is measured, in other words
     "shiny glossy polished reflective chrome", "matte dull", "bumpy textured rugged", "rough coarse", "metallic metal", "see transparent translucent", "glowing emissive neon luminous",
     "tiling seamless tileable repeating", "greyscale grayscale monochrome desaturated", "muted faded washed", "vivid saturated bright colourful colorful", "beige tan cream sand", "olive khaki", "navy blue", "teal cyan turquoise",
-    "rumbling rumble bassy bass", "deep low", "bright crisp sharp tinny", "noisy hissy", "tonal pitched", "rapid fast quick", "loop ambience", "ambient atmosphere atmospheric", "soundtrack music bgm", "dungeon crypt catacomb cave cavern", "dark gloomy", "menacing ominous sinister eerie spooky creepy ghostly scary haunted horror", "punchy snappy", "energetic lively", "worn weathered aged rusty dirty grimy gritty grunge", "autocannon chaingun minigun gatling cannon", "gunship helicopter", "retro arcade 8bit pixel vintage", "futuristic scifi cyber", "calm relaxed gentle", "manta stingray", "octopus squid kraken",
+    "rumbling rumble bassy bass", "deep low", "bright crisp sharp tinny", "noisy hissy", "tonal pitched", "rapid fast quick", "loop ambience", "ambient atmosphere atmospheric", "soundtrack music bgm", "dungeon crypt catacomb cave cavern", "dark gloomy", "menacing ominous sinister eerie spooky creepy ghostly scary haunted horror", "punchy snappy", "energetic lively", "worn weathered aged rusty dirty grimy gritty grunge", "autocannon chaingun minigun gatling cannon", "gunship helicopter", "retro arcade 8bit pixel vintage", "futuristic scifi cyber", "calm relaxed gentle peaceful serene tranquil", "manta stingray",
+    "happy cheerful joyful upbeat cheery jolly merry", "sad melancholy sorrowful mournful", "funny comedy comedic quirky silly goofy", "epic heroic orchestral",
+    "tense suspense suspenseful", "fun playful", "male masculine", "female feminine", "octopus squid kraken",
 ];
+
+/// Real sizes of common things, a line each: the words that name it, then the usual range of its longest side in metres.
+/// A model named for one of them and several times off is said to be (`real::fit`).
+pub const REAL_SIZE: &[&str] = &[
+    "cow cattle bull ox: 1.8 3", "horse pony donkey mule: 1.4 2.8", "pig hog boar: 0.8 1.9", "sheep ram lamb goat: 0.8 1.6", "chicken hen rooster duck goose: 0.25 0.9",
+    "chick duckling: 0.05 0.2", "dog hound puppy: 0.35 1.3", "cat kitten: 0.3 0.8", "deer stag elk moose: 1.3 3", "wolf fox: 0.7 1.8", "bear: 1.2 2.8", "rabbit bunny hare: 0.2 0.6",
+    "camel: 2.3 3.6", "elephant: 3.5 7.5", "person human man woman villager civilian soldier: 1.4 2.1", "door: 1.8 3", "chair stool: 0.4 1.3", "table desk: 0.5 3.5",
+    "bench: 0.9 2.6", "bed: 1.7 2.4", "sofa couch: 1.2 2.8", "tree: 2 40", "car sedan hatchback: 3.2 5.6", "truck lorry: 4.5 14", "bus: 7 15", "barrel keg drum: 0.4 1.3",
+    "crate: 0.3 2.5", "gate: 1 8", "tent: 1.6 8", "lantern: 0.15 0.6", "bicycle bike: 1.4 2", "wheelbarrow: 1.1 1.8", "bucket: 0.2 0.5", "ladder: 1.2 10", "house: 5 30",
+];
+/// Words in a name that say it is not the full-size thing (a toy car, a cow's skull, a sign of a dog): no real size is asked of it.
+pub const NOT_FULL_SIZE: &[&str] = &["toy", "miniature", "mini", "figurine", "statue", "statuette", "sculpture", "carving", "icon", "plush", "doll", "puppet", "skull",
+    "head", "sign", "poster", "painting", "picture", "photo", "ornament", "trophy", "emblem", "logo", "card", "sticker", "decal", "model", "scale", "tiny", "giant", "huge",
+    "baby", "small", "large", "big", "kid", "child", "dollhouse", "part", "piece", "handle", "frame", "leg", "wheel", "cushion", "cover", "shadow", "collider", "collision"];
+/// Words after a thing's name that say only which one it is (`Cow_Brown_01`, `Soldier_Male`), so the thing is still the one meant.
+pub const WHICH_ONE: &[&str] = &["male", "female", "masc", "femn", "masculine", "feminine", "alt", "variant", "var", "base", "brown", "white", "black", "grey", "gray",
+    "red", "blue", "green", "yellow", "dark", "light", "old", "new", "snow", "rigged", "static", "skinned", "preset", "lod", "mesh", "low", "high", "poly"];
+/// What a name or folder says a body is: `(word, body)`.
+pub const BODY: &[(&str, &str)] = &[("masc", "male"), ("masculine", "male"), ("male", "male"), ("men", "male"), ("femn", "female"), ("feminine", "female"),
+    ("female", "female"), ("femme", "female"), ("fem", "female"), ("women", "female")];
+/// Words of a question that name the ground, sky or other surroundings of a scene rather than a thing in it.
+pub const SCENE: &[&str] = &["ground", "terrain", "grass", "dirt", "soil", "mud", "sand", "gravel", "snow", "floor", "road", "path", "sky", "skybox", "cloud", "water",
+    "sea", "ocean", "lake", "wall", "rock", "cliff", "tile", "pavement", "cobblestone", "brick", "plank"];
 
 /// What a word may be a form of, and whether the ending only bends it (`true`: closed, closing, ambience) or makes
 /// a looser relative (`false`: rusty, wooden). Two words are one when their forms meet. The dropped `e` is tried

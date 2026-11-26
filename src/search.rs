@@ -29,7 +29,8 @@ const SORT_WORDS: [(&str, &[&str]); 4] = [("character", &["chr", "character", "c
 /// `from`: where a word of the question was found when that was only in its folder, its materials or its pack: `("folder", "kitchen")`.
 /// `lent`: those words were borrowed from a family member or a look-alike.
 /// `other`: asked for near some packs, it is of a look neither theirs nor of the packs that go with them.
-pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)>, pub lent: bool, pub other: bool, pub kin: bool }
+/// `part`: words of the question it has only inside a word of its own (dog in Hotdog), and that word.
+pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub part: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)>, pub lent: bool, pub other: bool, pub kin: bool }
 /// `kinds`: how many designs of each kind have every word, most first. `without`: how many designs of each kind lack only that word.
 /// `looks`: asked for near some packs, how many designs with every word are in them and how many in the packs that go with them.
 /// `head`: the question's head noun, the word the thing asked for is.
@@ -163,13 +164,16 @@ impl Index {
     /// Every record with exactly this name.
     pub fn called(&self, name: &str) -> Vec<u32> {
         let mut out: Option<HashSet<u32>> = None;
-        for (k, w) in crate::util::words(name).into_iter().enumerate() {
+        let all = crate::util::words(name);
+        for (k, w) in all.iter().enumerate() {
             if w.len() <= 2 && w.starts_with('0') { continue; }
             // names are kept without a leading prefix, so it narrows nothing
             if k == 0 && crate::words::PREFIXES.contains(&w.as_str()) { continue; }
-            let Some(i) = self.exact(&singular(&w)) else { continue };
-            let (_, at, n) = self.term(i);
-            let s: HashSet<u32> = self.list(at, n).filter(|(_, b)| b & (NAME | SORT) != 0).map(|(r, _)| r).collect();
+            // a half of a word written as one (Hot of HotDog) is kept only in that word
+            let terms: Vec<usize> = [Some(singular(w)), k.checked_sub(1).map(|p| singular(&format!("{}{w}", all[p]))), all.get(k + 1).map(|x| singular(&format!("{w}{x}")))]
+                .into_iter().flatten().filter_map(|t| self.exact(&t)).collect();
+            if terms.is_empty() { continue; }
+            let s: HashSet<u32> = terms.iter().flat_map(|i| { let (_, at, n) = self.term(*i); self.list(at, n).filter(|(_, b)| b & (NAME | SORT) != 0).map(|(r, _)| r).collect::<Vec<_>>() }).collect();
             let all = match out { None => s, Some(o) => o.intersection(&s).copied().collect() };
             out = Some(all);
         }
@@ -220,8 +224,8 @@ impl Index {
         let known: HashSet<usize> = m.keys().copied().collect();
         let mut inner: HashSet<usize> = HashSet::new();
         let mut put = |i: usize, v: f32, like: bool| { let e = m.entry(i).or_insert((0.0, true)); if v > e.0 { e.0 = v; } e.1 &= like; };
-        if w.len() >= 4 {
-            // one pass over the word list: endings, and then the middle of words
+        if w.len() >= 3 {
+            // one pass over the word list: endings, and then the middle of words (only for words of four letters or more)
             let (names, dict) = (self.part(2), self.part(1));
             let start = |i: usize| u32::from_le_bytes(dict[i * 16 + 12..i * 16 + 16].try_into().unwrap()) as usize;
             let mut at = 0;
@@ -233,6 +237,7 @@ impl Index {
                 if start(a - 1) == pos { continue; }
                 // a guardtower is a tower; what only starts with it or has it in the middle may not be
                 let end = names.get(at) == Some(&b'\n');
+                if !end && w.len() < 4 { continue; }
                 if !known.contains(&(a - 1)) { inner.insert(a - 1); }
                 put(a - 1, if end { 0.65 } else { 0.35 }, !end);
             }
@@ -271,6 +276,8 @@ impl Index {
         // the words found in the thing itself, not only in its pack
         let mut mine = vec![0u32; self.n];
         let mut means: Vec<Vec<Mean>> = Vec::new();
+        // per word of the question, the index words that only have it inside them
+        let mut inners: Vec<HashSet<usize>> = Vec::new();
         let mut need = 0u32;
         let said = self.said.as_ref();
         let mut from_said: HashMap<u32, (usize, u32, bool)> = HashMap::new();
@@ -324,9 +331,11 @@ impl Index {
             for &Mean { term, close, like } in &list {
                 let (_, at, n) = self.term(term);
                 let sort = of_sort.get(&term);
+                // a word found only inside a longer one (dog in hotdog) answers after the word itself
+                let part = inner.contains(&term);
                 for (r, bits) in self.list(at, n) {
                     let place = if bits & NAME != 0 { 1.0 } else if bits & SORT != 0 { IN_SORT } else if bits & (TAG | PART) != 0 { 0.65 } else if bits & FOLDER != 0 { IN_FOLDER } else if bits & SKIN != 0 { IN_SKIN } else { IN_PACK };
-                    let like = (like && !sort.is_some_and(|s| s.contains(&r))) || bits == PART;
+                    let like = (like && !sort.is_some_and(|s| s.contains(&r))) || bits == PART || part;
                     // the word itself counts before any word like it, wherever either is
                     let v = close * place + if like { 0.0 } else { ITSELF };
                     if close >= 0.6 {
@@ -372,6 +381,7 @@ impl Index {
                 now[r as usize] = 0.0;
             }
             means.push(list);
+            inners.push(inner);
         }
         if need == 0 { need = (1 << q.len().min(31)) - 1; }
         // a pack's name alone does not make a thing the answer
@@ -445,12 +455,15 @@ impl Index {
         v.sort_by_key(|x| !whole(x.3) && !mine_like(x));
         let kin: HashSet<u32> = v.iter().filter(|x| mine_like(x)).map(|x| x.3).collect();
         let hits: Vec<Hit> = v.into_iter().map(|(_, _, score, rec)| {
-            let (mut lacks, mut near) = (vec![], vec![]);
+            let (mut lacks, mut near, mut part) = (vec![], vec![], vec![]);
             for (i, w) in q.iter().enumerate().take(31).filter(|(i, _)| need >> i & 1 == 1 && own[rec as usize] >> i & 1 == 0) {
                 if held[rec as usize] >> i & 1 == 0 { lacks.push(w.clone()); continue; }
                 let mut by: Vec<&Mean> = means[i].iter().filter(|m| m.close >= 0.6 && { let (_, at, n) = self.term(m.term); self.lists(at, n, rec) }).collect();
                 by.sort_by(|a, b| b.close.total_cmp(&a.close).then(a.term.cmp(&b.term)));
-                if let Some(m) = by.first() { near.push((w.clone(), String::from_utf8_lossy(self.term(m.term).0).into_owned())); }
+                if let Some(m) = by.first() {
+                    let t = (w.clone(), String::from_utf8_lossy(self.term(m.term).0).into_owned());
+                    if inners[i].contains(&m.term) { part.push(t) } else { near.push(t) }
+                }
             }
             let said = from_said.get(&rec).and_then(|(k, f, _)| Some(said?.field(*k, *f))).filter(|s| !s.is_empty());
             // a word it has only in its folder, materials or pack is said with where it was found
@@ -458,7 +471,7 @@ impl Index {
                 .map(|x| (where_from((*x >> 32 & 0xff) as u32), String::from_utf8_lossy(self.term((*x & 0xffff_ffff) as usize).0).into_owned()));
             let lent = from_said.get(&rec).is_some_and(|x| x.2);
             let other = tiers.get(&rec) == Some(&OTHER) && STYLED.contains(&sort_of(rec));
-            Hit { rec, score, lacks, near, said, from, lent, other, kin: kin.contains(&rec) }
+            Hit { rec, score, lacks, near, part, said, from, lent, other, kin: kin.contains(&rec) }
         }).collect();
         // kinds to say were left out, when the question may have asked for too much
         let mut without: Vec<(&'static str, String, usize)> = without.into_iter().filter(|((k, _), _)| kind.is_none() && !matches!(*k, "texture" | "material" | "scene" | "font")).map(|((k, b), n)| (k, q[b as usize].clone(), n)).collect();

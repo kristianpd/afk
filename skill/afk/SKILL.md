@@ -25,10 +25,13 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    `(other style)` marks the rest. A plainer piece of the chosen pack beats a finer one of another look: one look
    matters more than any single piece. A role the pack names differently (a "cowboy" in a pack of Hunters and Thugs)
    gets `-- PACK has nothing called that; its characters most like ...`: try those before leaving the pack.
+   **Ground, sky and animals are searched beyond the chosen pack at once** (`--near PACK`, or no pack): few packs
+   have their own, and a dirt row is no grass tile.
    Sounds, animations, UI and effects are rarely in a model pack: `afk theme` ends with `also:` lines for them; ask
    them in one find without `-k` (each question finds its own kind) or with several: `-k sound,anim`.
 4. **Throw out wrong sizes.** Text: width x height x depth; sheet: the longest side (`-s 1..4` keeps that). Compare
-   with the real thing (a tent 2-4 m long, a lantern 0.3 m, a door 2 m high); several times off is wrong.
+   with the real thing (a tent 2-4 m long, a lantern 0.3 m, a door 2 m high); several times off is wrong, unless the
+   line says `(small for a cow: x5 to fit)`: that model is only authored small, so keep it and `get --real-size`.
 5. **Choose on the picture, from 4-6 candidates a role.** A name shows neither style nor truth (a "Bar" may be a
    cable). Never pick what you have not seen. `afk like ID`: more in the same look; `afk packs PACK WORDS`: what it holds.
 6. **Answer with `afk pick ROLE=ID ROLE=ID ...`** (`wall=d7037c0e`): role, id, kind, pack and the real path of
@@ -41,6 +44,13 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
 A line says what choosing needs; `afk show ID` all of it. `-t`, `-c`, `--with broken|open|lit|...` filter and print
 theirs. Sheets get a new file (`-o FILE.png` to keep one). Do not pipe afk through head or grep: the lines are short and the first is the sheet.
 
+## Roles pickers forget
+
+Before answering, check each the idea needs, and search for it (`ROLE=none` only after a search found nothing):
+enemy and character animations (walk, idle, hit, death); fire and flame effects; swing and impact sounds; music
+(never "none" without `find "music" -k sound` and, when it says `folder X holds N sounds`, that `afk packs` line);
+ambience loops; footsteps; sky; ground; HUD bars and buttons; animals.
+
 ## By kind
 
 - **Models**: every step. Prefer the chosen pack, then those that go with it; `(other style)` only after seeing it beside the rest.
@@ -50,11 +60,14 @@ theirs. Sheets get a new file (`-o FILE.png` to keep one). Do not pipe afk throu
   visibly differs, from one family (Button_04 with Button_04_Glow), or a family that has one before "none".
 - **Sounds**: the line gives length, loop, loudness and character; check the length against the use (a footstep
   under 0.5 s, an ambience a long loop), prefer a marked loop for what loops, and state length and loop.
-- **Animations**: the line gives length, looping and how the body moves. Take a set from one pack so the skeleton matches.
+- **Animations**: the line gives length, looping, how the body moves and `body: male|female` when the file or its
+  folder says. Take a set from one pack and one body so the skeleton matches.
 
 ## Cheap habits
 
 - An `is:` line says what a describer wrote it is; `is (like NAME):` is lent by a family member or look-alike in
   the same pack, so weaker: check the sheet. Keep a set to one look by its `style:` and `look:` words.
-- `(folder: kitchen)`, `(material: rust)` or `(pack: pirate)` says a word was found only there, below names.
+- `(folder: kitchen)`, `(material: rust)` or `(pack: pirate)` says a word was found only there, below names;
+  `(dog: part of hotdog)` that it was found only inside a longer word, after whole words. `folder: music` on a sound
+  is the folder it sits in, when its name does not say.
   Models' style tags (flat-coloured, detailed, vivid, muted, dark, light) are looks, not genres.

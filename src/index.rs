@@ -732,7 +732,7 @@ pub fn labels() -> BTreeMap<String, String> {
 
 /// The words a folder's or a material's name gives: no numbers, versions or storage prefixes, shortenings said in full,
 /// and none of `known`.
-fn file_words(s: &str, known: &[String]) -> Vec<String> {
+pub fn file_words(s: &str, known: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for (k, w) in crate::util::words(s).into_iter().enumerate() {
         if words::version(&w) || (k == 0 && words::PREFIXES.contains(&w.as_str())) || words::FOLDERS.contains(&w.as_str()) { continue; }
@@ -741,6 +741,24 @@ fn file_words(s: &str, known: &[String]) -> Vec<String> {
         for l in long.map(|l| l.split(' ').collect::<Vec<_>>()).unwrap_or_default().into_iter().map(String::from).chain(std::iter::once(w)) {
             let l = singular(&l);
             if !known.contains(&l) && !out.contains(&l) { out.push(l); }
+        }
+    }
+    out
+}
+
+/// For each word of a name, whether it is one hump of a pair written together (`HotDog`) that some name writes as one
+/// word (`Hotdog`, in `solid`).
+pub fn inside(name: &str, solid: &HashSet<String>) -> Vec<bool> {
+    let mut out = Vec::new();
+    for tok in name.split(|c: char| !c.is_alphanumeric()) {
+        let ws = crate::util::words(tok);
+        let at = out.len();
+        out.extend(std::iter::repeat_n(false, ws.len()));
+        for k in 0..ws.len().saturating_sub(1) {
+            if ws[k].chars().all(|c| c.is_alphabetic()) && ws[k + 1].chars().all(|c| c.is_alphabetic()) && solid.contains(&singular(&format!("{}{}", ws[k], ws[k + 1]))) {
+                out[at + k] = true;
+                out[at + k + 1] = true;
+            }
         }
     }
     out
@@ -797,9 +815,18 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         let big = |o: &[f32; 3]| long(o) >= 0.7 * long(&r.facts.size) && o[1] >= 0.7 * r.facts.size[1];
         v.iter().filter(|k| named.get(&(r.pack.as_str(), (*k).clone())).is_some_and(big)).count() >= 4
     };
+    // words written as one somewhere (Hotdog): where another name writes them in two humps (HotDog), the halves are
+    // inside that word, not words of their own
+    let mut solid: HashSet<String> = HashSet::new();
+    for r in recs {
+        for tok in r.name.split(|c: char| !c.is_alphanumeric()) {
+            if tok.len() >= 5 && tok.chars().all(|c| c.is_alphabetic()) { if let [w] = crate::util::words(tok).as_slice() { solid.insert(singular(w)); } }
+        }
+    }
     for (i, r) in recs.iter().enumerate() {
         let n = i as u32;
         ids.push((r.id, n));
+        let inside = inside(&r.name, &solid);
         // what a pack ships is in it, whichever pack it is listed under
         for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|p| !p.is_empty())) { *counts.entry(p).or_default().entry(&r.kind).or_default() += 1; }
         let all = crate::util::words(&r.name);
@@ -814,8 +841,12 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
                 add(&mut post, s, n, SORT);
                 continue;
             }
-            if !is_num(w) || w.len() > 2 || !w.starts_with('0') { add(&mut post, &singular(w), n, bits); }
-            for (s, long) in words::SHORT.iter().filter(|(s, _)| s == w) { let _ = s; for l in long.split(' ') { add(&mut post, l, n, NAME); } }
+            if inside.get(k) == Some(&true) {
+                // only the word they are written as one is its own; the halves are found inside it
+            } else {
+                if !is_num(w) || w.len() > 2 || !w.starts_with('0') { add(&mut post, &singular(w), n, bits); }
+                for (s, long) in words::SHORT.iter().filter(|(s, _)| s == w) { let _ = s; for l in long.split(' ') { add(&mut post, l, n, NAME); } }
+            }
             if let Some(next) = all.get(k + 1) {
                 if !(is_num(next) && next.starts_with('0')) { add(&mut post, &singular(&format!("{w}{next}")), n, bits & NAME | if head.as_ref() == Some(next) { HEAD } else { 0 }); }
             }

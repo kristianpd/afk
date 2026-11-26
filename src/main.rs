@@ -15,6 +15,7 @@ mod index;
 mod kin;
 mod learn;
 mod project;
+mod real;
 mod same;
 mod style;
 mod theme;
@@ -147,7 +148,7 @@ impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
         let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by", "near"];
-        let flags = ["collider", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet"];
+        let flags = ["collider", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet", "real-size"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -428,7 +429,15 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
         match r.kind.as_str() {
             "model" | "scene" | "vfx" if to == To::Godot && matches!(ext.as_str(), "prefab" | "unity") => migrate::one(&from, &mut job).map_err(e)?,
             "model" | "scene" | "anim" | "vfx" if matches!(ext.as_str(), "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab") => {
+                let fit = real::fit(&r.name, r.facts.size).filter(|_| r.kind == "model");
+                if let Some(x) = &fit {
+                    let long = r.facts.size.iter().copied().fold(0.0, f32::max);
+                    if a.on("real-size") && to == To::Godot { job.scale = real::said(x.scale).parse().ok(); let _ = writeln!(out, "{}: x{} in its import settings ({:.1} m, {}); the file is as it was", r.name, real::said(x.scale), long, x.line().split(':').next().unwrap_or("")); }
+                    else { let _ = writeln!(out, "{}: {long:.1} m, {}{}", r.name, x.line(), if to == To::Godot { "; --real-size puts that in its import settings" } else { "" }); }
+                }
                 job.model(&from, &name, &r.pack, &cache).map_err(e)?;
+                job.scale = None;
+                if let Some(l) = pack_pictures(ix, r) { let _ = writeln!(out, "{l}"); }
                 if !r.facts.colliders.is_empty() && (matches!(ext.as_str(), "tscn" | "prefab") || to == To::Gltf) { job.left.insert(format!("{}: its collision shapes; afk collider {:08x} fits new ones", r.name, r.id)); }
             }
             "material" => {
@@ -456,6 +465,29 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
     for c in &credits_of { credit(a, dest, c)?; }
     let _ = writeln!(out, "credit {}", credits(a, dest).display());
     Ok(())
+}
+/// When a model wears no picture that was found, the pictures of its pack named like it (`Cow_Texture` for
+/// `Animal_Cow`), said and not tied to it: only names that share one of its own words, never a guess at any picture.
+fn pack_pictures(ix: &Index, r: &Rec) -> Option<String> {
+    if r.kind != "model" { return None; }
+    let pics: Vec<(u32, String)> = ix.rows_of(&r.pack).into_iter().filter(|n| matches!(KINDS[(ix.row(*n).bits & 15) as usize], "texture" | "ui")).map(|n| (n, ix.head(n).2)).collect();
+    let stem = |t: &str| t.rsplit('/').next().unwrap_or(t).rsplit_once('.').map_or(t, |x| x.0).to_ascii_lowercase();
+    // a picture it names that its pack has is found
+    if r.facts.textures.split(';').filter(|t| !t.is_empty()).any(|t| pics.iter().any(|p| p.1.to_ascii_lowercase() == stem(t))) { return None; }
+    let pack: Vec<String> = util::words(&r.pack).into_iter().map(|w| singular(&w)).collect();
+    let mine: Vec<String> = util::words(&r.name).into_iter().map(|w| singular(&w)).filter(|w| w.len() >= 3 && !pack.contains(w) && !words::PREFIXES.contains(&w.as_str()) && words::sort_of(w).is_none() && !w.bytes().all(|b| b.is_ascii_digit())).collect();
+    if mine.is_empty() { return None; }
+    let mut v: Vec<(String, String)> = pics.into_iter().filter_map(|(n, _)| {
+        let (id, _, name, _) = ix.head(n);
+        let ws: Vec<String> = util::words(&name).into_iter().map(|w| singular(&w)).collect();
+        mine.iter().any(|w| ws.contains(w)).then(|| (name, format!("{id:08x}")))
+    }).collect();
+    v.sort();
+    v.dedup_by(|a, b| a.0 == b.0);
+    if v.is_empty() { return None; }
+    let n = v.len();
+    Some(format!("{}: no picture found on it; its pack has {} named like it: {}{} (afk get ID to take one)", r.name, if n == 1 { "one".into() } else { format!("{n}") },
+        v.iter().take(3).map(|(nm, id)| format!("{nm} {id}")).collect::<Vec<_>>().join(", "), if n > 3 { ", ..." } else { "" }))
 }
 /// A whole project for another engine. The report is long, so it is kept as a file and only its shape is said.
 fn carry(a: &Args, out: &mut String) -> Result<(), String> {
@@ -1121,6 +1153,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             if k == shown && k > 0 && r.verdict != "all" { out.push_str("-- these do not:\n"); }
             let _ = write!(out, "{}", line(&asked(a, ix.rec(h.rec)), brief(a)));
             for (w, t) in &h.near { let _ = if w == t { write!(out, "  (only in it: {w})") } else { write!(out, "  ({t} for {w})") }; }
+            for (w, t) in &h.part { let _ = write!(out, "  ({w}: part of {t})"); }
             if !h.lacks.is_empty() { let _ = write!(out, "  (no {})", h.lacks.join(", no ")); }
             let is = ix.is(h.rec);
             // the is: line under it says what the words were
@@ -1130,6 +1163,8 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             out.push('\n');
             if let Some(t) = is.filter(|_| !h.other) { let _ = writeln!(out, "  {}: {}", t.head(), t.short()); }
         }
+        let printed: Vec<u32> = r.hits.iter().take(if qs.len() > 1 && shown >= 2 && r.verdict != "all" { shown } else { r.hits.len() }).map(|h| h.rec).collect();
+        for l in folder_hints(&ix, &printed, q) { let _ = writeln!(out, "{l}"); }
         if theme.is_none() && !matches!(r.verdict, "strong" | "all") && !q.is_empty() && theme::named_by_packs(&ix, q) { theme = Some(q.clone()); }
         // what else lacks a word is said only when what is shown may be the wrong kind: not when it is the thing asked for
         let named = !a.on("kind") && r.head.as_ref().is_some_and(|w| r.hits.iter().any(|h| !h.lacks.contains(w) && !h.near.iter().any(|n| &n.0 == w)));
@@ -1145,6 +1180,59 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     Ok(if any { 0 } else { 1 })
 }
 
+/// A row's kind and the folder of its first file, from its line as it is.
+fn kind_and_dir(ix: &Index, r: u32) -> (String, String) {
+    let line = ix.raw(r);
+    let col = |i: usize| String::from_utf8_lossy(line.split(|b| *b == b'\t').nth(i).unwrap_or(&[])).into_owned();
+    let paths = col(19);
+    let first = paths.split('|').next().unwrap_or("");
+    (col(1), first.rsplit_once('/').map_or(String::new(), |x| x.0.to_string()))
+}
+/// One line when most of what a question found sits in one folder that holds many more of that kind (a folder of 67
+/// tracks, six shown), saying how to list them all; and, for a question of the ground, sky or other surroundings, one
+/// line naming the folders beside the first hit's in a pack of one look. Never a change to the order.
+fn folder_hints(ix: &Index, hits: &[u32], q: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if hits.is_empty() { return out; }
+    let ask: Vec<String> = util::words(q).into_iter().map(|w| singular(&w)).collect();
+    let at: Vec<(String, String, String)> = hits.iter().map(|h| { let (k, d) = kind_and_dir(ix, *h); (ix.head(*h).3, k, d) }).collect();
+    let mut count: BTreeMap<&(String, String, String), usize> = BTreeMap::new();
+    for a in &at { *count.entry(a).or_default() += 1; }
+    let seg = |d: &str| d.rsplit('/').next().unwrap_or(d).to_string();
+    let styles = style::Styles::open();
+    if let Some((top, c)) = count.iter().max_by_key(|x| (*x.1, std::cmp::Reverse(*x.0))).filter(|x| *x.1 >= 3 && *x.1 * 2 > hits.len()) {
+        let (pack, kind, dir) = *top;
+        let n = ix.rows_of(pack).into_iter().filter(|r| { let (k, d) = kind_and_dir(ix, *r); k == *kind && d == *dir }).count();
+        if n >= c * 2 && n > hits.len() {
+            let name = seg(dir);
+            let fw = index::file_words(&name, &[]);
+            let word = ask.iter().find(|w| fw.contains(w)).or(fw.iter().find(|w| !words::kind_word(w))).or(ask.first()).cloned().unwrap_or_default();
+            out.push(format!("folder {name} holds {n} {kind}s like these: afk packs {pack} {word} -k {kind}"));
+        }
+    }
+    // the ground or sky asked for: what lies beside the first hit's folder, when its pack keeps one look
+    let (pack, kind, dir) = &at[0];
+    // only of surfaces: a sky tower is a building, and what is beside it is not more sky
+    let scene = ask.iter().any(|w| words::SCENE.contains(&w.as_str())) && matches!(kind.as_str(), "texture" | "material");
+    if scene && styles.as_ref().and_then(|s| s.coherent(pack)) == Some(true) {
+        if let Some((parent, _)) = dir.rsplit_once('/') {
+            let mut beside: BTreeMap<String, usize> = BTreeMap::new();
+            for r in ix.rows_of(pack) {
+                let (k, d) = kind_and_dir(ix, r);
+                if k != *kind || d == *dir { continue; }
+                if d.rsplit_once('/').is_some_and(|x| x.0 == parent) { *beside.entry(seg(&d)).or_default() += 1; }
+            }
+            // only folders of surroundings too (Grass beside Dirt), not the pack's other sorts of thing
+            let mut v: Vec<(String, usize)> = beside.into_iter().filter(|x| index::file_words(&x.0, &[]).iter().any(|w| words::SCENE.contains(&w.as_str()))).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            if !v.is_empty() {
+                let more = v.len().saturating_sub(4);
+                out.push(format!("beside {} in {pack}, of its look: {}{}", seg(dir), v.iter().take(4).map(|(d, n)| format!("{d} ({n})")).collect::<Vec<_>>().join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }));
+            }
+        }
+    }
+    out
+}
 /// Splits a flags string at spaces, keeping what is in double quotes together.
 fn split_flags(s: &str) -> Vec<String> {
     let (mut v, mut cur, mut q, mut any) = (Vec::new(), String::new(), false, false);
@@ -1331,7 +1419,11 @@ fn measured(r: &Rec, kind: bool, say: Say) -> String {
     let mut s = String::new();
     let mut put = |t: String| { s.push_str("  "); s.push_str(&t); };
     if kind && r.kind != "model" { put(r.kind.clone()); }
-    if let Some(m) = metres(f) { put(m); }
+    if let Some(m) = metres(f) {
+        // a size several times off the real thing's is said, not left to be trusted
+        match real::fit(&r.name, f.size).filter(|_| r.kind == "model") { Some(x) => put(format!("{m} ({})", x.line())), None => put(m) }
+    }
+    if let Some(b) = body(r) { put(format!("body: {b}")); }
     if f.tris > 0 && say.tris { put(if f.tris >= 1000 { format!("{:.1}k tri", f.tris as f32 / 1000.0) } else { format!("{} tri", f.tris) }); }
     if !f.colliders.is_empty() && say.col { put(format!("col: {}", f.colliders)); }
     if f.lods > 1 && say.all { put(format!("{} lods", f.lods)); }
@@ -1351,6 +1443,7 @@ fn measured(r: &Rec, kind: bool, say: Say) -> String {
         if !t.is_empty() { put(t.join(" ")); }
     }
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
+    if let Some(d) = folder_said(r) { put(format!("folder: {d}")); }
     if say.all {
         if scene_only(r) { put(format!("[{} only]", r.builds)); } else if r.kind == "model" { put(format!("[{}]", r.builds)); }
     }
@@ -1360,6 +1453,39 @@ fn measured(r: &Rec, kind: bool, say: Say) -> String {
     }
     if !r.games.is_empty() { put(format!("in game: {}", r.games)); }
     s
+}
+/// The folders a file sits in inside its pack, from the outermost.
+fn folders_in_pack(r: &Rec) -> Vec<String> {
+    let Some(p) = r.paths.first() else { return vec![] };
+    let dir = p.rsplit_once('/').map_or("", |x| x.0);
+    let segs: Vec<&str> = dir.split('/').collect();
+    let start = segs.iter().position(|s| *s == r.pack).map_or(0, |i| i + 1);
+    segs[start..].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
+}
+/// The body a character's file is for, when its name or folders say (`_Masc`, `Feminine/`): male or female.
+fn body(r: &Rec) -> Option<&'static str> {
+    if !matches!(r.kind.as_str(), "anim" | "model") { return None; }
+    let mut said = None;
+    for w in util::words(&r.name).into_iter().chain(folders_in_pack(r).iter().flat_map(|f| util::words(f))) {
+        if let Some((_, b)) = words::BODY.iter().find(|x| x.0 == w) {
+            if said.is_some_and(|s| s != *b) { return None; }
+            said = Some(*b);
+        }
+    }
+    said
+}
+/// The folder a sound sits in, when it says what the name does not (a track called only by its title, in `Music`).
+fn folder_said(r: &Rec) -> Option<String> {
+    if r.kind != "sound" { return None; }
+    let name: Vec<String> = util::words(&r.name).into_iter().chain(util::words(&r.pack)).map(|w| singular(&w)).collect();
+    let f = folders_in_pack(r);
+    let last = f.iter().rev().find(|d| !index::file_words(d, &[]).is_empty())?;
+    // the kind it is, which every sound's folder says, says nothing
+    let ws: Vec<String> = index::file_words(last, &[]).into_iter().filter(|w| !words::kind_word(w) && w != "sfx").collect();
+    if ws.is_empty() { return None; }
+    // a folder whose words the name has already says nothing new
+    if ws.iter().any(|w| name.contains(w)) { return None; }
+    Some(ws.into_iter().take(3).collect::<Vec<_>>().join(" "))
 }
 fn full(r: &Rec) -> Vec<String> {
     let root: HashMap<String, PathBuf> = index::sources().into_iter().map(|s| (s.name, s.path)).collect();
