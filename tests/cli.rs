@@ -1869,3 +1869,20 @@ fn score_says_better_when_a_measure_rose() {
     assert_eq!(c, 0, "{o}");
     assert!(o.contains("better: hit@5 0 -> 1"), "{o}");
 }
+#[test]
+fn the_thing_asked_for_is_not_found_in_its_pack_alone() {
+    let b = Box_::new("headword");
+    let cube = |h: f64| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    b.put("lib/blast-pack/Props/Fire_01.fbx", &cube(100.0));
+    b.put("lib/war-pack/Props/Explosion_01.fbx", &cube(101.0));
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    b.ok(&["label", "blast-pack", "explosion"]);
+    // a fire from a pack labelled explosion is not an explosion: the explosion with no fire comes first
+    let o = b.ok(&["find", "fire explosion"]);
+    let at = |n: &str| o.find(n).unwrap_or_else(|| panic!("{n}: {o}"));
+    assert!(at("Explosion_01") < at("Fire_01"), "{o}");
+    // a word that is not the last still counts from the pack
+    b.ok(&["label", "war-pack", "pirate"]);
+    assert!(first(&b.ok(&["find", "pirate explosion"])).contains("Explosion_01"));
+}

@@ -232,6 +232,8 @@ impl Index {
         let (mut sum_w, mut unknown, mut slips) = (0f32, Vec::new(), Vec::new());
         // a bit for each word of the question: those a record has, and those it has itself rather than something like
         let (mut held, mut own) = (vec![0u32; self.n], vec![0u32; self.n]);
+        // the words found in the thing itself, not only in its pack
+        let mut mine = vec![0u32; self.n];
         let mut means: Vec<Vec<Mean>> = Vec::new();
         let mut need = 0u32;
         let said = self.said.as_ref();
@@ -274,6 +276,7 @@ impl Index {
                     if close >= 0.6 {
                         held[r as usize] |= bit;
                         if !like { own[r as usize] |= bit | if bits & (NAME | FOLDER | TAG | SKIN) != 0 { HERE } else { 0 }; }
+                        if bits & (NAME | FOLDER | TAG | SKIN | PART) != 0 { mine[r as usize] |= bit; }
                         if bits & (NAME | TAG | PART) != 0 { named_in[r as usize] |= bit; } else { from_file.entry(r).or_insert((i as u64) << 40 | (bits as u64) << 32 | term as u64); }
                     }
                     let c = &mut now[r as usize];
@@ -292,6 +295,7 @@ impl Index {
                                 if held[r as usize] & bit == 0 { from_said.entry(r).or_insert((k, field, how != crate::describe::OWN)); }
                                 named_in[r as usize] |= bit;
                                 held[r as usize] |= bit;
+                                mine[r as usize] |= bit;
                                 if !like { own[r as usize] |= bit | HERE; }
                             }
                             let c = &mut now[r as usize];
@@ -313,6 +317,9 @@ impl Index {
         if need == 0 { need = (1 << q.len().min(31)) - 1; }
         // a pack's name alone does not make a thing the answer
         let whole = |r: u32| own[r as usize] & (need | HERE) == need | HERE;
+        // nor does its pack alone make it the thing asked for, the last word of the question
+        let hb = if head < 31 { need & 1 << head } else { 0 };
+        let whole = |r: u32| whole(r) && mine[r as usize] & hb == hb;
         let pack = f.pack.as_ref();
         let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32);
         let mut best: HashMap<u32, (u32, f32, f32, u32)> = HashMap::new();
@@ -328,7 +335,7 @@ impl Index {
             let card = row.tris > 0 && row.tris <= 16 && long > 0.0 && row.size.iter().any(|x| *x < long * 0.002);
             let order = s - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - 0.006 * (row.bits >> 8 & 255) as f32 - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } + if f.like.contains(&r) { 0.08 } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
             // what has every word comes first, then what has something like each, then what lacks one
-            let step = if whole(r) { 0 } else if held[r as usize] & need == need { 1 } else { 2 } + minor as u32 + if named.is_some_and(|n| n != k as usize) { 4 } else { 0 };
+            let step = if whole(r) { 0 } else if held[r as usize] & need == need && mine[r as usize] & hb == hb { 1 } else if mine[r as usize] & hb == hb || held[r as usize] & hb == 0 { 2 } else { 3 } + minor as u32 + if named.is_some_and(|n| n != k as usize) { 4 } else { 0 };
             let e = best.entry(row.design).or_insert((u32::MAX, f32::MIN, 0.0, 0));
             if step < e.0 || step == e.0 && (order > e.1 + 1e-6 || ((order - e.1).abs() <= 1e-6 && r < e.3)) { *e = (step, order, s, r); }
         }
