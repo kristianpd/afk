@@ -1704,6 +1704,28 @@ fn split(b: &Box_, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String)
 }
 
 #[test]
+fn a_set_s_piece_from_another_pack_is_said_with_the_set_pack_s_own() {
+    let b = Box_::new("odd");
+    for n in ["Chair", "Table", "Bed", "Lamp_Wall"] { b.put(&format!("lib/models/manor-pack/FBX/SM_Prop_{n}_01.fbx"), &fixture::cube(100.0, 100.0, 100.0, 1.0, true, true)); }
+    b.put("lib/models/street-pack/FBX/SM_Prop_Lamp_01.fbx", &fixture::cube(40.0, 300.0, 40.0, 1.0, true, true));
+    b.put("lib/models/street-pack/FBX/SM_Prop_Mailbox_01.fbx", &fixture::cube(50.0, 120.0, 40.0, 1.0, true, true));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let id = |n: &str, p: &str| { let o = b.ok(&["find", n, "-p", p, "-k", "model", "-n", "1"]); o.lines().nth(1).unwrap().split_whitespace().next().unwrap().to_string() };
+    let (chair, table, bed, lamp, mail, own) = (id("chair", "manor-pack"), id("table", "manor-pack"), id("bed", "manor-pack"), id("lamp", "street-pack"), id("mailbox", "street-pack"), id("lamp", "manor-pack"));
+    b.ok(&["sheet", &chair, &table, &bed, &lamp, &mail]);
+    let ps = [format!("chair={chair}"), format!("table={table}"), format!("bed={bed}"), format!("wall_lamp={lamp}"), format!("mailbox={mail}")];
+    let args: Vec<&str> = std::iter::once("pick").chain(ps.iter().map(|s| s.as_str())).collect();
+    let (c, _, e) = split(&b, &args, &[]);
+    // the lamp has a namesake in the set's pack; the mailbox has none, so it is not called out
+    assert!(c == 0 && e.contains("odd one out: wall_lamp is from street-pack, the rest from manor-pack") && e.contains(&own), "{e}");
+    assert!(!e.contains("odd one out: mailbox"), "{e}");
+    // a set of two packs half and half has no set pack
+    let (_, _, e) = split(&b, &["pick", &ps[0], &ps[3], &ps[4]], &[]);
+    assert!(!e.contains("odd one out"), "{e}");
+}
+
+#[test]
 fn pick_refuses_what_was_not_looked_at() {
     let b = Box_::new("pick");
     b.library();
