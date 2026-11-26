@@ -1130,6 +1130,7 @@ fn score(a: &Args, out: &mut String) -> Result<i32, String> {
     let ix = Index::open()?;
     let (mut gone, mut rows, mut lost): (Vec<String>, Vec<(String, String, f64, f64, f64)>, bool) = (Vec::new(), Vec::new(), false);
     let mut worse = false;
+    let mut unscored = 0;
     for (n, l) in text.lines().enumerate().map(|(i, l)| (i + 1, l)) {
         if l.trim().is_empty() || l.starts_with('#') { continue; }
         let c: Vec<&str> = l.split('\t').collect();
@@ -1147,6 +1148,8 @@ fn score(a: &Args, out: &mut String) -> Result<i32, String> {
             }
         }
         if !ok { continue; }
+        // a question with no right answer gives no hit to count: it is said, not scored
+        if right.is_empty() { let _ = writeln!(out, "{q}{}  not scored: no right answer", if flags.is_empty() { String::new() } else { format!(" [{flags}]") }); unscored += 1; continue; }
         let qa = match Args::parse(split_flags(flags)) { Ok(x) => x, Err(e) => { bad(&e, out); continue; } };
         if let Some(w) = qa.get("words") { std::env::set_var("AFK_WORDS", w); }
         let found = match ranked(&qa, &ix, q, depth) { Ok(f) => f, Err(e) => { bad(&e, out); continue; } };
@@ -1171,6 +1174,7 @@ fn score(a: &Args, out: &mut String) -> Result<i32, String> {
     let mean = |f: fn(&(String, String, f64, f64, f64)) -> f64| rows.iter().map(f).sum::<f64>() / k;
     let (h, r, m) = (mean(|x| x.2) * 100.0, mean(|x| x.3) * 100.0, mean(|x| x.4));
     let mut sum = format!("{} queries: hit@5 {h:.1}%  recall@10 {r:.1}%  MRR {m:.3}", rows.len());
+    if unscored > 0 { let _ = write!(sum, " ({unscored} with no right answer not scored)"); }
     if have_base {
         let old: Vec<&(f64, f64, f64)> = rows.iter().filter_map(|x| base.get(&(x.0.clone(), x.1.clone()))).collect();
         if !old.is_empty() {

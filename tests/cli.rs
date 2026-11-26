@@ -1886,3 +1886,14 @@ fn the_thing_asked_for_is_not_found_in_its_pack_alone() {
     b.ok(&["label", "war-pack", "pirate"]);
     assert!(first(&b.ok(&["find", "pirate explosion"])).contains("Explosion_01"));
 }
+#[test]
+fn score_says_a_question_with_no_right_answer_and_leaves_it_out() {
+    let b = Box_::new("scorenone");
+    b.library();
+    let tower = b.id("guard tower");
+    let g = gold(&b, &format!("guard tower\t\t{tower}\nmossy unicorn\t-k model\t\n"));
+    let (c, o) = b.afk(&["score", &g]);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("mossy unicorn [-k model]  not scored: no right answer"), "{o}");
+    assert!(o.contains("1 queries: hit@5 100.0%  recall@10 100.0%  MRR 1.000 (1 with no right answer not scored)"), "{o}");
+}
