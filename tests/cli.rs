@@ -1625,3 +1625,25 @@ fn undescribed_kin_borrow_words_below_their_own() {
     assert!(b.ok(&["show", &tall]).contains("\n  is (like SM_Prop_Barrel_01): what: oak barrel"));
     assert!(b.ok(&["find", "cask", "--json"]).contains("\"is_like\":\"SM_Prop_Barrel_01\""));
 }
+
+#[test]
+fn a_file_in_two_packs_is_handed_out_from_the_pack_asked() {
+    let b = Box_::new("ownpath");
+    b.library();
+    let path = |args: &[&str]| b.ok(args).lines().next().unwrap().split('\t').nth(2).unwrap().to_string();
+    assert!(path(&["find", "crate", "-n", "1", "--paths"]).contains("/fort-pack/"), "unasked, the first pack's copy");
+    let o = path(&["find", "crate", "-p", "other-pack", "-n", "1", "--paths"]);
+    assert!(o.contains("/other-pack/") && o.ends_with("SM_Prop_Crate_01.fbx"), "{o}");
+    let s = b.ok(&["find", "crate", "-p", "other-pack", "-n", "1"]);
+    assert!(s.contains("other-pack"), "{s}");
+}
+
+#[test]
+fn show_hands_out_the_copy_in_the_pack_asked() {
+    let b = Box_::new("ownshow");
+    b.library();
+    let id = b.id("crate");
+    let path = |args: &[&str]| b.ok(args).lines().next().unwrap().split('\t').nth(2).unwrap().to_string();
+    assert!(path(&["show", &id, "--paths"]).contains("/fort-pack/"));
+    assert!(path(&["show", &id, "-p", "other-pack", "--paths"]).contains("/other-pack/"));
+}

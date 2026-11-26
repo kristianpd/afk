@@ -62,7 +62,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
                    family member or look-alike in its pack, weaker than its own: check the sheet
       --to-scale   with --sheet: models at one size of metre on one ground line, a 1.8 m person in the first
   afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)
-  afk show ID|NAME...     everything known about an asset, with full paths   (--paths: number TAB id TAB the main file)
+  afk show ID|NAME...     everything known about an asset, with full paths   (--paths: number TAB id TAB the main file; -p PACK: that pack's copy of a file in several)
   afk packs [WORDS]       the packs, what is in them, their labels
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on)
   afk sheet ID|\"QUESTION\"...   numbered pictures of sprites, textures, materials, models and sounds, and what each is like
@@ -186,7 +186,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         "show" => {
             need(1, "show ID...")?;
             let ix = Index::open()?;
-            for (i, w) in a.words.iter().enumerate() { let r = ix.rec(named(a, &ix, w)?); if a.on("paths") { out.push_str(&path_line(i, &r)); } else { show(&ix, &r, a.on("json"), out); } }
+            for (i, w) in a.words.iter().enumerate() { let r = asked(a, ix.rec(named(a, &ix, w)?)); if a.on("paths") { out.push_str(&path_line(i, &r)); } else { show(&ix, &r, a.on("json"), out); } }
         }
         "learn" => {
             need(1, "learn FILE.unitypackage... [-p PACK]")?;
@@ -1004,10 +1004,16 @@ fn once(ix: &Index, r: &mut search::Answer, n: usize) {
 /// A file shipped in several packs is listed under one; when a pack was asked for, under that one.
 fn asked(a: &Args, mut r: Rec) -> Rec {
     let Some(p) = a.get("pack") else { return r };
-    if r.pack != p && r.also.split(',').any(|o| o == p) { r.pack = p.into(); return r; }
+    if r.pack != p && r.also.split(',').any(|o| o == p) { r.pack = p.into(); return own_first(r); }
     let want: Vec<String> = util::words(p).iter().map(|w| singular(w)).collect();
     let is = |p: &str| { let have: Vec<String> = util::words(p).iter().map(|w| singular(w)).collect(); want.iter().all(|w| have.contains(w)) };
-    if !is(&r.pack) { if let Some(o) = r.also.split(',').find(|o| is(o)).map(String::from) { r.pack = o; } }
+    if !is(&r.pack) { if let Some(o) = r.also.split(',').find(|o| is(o)).map(String::from) { r.pack = o; return own_first(r); } }
+    r
+}
+/// The files under the pack it is shown in come first, so the path handed out is that pack's copy.
+fn own_first(mut r: Rec) -> Rec {
+    let p = r.pack.clone();
+    r.paths.sort_by_key(|f| !f.split('/').any(|d| d == p));
     r
 }
 fn metres(f: &facts::Facts) -> Option<String> {

@@ -431,6 +431,8 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
         if let Some((k, _)) = twin {
             let r: &mut Rec = &mut recs[k];
             if !r.also.split(',').any(|p| p == g.pack) { r.also = if r.also.is_empty() { g.pack.clone() } else { format!("{},{}", r.also, g.pack) }; }
+            // its own files too, so it can be handed out from the pack it was asked under (after the first pack's, which name it)
+            if r.src == src[g.src].name { for f in &paths { if !r.paths.contains(&f.rel) { r.paths.push(f.rel.clone()); } } }
             for m in mine { if !r.games.split(',').any(|x| x == *m) { r.games = if r.games.is_empty() { m.to_string() } else { format!("{},{m}", r.games) }; } }
             continue;
         }
