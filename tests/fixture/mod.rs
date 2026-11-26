@@ -1,6 +1,6 @@
 //! Writes the small files the tests read, so no real assets are kept here.
 #![allow(dead_code)]
-pub enum V { L(i64), D(f64), S(&'static str), Ds(Vec<f64>), Is(Vec<i32>) }
+pub enum V { L(i64), D(f64), S(&'static str), Ds(Vec<f64>), Is(Vec<i32>), Ls(Vec<i64>), Fs(Vec<f32>) }
 pub struct Nd(pub &'static str, pub Vec<V>, pub Vec<Nd>);
 fn put(o: &mut Vec<u8>, n: &Nd, big: bool, zip: bool) {
     let at = o.len();
@@ -16,6 +16,8 @@ fn put(o: &mut Vec<u8>, n: &Nd, big: bool, zip: bool) {
             V::S(x) => { o.push(b'S'); o.extend((x.len() as u32).to_le_bytes()); o.extend(x.as_bytes()); }
             V::Ds(x) => arr(o, b'd', x.len(), x.iter().flat_map(|f| f.to_le_bytes()).collect(), zip),
             V::Is(x) => arr(o, b'i', x.len(), x.iter().flat_map(|f| f.to_le_bytes()).collect(), zip),
+            V::Ls(x) => arr(o, b'l', x.len(), x.iter().flat_map(|f| f.to_le_bytes()).collect(), zip),
+            V::Fs(x) => arr(o, b'f', x.len(), x.iter().flat_map(|f| f.to_le_bytes()).collect(), zip),
         }
     }
     let pl = o.len() - ps;
@@ -110,6 +112,24 @@ pub fn man() -> Vec<u8> {
     ], true, true)
 }
 
+/// A take of two seconds that swings a knee on a hip, as an animation file holds it; with `mesh`, a triangle drawn too.
+pub fn take(mesh: bool) -> Vec<u8> {
+    const SEC: i64 = 46_186_158_000;
+    let model = |id: i64, n: &'static str, t: &'static str| Nd("Model", vec![V::L(id), V::S(n), V::S(t)], vec![]);
+    let mut objs = vec![model(3, "Hip", "LimbNode"), model(4, "Knee", "LimbNode"),
+        Nd("AnimationStack", vec![V::L(30), V::S("Take 001"), V::S("")], vec![Nd("Properties70", vec![], vec![p("LocalStart", vec![V::L(0)]), p("LocalStop", vec![V::L(2 * SEC)])])]),
+        Nd("AnimationLayer", vec![V::L(31), V::S("Base"), V::S("")], vec![]),
+        Nd("AnimationCurveNode", vec![V::L(32), V::S("R"), V::S("")], vec![]),
+        Nd("AnimationCurve", vec![V::L(33), V::S(""), V::S("")], vec![Nd("KeyTime", vec![V::Ls(vec![0, SEC, 2 * SEC])], vec![]), Nd("KeyValueFloat", vec![V::Fs(vec![0.0, 60.0, 0.0])], vec![])])];
+    let mut ties = vec![Nd("C", vec![V::S("OO"), V::L(4), V::L(3)], vec![]), Nd("C", vec![V::S("OO"), V::L(31), V::L(30)], vec![]), Nd("C", vec![V::S("OO"), V::L(32), V::L(31)], vec![]),
+        Nd("C", vec![V::S("OP"), V::L(32), V::L(4), V::S("Lcl Rotation")], vec![]), Nd("C", vec![V::S("OP"), V::L(33), V::L(32), V::S("d|X")], vec![])];
+    if mesh {
+        objs.push(Nd("Geometry", vec![V::L(10), V::S("g"), V::S("Mesh")], vec![Nd("Vertices", vec![V::Ds(vec![0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 100.0, 0.0])], vec![]), Nd("PolygonVertexIndex", vec![V::Is(vec![0, 1, -3])], vec![])]));
+        objs.push(model(1, "Body", "Mesh"));
+        ties.push(Nd("C", vec![V::S("OO"), V::L(10), V::L(1)], vec![]));
+    }
+    file(&[Nd("Objects", vec![], objs), Nd("Connections", vec![], ties)], true, true)
+}
 /// A silent 8 kHz 16-bit mono WAV.
 pub fn wav_bytes(ms: u32) -> Vec<u8> { wav(8000, 1, &vec![0; (8 * ms) as usize]) }
 /// A 16-bit WAV of these samples.

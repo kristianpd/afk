@@ -22,9 +22,8 @@ pub const OTHER: u8 = 3;
 const LIFT: usize = 2;
 /// The kinds that have a look of their pack's: what is not of it is ordered after and marked.
 pub const STYLED: [&str; 5] = ["model", "scene", "vfx", "texture", "material"];
-/// Words in a name that say what sort of thing it is, and the sort said plainly.
-const SORT_WORDS: [(&str, &[&str]); 4] = [("character", &["chr", "character", "characters"]), ("building", &["bld", "building", "buildings"]), ("vehicle", &["veh", "vehicle", "vehicles"]),
-    ("weapon", &["wep", "weapon", "weapons"])];
+/// The sorts of thing (`Rec::sort`) a pack's stand-ins are of, best first.
+const SORTS: [&str; 4] = ["character", "building", "vehicle", "weapon"];
 /// `lacks`: the question's words it has nothing for. `near`: those it has only a word like, and that word.
 #[derive(Default)]
 /// `said`: the field of its description a word of the question was found in only there.
@@ -642,8 +641,8 @@ impl Index {
         let Some(&first) = like.first() else { return (None, vec![]) };
         let kind = self.row(first).bits & 15;
         let like: Vec<u32> = like.iter().copied().filter(|r| self.row(*r).bits & 15 == kind).take(6).collect();
-        let sort_of = |r: u32| { let w = crate::util::words(&self.head(r).2); SORT_WORDS.iter().position(|(_, s)| w.iter().any(|x| s.contains(&x.as_str()))) };
-        let mut count = [0usize; SORT_WORDS.len()];
+        let sort_of = |r: u32| { let s = self.rec(r).sort()?; SORTS.iter().position(|x| *x == s) };
+        let mut count = [0usize; SORTS.len()];
         for r in &like { if let Some(s) = sort_of(*r) { count[s] += 1; } }
         let Some(sort) = (0..count.len()).max_by_key(|s| (count[*s], std::cmp::Reverse(*s))).filter(|s| count[*s] * 2 > like.len()) else { return (None, vec![]) };
         let b = self.part(5);
@@ -658,7 +657,7 @@ impl Index {
         }
         let mut v: Vec<(f32, u32)> = best.into_values().collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        (Some(SORT_WORDS[sort].0), v.into_iter().take(want).map(|x| x.1).collect())
+        (Some(SORTS[sort]), v.into_iter().take(want).map(|x| x.1).collect())
     }
     /// The rows whose own pack is this one (not those it only shares a file with).
     pub fn rows_of(&self, pack: &str) -> Vec<u32> {

@@ -28,7 +28,8 @@ pub fn save_sources(s: &[Source]) -> std::io::Result<()> {
 }
 
 pub const KINDS: &[&str] = &["model", "anim", "sound", "ui", "texture", "material", "font", "scene", "vfx"];
-struct File { src: usize, rel: String, size: u64, mtime: u64 }
+/// `meta`: import settings (`NAME.meta`) lie beside it.
+struct File { src: usize, rel: String, size: u64, mtime: u64, meta: bool }
 
 /// Every asset file below `root`. Folder listings run on many threads, which is what makes a network share bearable.
 fn walk(src: usize, root: &Path) -> Vec<File> {
@@ -53,6 +54,7 @@ fn walk(src: usize, root: &Path) -> Vec<File> {
                 }
                 if !entries.iter().any(|e| e.name == ".gdignore" || e.name == ".afkignore") {
                     let base = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+                    let metas: HashSet<String> = entries.iter().filter_map(|e| e.name.strip_suffix(".meta")).map(String::from).collect();
                     for e in entries {
                         let name = e.name;
                         if e.dir {
@@ -60,8 +62,9 @@ fn walk(src: usize, root: &Path) -> Vec<File> {
                                 || matches!(name.as_str(), "node_modules" | "Library" | "Temp" | "target" | "__MACOSX");
                             if !skip && !ignored(&ignore, &name, true) { dirs.push((dir.join(&name), ignore.clone())); }
                         } else if !name.starts_with("._") && ext(&name).is_some_and(wanted) && !ignored(&ignore, &name, false) {
+                            let meta = metas.contains(&name);
                             let rel = if base.is_empty() { name } else { format!("{base}/{name}") };
-                            if !rel.contains(['\t', '\n', '|']) { files.push(File { src, rel, size: e.size, mtime: e.mtime }); }
+                            if !rel.contains(['\t', '\n', '|']) { files.push(File { src, rel, size: e.size, mtime: e.mtime, meta }); }
                         }
                     }
                 }
@@ -89,30 +92,28 @@ fn ignored(p: &[(String, bool)], name: &str, dir: bool) -> bool {
     p.iter().any(|(n, d)| (!d || dir) && (n == name || n.strip_prefix('*').is_some_and(|e| name.ends_with(e))))
 }
 fn ext(name: &str) -> Option<&str> { name.rsplit_once('.').map(|(_, e)| e) }
-fn wanted(e: &str) -> bool { ext_kind(&e.to_ascii_lowercase()).is_some() }
-fn ext_kind(e: &str) -> Option<&'static str> {
-    Some(match e {
-        "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab" | "unity" | "blend" | "uasset" => "model",
-        "wav" | "ogg" | "mp3" | "flac" => "sound",
-        "png" | "tga" | "jpg" | "jpeg" | "svg" | "psd" | "webp" | "exr" | "hdr" => "texture",
-        "ttf" | "otf" => "font",
-        "tres" | "mat" | "material" => "material",
-        _ => return None,
-    })
-}
-fn kind_of(rel: &str, e: &str) -> &'static str {
-    let k = ext_kind(e).unwrap_or("model");
+fn wanted(e: &str) -> bool { crate::exts::kind(e).is_some() }
+/// The kind a file is by its ending, name and folders, before anything in it is read. A folder counts by any word of
+/// its name (`RPG Icons`, `Character Animations`), except for scenes, whose folder is named for them alone. The first
+/// `skip` folders (the pack's own, `depth` of them, and those every file of the pack sits in) count only by their whole
+/// name: they are the pack's, not the file's; the folder a file sits in counts unless it is the pack's own.
+fn kind_of(rel: &str, e: &str, depth: usize, skip: usize) -> &'static str {
+    let k = crate::exts::kind(e).unwrap_or("model");
     let low = rel.to_ascii_lowercase();
     let dirs: Vec<&str> = low.split('/').rev().skip(1).collect();
+    let n = dirs.len();
+    let said: Vec<String> = rel.split('/').rev().skip(1).enumerate().filter(|(i, _)| n - i > skip || (*i == 0 && n > depth)).flat_map(|(_, d)| crate::util::words(d)).collect();
     let has = |l: &[&str]| dirs.iter().any(|d| l.contains(d));
+    let says = |l: &[&str]| has(l) || said.iter().any(|w| l.contains(&w.as_str()));
     let base = low.rsplit('/').next().unwrap_or("");
+    const FX: &[&str] = &["vfx", "fx", "particle", "particles", "effect", "effects"];
     match k {
-        "texture" if has(&["ui", "sprites", "icons", "hud", "interface", "gui"]) => "ui",
-        "model" if e == "fbx" && (has(&["animation", "animations", "anims"]) || base.starts_with("a_") || base.contains('@')) => "anim",
+        "texture" if says(&["ui", "sprite", "sprites", "icon", "icons", "hud", "interface", "gui"]) => "ui",
+        "model" if e == "fbx" && (says(&["animation", "animations", "anim", "anims", "motion", "motions", "mocap", "clip", "clips"]) || base.starts_with("a_") || base.contains('@')) => "anim",
         "model" if e == "unity" => "scene",
-        "model" if matches!(e, "tscn" | "prefab") && (has(&["vfx", "particles", "fx"]) || base.starts_with("fx_")) => "vfx",
+        "model" if matches!(e, "tscn" | "prefab") && (says(FX) || base.starts_with("fx_")) => "vfx",
         // a mesh a particle system sends out or an effect lays over a thing is no thing of its own
-        "model" if matches!(e, "fbx" | "glb" | "gltf" | "obj") && (has(&["vfx", "particles", "fx"]) || base.starts_with("fx_") || {
+        "model" if matches!(e, "fbx" | "glb" | "gltf" | "obj") && (says(FX) || base.starts_with("fx_") || {
             let s = base.rsplit_once('.').map_or(base, |x| x.0).trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '_');
             s.ends_with("_particle") || s.ends_with("_particles") }) => "vfx",
         "model" if matches!(e, "tscn" | "prefab") && has(&["scenes", "demo", "demos", "maps", "levels"]) => "scene",
@@ -121,32 +122,39 @@ fn kind_of(rel: &str, e: &str) -> &'static str {
     }
 }
 
-/// The name an asset goes by, whichever file it came from, and whether this file is only its collision shape.
+/// The name an asset goes by, whichever file it came from, and whether this file is only its collision shape. A level
+/// of detail (`_LOD0`, ` LOD1`, `-lod2`) and a collision shape (`_Collision`, `_Collider`, `-coll`, `UCX_`) are
+/// builds of the thing they are named for.
 fn stem(base: &str) -> (String, bool) {
     let (mut s, mut col) = (base.rsplit_once('.').map(|(a, _)| a).unwrap_or(base).to_string(), false);
+    let cut = |b: u8| matches!(b, b'_' | b'-' | b' ' | b'.');
     loop {
         let low = s.to_ascii_lowercase();
-        if let Some(i) = low.rfind("_lod") {
-            if i > 0 && low[i + 4..].bytes().all(|b| b.is_ascii_digit() || b == b'_') { s.truncate(i); continue; }
+        if let Some(i) = low.rfind("lod") {
+            if i > 0 && cut(low.as_bytes()[i - 1]) && low[i + 3..].bytes().all(|b| b.is_ascii_digit() || cut(b)) { s.truncate(i - 1); continue; }
         }
-        if let Some(t) = ["_collision", "_collider", "_convex", "_col"].iter().find(|t| low.ends_with(**t) && low.len() > t.len()) {
-            s.truncate(s.len() - t.len());
+        if let Some(t) = ["collision", "collider", "convex", "coll", "col"].iter().find(|t| low.ends_with(**t) && low.len() > t.len() + 1 && cut(low.as_bytes()[low.len() - t.len() - 1])) {
+            s.truncate(s.len() - t.len() - 1);
             col = true;
             continue;
         }
         if ["ucx_", "ubx_"].iter().any(|t| low.starts_with(t)) { s.drain(..4); col = true; continue; }
-        return (s, col);
+        return (s.trim_end().to_string(), col);
     }
 }
+/// A name without its storage prefix (`SM_`, `SK `), lower case.
 fn bare(s: &str) -> String {
     let low = s.to_lowercase();
-    ["sm_", "sk_"].iter().find_map(|p| low.strip_prefix(p)).unwrap_or(&low).to_string()
+    ["sm", "sk"].iter().find_map(|p| low.strip_prefix(p).filter(|r| r.starts_with(['_', '-', ' '])).map(|r| &r[1..])).unwrap_or(&low).to_string()
 }
 /// Numbered variants are one design: `Barrel_01`, `Barrel_02` -> `barrel`. So are a sprite's finishes: `Flag_Clean`, `Flag_Outline`.
 fn design(name: &str, kind: &str) -> String {
-    let mut w: Vec<String> = crate::util::words(&bare(name)).into_iter().collect();
+    // split before it is lower-cased, so `WoodenChair` is two words
+    let mut w: Vec<String> = crate::util::words(name);
+    if w.len() > 1 && matches!(w[0].as_str(), "sm" | "sk") { w.remove(0); }
     if kind == "ui" { while w.len() > 2 && w.last().is_some_and(|x| is_num(x) || words::FINISH.contains(&x.as_str())) { w.pop(); } }
-    let keep: Vec<&str> = w.iter().map(|s| s.as_str()).filter(|s| !is_num(s) && *s != "preset").collect();
+    // a version is no design of its own: `ChairV2`, `chair_v2`
+    let keep: Vec<&str> = w.iter().enumerate().filter(|(k, s)| !is_num(s) && *s != "preset" && !(matches!(s.as_str(), "v" | "ver") && w.get(k + 1).is_some_and(|n| is_num(n)))).map(|(_, s)| s.as_str()).collect();
     if keep.is_empty() { bare(name) } else { keep.join(" ") }
 }
 /// A family is wider than a design: a trailing letter, finish or `alt` is a variant too: `Wall_A`, `Wall_B_Alt` -> `wall`.
@@ -186,9 +194,29 @@ impl Rec {
             paths: c[19].split('|').map(|s| s.into()).collect(), beside: c.get(23).unwrap_or(&"").to_string(), kin: c.get(24).unwrap_or(&"").to_string() })
     }
     pub fn has(&self, flag: &str) -> bool { self.flags.split(' ').any(|f| f == flag) }
+    /// The folders its first file sits in inside its pack, from the outermost.
+    pub fn folders(&self) -> Vec<String> {
+        let Some(p) = self.paths.first() else { return vec![] };
+        let dir = p.rsplit_once('/').map_or("", |x| x.0);
+        let segs: Vec<&str> = dir.split('/').collect();
+        let start = segs.iter().position(|s| *s == self.pack).map_or(0, |i| i + 1);
+        segs[start..].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
+    }
+    /// The sort of thing it is (`words::sort_of`): as a word of its name says, short or in full (`Veh_Pickup`); else as
+    /// a folder it sits in says in full (`Characters/Knight`); else a character when it is measured rigged and humanoid.
+    pub fn sort(&self) -> Option<&'static str> {
+        // a prop that is a weapon is a weapon
+        let named = crate::util::words(&self.name).into_iter().filter_map(|w| words::sort_of(&w)).min_by_key(|s| matches!(*s, "prop" | "item" | "environment"));
+        let full = |w: &String| words::sort_of(w).filter(|s| singular(w) == *s);
+        let tags = |t: &str| self.facts.tags.split(' ').any(|x| x == t);
+        named.or_else(|| self.folders().iter().rev().flat_map(|f| crate::util::words(f)).find_map(|w| full(&w)))
+            .or_else(|| (self.kind == "model" && tags("rigged") && tags("humanoid")).then_some("character"))
+    }
 }
 
-struct Group { src: usize, kind: &'static str, pack: String, name: String, files: Vec<usize>, col: bool, tex: u32 }
+/// `place`: the folder that tells it from a same-named thing of its pack, when there is one (it is part of its id).
+/// `inside`: how many folders of its paths are the pack's own and those every file of the pack sits in.
+struct Group { src: usize, kind: &'static str, pack: String, name: String, files: Vec<usize>, col: bool, place: String, depth: usize, inside: usize }
 
 /// Folder names inside one pack, never the name of a pack in a folder of packs.
 const PACK_INSIDE: &[&str] = &["assets", "fbx", "obj", "gltf", "glb", "prefabs", "meshes", "mesh", "source", "sources", "misc", "base", "sprites", "scenes", "prefab", "texture", "model", "sound", "art", "content"];
@@ -222,29 +250,97 @@ fn pack_of(s: &Source, one: bool, rel: &str) -> String {
     }
 }
 
+/// How many leading folders of a path are a pack's folder, under a folder of packs.
+fn pack_depth(s: &Source, one: bool, rel: &str) -> usize {
+    if s.game || one { return 0; }
+    let c: Vec<&str> = rel.split('/').collect();
+    match c.len() {
+        n if n >= 3 && words::KIND_DIRS.contains(&c[0].to_ascii_lowercase().as_str()) => 2,
+        n if n >= 2 => 1,
+        _ => 0,
+    }
+}
+/// The folders, after `skip`, that every one of these paths sits in.
+fn shared(paths: &[&str], skip: usize) -> usize {
+    let Some(first) = paths.first() else { return 0 };
+    fn dirs(p: &str, skip: usize) -> Vec<&str> { let mut v: Vec<&str> = p.split('/').collect(); v.pop(); v.into_iter().skip(skip).collect() }
+    let mut n = dirs(first, skip);
+    for p in &paths[1..] {
+        let d = dirs(p, skip);
+        let k = n.iter().zip(&d).take_while(|(a, b)| a == b).count();
+        n.truncate(k);
+        if n.is_empty() { break; }
+    }
+    n.len()
+}
+
 fn group(src: &[Source], files: &[File]) -> Vec<Group> {
     let one: Vec<bool> = src.iter().enumerate().map(|(i, s)| !s.game && one_pack(&s.path, i, files)).collect();
+    let packs: Vec<String> = files.iter().map(|f| pack_of(&src[f.src], one[f.src], &f.rel)).collect();
+    // the folders a whole pack sits in (a package's Assets, its maker's and its product's folders) are the pack's
+    let mut of_pack: HashMap<(usize, &str, usize), Vec<&str>> = HashMap::new();
+    for (i, f) in files.iter().enumerate() { of_pack.entry((f.src, packs[i].as_str(), pack_depth(&src[f.src], one[f.src], &f.rel))).or_default().push(&f.rel); }
+    let inside: HashMap<(usize, &str, usize), usize> = of_pack.iter().map(|(k, v)| (*k, k.2 + if v.len() > 1 { shared(v, k.2) } else { 0 })).collect();
     let mut by: HashMap<String, usize> = HashMap::new();
     let mut out: Vec<Group> = Vec::new();
     let mut cols = Vec::new();
     for (i, f) in files.iter().enumerate() {
         let (dir, base) = f.rel.rsplit_once('/').unwrap_or(("", &f.rel));
         let e = ext(base).unwrap_or("").to_ascii_lowercase();
-        let kind = kind_of(&f.rel, &e);
+        let depth = pack_depth(&src[f.src], one[f.src], &f.rel);
+        let skip = inside[&(f.src, packs[i].as_str(), depth)];
+        let kind = kind_of(&f.rel, &e, depth, skip);
         let (name, col) = stem(base);
-        let pack = pack_of(&src[f.src], one[f.src], &f.rel);
+        let pack = packs[i].clone();
         // the builds of one model sit in different folders; same-named sounds and pictures in two folders are two things
         let place = if matches!(kind, "model" | "vfx") { "" } else { dir };
         let key = format!("{}\0{}\0{}\0{}\0{}", src[f.src].name, pack, kind, place, bare(&name));
         if col && kind == "model" { cols.push((key, i)); continue; }
         let g = *by.entry(key).or_insert_with(|| {
-            out.push(Group { src: f.src, kind, pack, name, files: vec![], col: false, tex: 0 });
+            out.push(Group { src: f.src, kind, pack, name, files: vec![], col: false, place: String::new(), depth, inside: skip });
             out.len() - 1
         });
         out[g].files.push(i);
-        if e == "tscn" || e == "fbx" { out[g].tex += 1; }
     }
     for (k, i) in cols { if let Some(g) = by.get(&k) { out[*g].col = true; out[*g].files.push(i); } }
+    let mut split = Vec::new();
+    for g in out.iter_mut().filter(|g| matches!(g.kind, "model" | "vfx")) { split.extend(apart(g, files)); }
+    out.extend(split);
+    out
+}
+/// A model's builds sit in different folders, but two files of one format in two folders are two things (unless they
+/// are one file twice, as large as each other). Each folder of the format found in the most folders keeps one; the
+/// other files join the one whose folder they share the most of. The one that holds the file it was named by keeps
+/// the id it had; each other is told apart by its folder. Its level-of-detail and collision files are not counted.
+fn apart(g: &mut Group, files: &[File]) -> Vec<Group> {
+    let dir = |i: usize| files[i].rel.rsplit_once('/').map_or("", |x| x.0);
+    let plain = |i: usize| { let b = files[i].rel.rsplit('/').next().unwrap_or(""); let s = b.rsplit_once('.').map_or(b, |x| x.0); !stem(b).1 && fbx::lod(s).is_none() };
+    let mut by_ext: BTreeMap<String, Vec<(&str, u64)>> = BTreeMap::new();
+    for &i in g.files.iter().filter(|i| plain(**i)) {
+        let v = by_ext.entry(ext(&files[i].rel).unwrap_or("").to_ascii_lowercase()).or_default();
+        if !v.iter().any(|x| x.0 == dir(i)) { v.push((dir(i), files[i].size)); }
+    }
+    let Some((_, anchors)) = by_ext.into_iter().filter(|(_, v)| v.len() > 1 && v.iter().any(|x| x.1 != v[0].1)).max_by_key(|(e, v)| (v.len(), std::cmp::Reverse(rank(&format!(".{e}"))))) else { return vec![] };
+    let mut anchors: Vec<&str> = anchors.into_iter().map(|x| x.0).collect();
+    anchors.sort();
+    let common = |a: &str, b: &str| a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<Vec<usize>> = vec![vec![]; anchors.len()];
+    for &i in &g.files {
+        let d = dir(i);
+        let k = anchors.iter().position(|a| *a == d).unwrap_or_else(|| (0..anchors.len()).max_by_key(|k| (common(anchors[*k], d), std::cmp::Reverse(*k))).unwrap_or(0));
+        parts[k].push(i);
+    }
+    // the record keeps the id of the build that speaks for the whole
+    let first = g.files.iter().copied().min_by_key(|i| (rank(&files[*i].rel), files[*i].rel.len())).unwrap_or(0);
+    let keep = parts.iter().position(|p| p.contains(&first)).unwrap_or(0);
+    let mut out = Vec::new();
+    for (k, p) in parts.into_iter().enumerate() {
+        if p.is_empty() { continue; }
+        let col = p.iter().any(|i| stem(files[*i].rel.rsplit('/').next().unwrap_or("")).1);
+        if k == keep { g.files = p; g.col = col; continue; }
+        let name = p.iter().filter(|i| plain(**i)).map(|i| stem(files[*i].rel.rsplit('/').next().unwrap_or("")).0).next().unwrap_or_else(|| g.name.clone());
+        out.push(Group { src: g.src, kind: g.kind, pack: g.pack.clone(), name, files: p, col, place: anchors[k].to_string(), depth: g.depth, inside: g.inside });
+    }
     out
 }
 
@@ -279,7 +375,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
             if !facts::can_read(&e) || (e == "obj" && measured) { continue; }
             let base = f.rel.rsplit('/').next().unwrap_or("");
             if stem(base).1 { continue; }
-            if known.get(&key(f)).is_some_and(|k| k.0 == f.size && k.1 == f.mtime && k.2.ver >= facts::ver(&e)) { continue; }
+            if known.get(&key(f)).is_some_and(|k| k.0 == f.size && k.1 == f.mtime && !facts::stale(&e, &k.2, f.meta)) { continue; }
             todo.push(*i);
         }
     }
@@ -472,13 +568,23 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
         if split[i].1 { flags.push("broken"); }
         if st[0] && st[1] { flags.push("twin"); }
         // a prefab that only draws flat is a screen piece or an effect, whatever folder it sits in; its id stays as it was
-        let kind: &str = match (g.kind, facts.tags.split(' ').next()) { ("model", Some("interface")) => "ui", ("model", Some("effect")) => "vfx", (k, _) => k };
+        // so is a model file that draws nothing and has takes an animation, and a picture brought in as a sprite a sprite
+        let tagged = |t: &str| facts.tags.split(' ').any(|x| x == t);
+        let kind: &str = match (g.kind, facts.tags.split(' ').next()) {
+            ("model", Some("interface")) => "ui",
+            ("model", Some("effect")) => "vfx",
+            ("model", _) if facts.tris == 0 && facts.ms > 0 && paths.iter().any(|f| ext(&f.rel).is_some_and(|e| e.eq_ignore_ascii_case("fbx"))) => "anim",
+            ("texture", _) if tagged("sprite") => "ui",
+            (k, _) => k,
+        };
         if kind == "model" && facts.size == [0.0; 3] { flags.push(if errs > 0 { "unmeasured" } else { "nosize" }); }
         let games = if src[g.src].game { g.pack.clone() } else { mine.join(",") };
         let first = &paths[0].rel;
-        let place = if matches!(g.kind, "model" | "vfx") { "" } else { first.rsplit_once('/').map(|x| x.0).unwrap_or("") };
+        let place = if matches!(g.kind, "model" | "vfx") { g.place.as_str() } else { first.rsplit_once('/').map(|x| x.0).unwrap_or("") };
         let id = id_of(&format!("{}/{}/{}/{}/{}", src[g.src].name, g.pack, g.kind, place, bare(&g.name)));
-        folders.push(first.rsplit_once('/').map(|x| x.0).unwrap_or("").replacen(g.pack.as_str(), "", 1));
+        // the folders the whole pack sits in say nothing of this one; the one it sits in does, unless it is the pack's own
+        let dirs: Vec<&str> = first.rsplit_once('/').map_or(vec![], |x| x.0.split('/').collect());
+        folders.push(dirs[g.inside.min(dirs.len().saturating_sub(1)).max(g.depth).min(dirs.len())..].join("/"));
         recs.push(Rec { id, kind: kind.into(), name: g.name.clone(), pack: g.pack.clone(), facts, flags: flags.join(" "), builds: builds.join(" "),
             variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().map(|f| f.rel.clone()).collect(), beside: String::new(), kin: String::new() });
     }
@@ -949,6 +1055,26 @@ mod tests {
         assert_eq!((family("SM_Wall_A", "model"), family("SM_Wall_B_Alt_02", "model"), family("SM_Wall_Clean", "model")), ("wall".into(), "wall".into(), "wall".into()));
         assert_eq!(family("A_01", "model"), "a");
     }
+    /// Names written other ways than one maker's: spaces, dashes, brackets, CamelCase, versions.
+    #[test]
+    fn names_in_other_styles_meet() {
+        for (f, want) in [("Wooden Chair 01_LOD0.fbx", "Wooden Chair 01"), ("Wooden Chair 01 LOD1.fbx", "Wooden Chair 01"), ("chair-wood-a-lod2.obj", "chair-wood-a"),
+            ("woodenChair_v2.LOD3.FBX", "woodenChair_v2"), ("Crate_LOD_1.fbx", "Crate"), ("Clod.fbx", "Clod"), ("Lod.fbx", "Lod"), ("Pillow_Lodge.fbx", "Pillow_Lodge")] {
+            assert_eq!(stem(f), (want.into(), false), "{f}");
+        }
+        for (f, want) in [("Crate_Collider.fbx", "Crate"), ("Crate_coll.fbx", "Crate"), ("Crate-Collision.obj", "Crate"), ("Crate Col.fbx", "Crate"), ("Crate_LOD0_Collider.fbx", "Crate")] {
+            assert_eq!(stem(f), (want.into(), true), "{f}");
+        }
+        for f in ["Protocol.fbx", "Atoll.fbx", "Col.fbx", "Charcoal.fbx"] { assert!(!stem(f).1, "{f}"); }
+        assert_eq!((bare("SM-Chair"), bare("sk Chair"), bare("Smith")), ("chair".into(), "chair".into(), "smith".into()));
+        let one = ["Chair (1)", "Chair (2)", "Chair 01", "Chair_02", "ChairV2", "chair_v3", "chair"];
+        for n in one { assert_eq!(design(n, "model"), "chair", "{n}"); }
+        for n in ["chair-a", "chair-b", "Chair_A_Alt", "Chair (2)"] { assert_eq!(family(n, "model"), "chair", "{n}"); }
+        assert_ne!(design("chair-a", "model"), design("chair-b", "model"));
+        assert_eq!(design("woodenChair_v2", "model"), "wooden chair");
+        assert_eq!(design("Wooden Chair 01", "model"), "wooden chair");
+        assert_eq!(crate::util::words("Chair (2) [Red]-big_oneTwo"), ["chair", "2", "red", "big", "one", "two"]);
+    }
     #[test]
     fn kinds() {
         for (p, k) in [("models/p/FBX/a.fbx", "model"), ("animation/p/a.fbx", "anim"), ("ui/p/b.png", "ui"), ("models/p/Textures/b.png", "texture"),
@@ -956,8 +1082,35 @@ mod tests {
             // meshes of effects, which measure as specks
             ("x/Models/FX/SM_LightRay 1.fbx", "vfx"), ("x/Models/FX_Ring_Mesh_01.fbx", "vfx"), ("x/Models/SM_Prop_Lamp_01_Particle.fbx", "vfx"), ("x/Models/SM_Prop_Lamp_01_Particles_02.glb", "vfx"),
             ("x/Models/SM_Prop_Fx_Box_01.fbx", "model"), ("x/Models/SM_Particle_Accelerator.fbx", "model")] {
-            assert_eq!(kind_of(p, p.rsplit('.').next().unwrap()), k, "{p}");
+            assert_eq!(kind_of(p, p.rsplit('.').next().unwrap(), 0, 0), k, "{p}");
         }
+        // a folder says by any word of its name, for its own kind of file only; a scene's folder by its whole name
+        for (p, k) in [("RPG Icons/a.png", "ui"), ("GUI Pack/a.png", "ui"), ("UI_Elements/a.png", "ui"), ("SpriteSheets/a.png", "ui"), ("Character Animations/a.fbx", "anim"),
+            ("Motions/a.fbx", "anim"), ("Mocap/a.fbx", "anim"), ("Clips/a.fbx", "anim"), ("Particle Effects/a.prefab", "vfx"), ("Particle Effects/a.fbx", "vfx"),
+            ("Demo Scenes/a.prefab", "model"), ("Demo/a.prefab", "scene"), ("RPG Icons/a.wav", "sound"), ("Character Animations/a.png", "texture"), ("Guitars/a.png", "texture"),
+            ("Buildings/a.png", "texture"), ("Clipboard/a.fbx", "model")] {
+            assert_eq!(kind_of(p, p.rsplit('.').next().unwrap(), 0, 0), k, "{p}");
+        }
+        // the pack's own folders and those all its files sit in are the pack's: only their whole name counts
+        assert_eq!(kind_of("Spell Effects/Models/Wand.fbx", "fbx", 0, 1), "model");
+        assert_eq!(kind_of("Assets/Some Maker/Icon Pack/Props/a.png", "png", 0, 3), "texture");
+        assert_eq!(kind_of("RPG Icons/a.png", "png", 0, 1), "ui", "the folder it sits in counts");
+        assert_eq!(kind_of("hud-pack/a.png", "png", 1, 1), "texture", "unless it is the pack's own");
+        assert_eq!(kind_of("ui/hud-pack/a.png", "png", 2, 2), "ui", "a folder of packs sorted by kind");
+    }
+    /// What sort of thing a record is: its name, else a folder named in full, else what is measured of a character.
+    #[test]
+    fn a_things_sort() {
+        let r = |name: &str, path: &str, tags: &str| Rec { kind: "model".into(), name: name.into(), pack: "p".into(), paths: vec![path.into()], facts: Facts { tags: tags.into(), ..Default::default() }, ..Default::default() };
+        assert_eq!(r("SM_Chr_Knight_01", "p/Models/x.fbx", "").sort(), Some("character"));
+        assert_eq!(r("SM_Prop_Weapon_Sword", "p/x.fbx", "").sort(), Some("weapon"));
+        assert_eq!(r("Knight", "p/Characters/Knight.fbx", "").sort(), Some("character"));
+        assert_eq!(r("Pickup", "p/Assets/Vehicles/Pickup.fbx", "").sort(), Some("vehicle"));
+        assert_eq!(r("Hut", "p/Village Buildings/Hut.fbx", "").sort(), Some("building"));
+        assert_eq!(r("Hut", "p/Chr/Hut.fbx", "").sort(), None, "a folder says it only in full");
+        assert_eq!(r("Hut", "p/Hut.fbx", "").sort(), None);
+        assert_eq!(r("Hero", "p/Hero.fbx", "rigged humanoid").sort(), Some("character"));
+        assert_eq!(r("Hero", "p/Hero.fbx", "rigged").sort(), None);
     }
     #[test]
     fn records_survive_the_file() {

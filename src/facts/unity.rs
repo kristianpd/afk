@@ -734,6 +734,53 @@ impl Sum<'_> {
     }
     fn name(&mut self, n: &str) { if self.solid.nodes.len() < 400 { self.solid.nodes.push(n.into()); } }
 }
+/// A Unity animation clip saved as text: its length and whether it loops, told as an FBX take's are; it moves a person
+/// when it drives Unity's humanoid root (`RootT`, `RootQ`). One saved as binary cannot be read.
+pub fn clip(path: &Path) -> Result<Facts, String> {
+    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big a clip".into()); }
+    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    if !b.starts_with(b"%YAML") && !b.starts_with(b"--- !u!") { return Err("saved as binary (set Asset Serialization to Force Text in Unity)".into()); }
+    let t = String::from_utf8_lossy(&b);
+    let d = docs(&t).into_iter().find(|d| d.class == 74).ok_or("no animation clip in it")?;
+    let secs = d.num("m_StopTime", 0.0) - d.num("m_StartTime", 0.0);
+    let mut tags = vec![];
+    if d.get("m_LoopTime") == Some("1") { tags.push("looping"); }
+    if d.text.iter().any(|l| l.trim_start_matches([' ', '-']).strip_prefix("attribute: ").is_some_and(|a| a.starts_with("RootT.") || a.starts_with("RootQ."))) { tags.push("humanoid"); }
+    Ok(Facts { ms: if (0.0..1e6).contains(&secs) { (secs * 1000.0).round() as u32 } else { 0 }, tags: tags.join(" "), ..Default::default() })
+}
+/// What a picture's import settings say of it: whether it is brought in as a sprite (`textureType: 8`, or a
+/// `spriteMode` other than none), and the names of the sprites it is cut into.
+pub fn sprites(meta: &str) -> (bool, Vec<String>) {
+    let mut sprite = false;
+    let mut names = vec![];
+    let (mut list, mut key): (Option<usize>, Option<usize>) = (None, None);
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    for l in meta.lines() {
+        let t = l.trim();
+        if t.is_empty() { continue; }
+        let i = indent(l);
+        if let Some(at) = list {
+            if i < at || (i == at && !t.starts_with("- ")) { list = None; key = None; }
+            else {
+                // a sprite's own keys stand two in from its dash; a list inside it (its bones) further in
+                let (at, t) = match t.strip_prefix("- ") { Some(r) => (i + 2, r), None => (i, t) };
+                if t.len() < l.trim().len() && key.is_none_or(|k| at < k) { key = Some(at); }
+                if key == Some(at) {
+                    if let Some(n) = t.strip_prefix("name:") { if names.len() < 4096 { names.push(n.trim().trim_matches(['"', '\'']).replace([';', '|', '\t'], "_")); } }
+                }
+                continue;
+            }
+        }
+        match t.split_once(':').map(|(k, v)| (k.trim(), v.trim())) {
+            Some(("textureType", "8")) => sprite = true,
+            Some(("spriteMode", v)) if v != "0" => sprite = true,
+            Some(("sprites", "")) => { list = Some(i); key = None; }
+            _ => {}
+        }
+    }
+    names.retain(|n| !n.is_empty());
+    (sprite, names)
+}
 /// A prefab's triangles, materials and named pieces, with what is told of it.
 pub fn whole(path: &Path, c: &Cache) -> Result<(Facts, Solid), String> {
     let p = c.project(path).ok_or("not in a project")?;
@@ -745,7 +792,10 @@ pub fn whole(path: &Path, c: &Cache) -> Result<(Facts, Solid), String> {
     for q in solid.tris.iter().flat_map(|t| &t.p) { b.add(&ID, q.map(|x| x as f64)); }
     let names: BTreeSet<&str> = solid.mats.iter().map(|m| m.name.as_str()).filter(|n| !n.is_empty()).collect();
     let f = Facts { size: b.size(1.0), tris: solid.tris.len() as u32, colliders: counted(&s.cols), lods: s.lods, textures: names.into_iter().map(|n| n.replace([';', '|'], "_")).collect::<Vec<_>>().join(";"), ..Default::default() };
-    if solid.tris.is_empty() && s.cols.is_empty() { return Err(if t.lost.is_empty() { "nothing in it can be seen".into() } else { format!("nothing in it can be seen: {}", t.lost.keys().take(2).map(String::as_str).collect::<Vec<_>>().join(", ")) }); }
+    // an effect says so first
+    let mut lost: Vec<&str> = t.lost.keys().map(String::as_str).collect();
+    lost.sort_by_key(|k| *k != "particle systems");
+    if solid.tris.is_empty() && s.cols.is_empty() { return Err(if lost.is_empty() { "nothing in it can be seen".into() } else { format!("nothing in it can be seen: {}", lost[..lost.len().min(2)].join(", ")) }); }
     Ok((f, solid))
 }
 pub fn solid(path: &Path, c: &Cache) -> Result<Solid, String> { whole(path, c).map(|x| x.1) }

@@ -5,6 +5,7 @@ mod convert;
 mod describe;
 mod migrate;
 mod dir;
+mod exts;
 #[cfg(test)]
 #[path = "../tests/fixture/mod.rs"]
 mod fixture;
@@ -404,8 +405,12 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
             (Some(f), _) => Some(has(f).ok_or(format!("{}: no {f} build; it has: {}", r.name, r.builds))?),
             (_, "model" | "scene" | "anim" | "vfx") => to.wants().iter().find_map(|x| has(x)),
             (_, "material") => has(to.surface()).or(has("tres")).or(has("mat")),
-            (_, "texture" | "ui") => ["png", "tga", "jpg", "jpeg"].iter().find_map(|x| has(x)),
-            (_, "sound") => ["wav", "ogg", "mp3", "flac"].iter().find_map(|x| has(x)),
+            // the build this engine reads as it is, else any
+            (_, "texture" | "ui" | "sound" | "font") => {
+                let class = match r.kind.as_str() { "sound" => "sound", "font" => "font", _ => "picture" };
+                let of = |p: &&String| exts::of(&exts::ending(p)).filter(|x| x.class == class);
+                r.paths.iter().find(|p| of(p).is_some_and(|x| x.engines.contains(to.letter()))).or_else(|| r.paths.iter().find(|p| of(p).is_some()))
+            }
             _ => None,
         };
         let main = pick.unwrap_or(&r.paths[0]);
@@ -455,6 +460,8 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
             }
             "sound" => job.sound(&from, &place).map_err(e)?,
             "font" => job.asis(&from, &place).map_err(e)?,
+            // an engine's own clip, read by no other
+            "anim" => { job.left.insert(format!("{}: .{ext} clips are Unity's own animation and are not carried; export the take as FBX to carry it", r.name)); }
             _ => return Err(format!("{}: a {} file cannot be made ready for {}", r.name, ext, a.get("for").unwrap_or(""))),
         }
     }
@@ -766,10 +773,10 @@ fn odd_ones(ix: &Index, picked: &[(String, Rec)]) -> Vec<String> {
     }
     out
 }
-/// A model that moves like a person: rigged, and humanoid, of a person's size or named a character.
+/// A model that moves like a person: rigged, and humanoid, of a person's size, or named or filed as a character.
 fn is_character(r: &Rec) -> bool {
     let tags: Vec<&str> = r.facts.tags.split(' ').collect();
-    r.kind == "model" && tags.contains(&"rigged") && (tags.contains(&"humanoid") || tags.contains(&"person-sized") || util::words(&r.name).iter().any(|w| words::sort_of(w) == Some("character")))
+    r.kind == "model" && tags.contains(&"rigged") && (tags.contains(&"humanoid") || tags.contains(&"person-sized") || r.sort() == Some("character"))
 }
 /// What a picked set lacks that a scene needs (`words::SET_NEEDS`): animation for a character, a sound for models,
 /// music; a role answered none for it counts. One line, naming the library's best humanoid walk and idle set.
@@ -1469,6 +1476,7 @@ fn measured(r: &Rec, kind: bool, say: Say) -> String {
     if f.lods > 1 && say.all { put(format!("{} lods", f.lods)); }
     if f.ms > 0 && r.kind != "model" { put(format!("{:.1}s", f.ms as f32 / 1000.0)); }
     if f.px[0] > 0 { put(format!("{}x{}px", f.px[0], f.px[1])); }
+    if r.kind == "ui" && !f.parts.is_empty() && f.tags.split(' ').any(|t| t == "sprite") { put(format!("(sheet of {} sprites)", f.parts.split(';').count())); }
     // has: says what it comes broken as
     let flags: Vec<&str> = r.flags.split(' ').filter(|f| !f.is_empty() && *f != "twin").collect();
     if !flags.is_empty() { put(flags.join(" ")); }
@@ -1495,13 +1503,7 @@ fn measured(r: &Rec, kind: bool, say: Say) -> String {
     s
 }
 /// The folders a file sits in inside its pack, from the outermost.
-fn folders_in_pack(r: &Rec) -> Vec<String> {
-    let Some(p) = r.paths.first() else { return vec![] };
-    let dir = p.rsplit_once('/').map_or("", |x| x.0);
-    let segs: Vec<&str> = dir.split('/').collect();
-    let start = segs.iter().position(|s| *s == r.pack).map_or(0, |i| i + 1);
-    segs[start..].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
-}
+fn folders_in_pack(r: &Rec) -> Vec<String> { r.folders() }
 /// The body a character's file is for, when its name or folders say (`_Masc`, `Feminine/`): male or female.
 fn body(r: &Rec) -> Option<&'static str> {
     if !matches!(r.kind.as_str(), "anim" | "model") { return None; }

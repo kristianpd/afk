@@ -1428,7 +1428,9 @@ fn interfaces_and_effects_are_drawn_flat() {
     let g = |c: char| c.to_string().repeat(32);
     let put = |rel: &str, body: &[u8], guid: &str| {
         b.put(&format!("lib/ui-pack/Assets/{rel}"), body);
-        b.put(&format!("lib/ui-pack/Assets/{rel}.meta"), format!("fileFormatVersion: 2\nguid: {guid}\nspriteMode: 1\n").as_bytes());
+        // only the sprites are brought in as sprites; the flame's picture is a texture
+        let mode = if rel.starts_with("Sprites/") { 1 } else { 0 };
+        b.put(&format!("lib/ui-pack/Assets/{rel}.meta"), format!("fileFormatVersion: 2\nguid: {guid}\nspriteMode: {mode}\n").as_bytes());
     };
     put("Sprites/White.png", &fixture::png(8, 8, |_, _| [255, 255, 255, 255]), &g('a'));
     put("Sprites/Blue.png", &fixture::png(8, 8, |_, _| [0, 0, 255, 255]), &g('b'));
@@ -2653,4 +2655,125 @@ fn a_pick_says_what_the_set_lacks_and_the_best_walk_and_idle_set() {
     let l = lack(&["pick", &format!("barrel={}", ids[1])]).expect("a prop lacks sound and music");
     assert!(l.starts_with("nothing picked for: sound, music "), "no character, no animation asked: {l}");
     assert_eq!(lack(&["pick", &format!("hero={}", ids[0]), &format!("walk={}", ids[2]), "sound=none", "music=none"]), None, "each had or said none on purpose");
+}
+
+/// Kind and line of index.tsv by name.
+fn kinds_by_name(b: &Box_) -> std::collections::HashMap<String, (String, String)> {
+    std::fs::read_to_string(b.dir.join("home/index.tsv")).unwrap().lines().skip(1)
+        .map(|l| { let c: Vec<&str> = l.split('\t').collect(); (c[2].to_string(), (c[1].to_string(), l.to_string())) }).collect()
+}
+
+#[test]
+fn files_of_every_kind_and_naming_are_taken_in() {
+    let b = Box_::new("intake");
+    let p = |rel: &str, body: &[u8]| b.put(&format!("lib/Props Pack/{rel}"), body);
+    p("Models/Wooden Chair 01.fbx", &fixture::cube(50.0, 90.0, 50.0, 1.0, true, true));
+    p("Models/Barn Door.dae", b"<?xml version=\"1.0\"?><COLLADA></COLLADA>");
+    p("Models/Idle Breathing.fbx", &fixture::take(false));
+    p("Models/Waving Flag.fbx", &fixture::take(true));
+    p("Character Animations/Wave Hello.fbx", &fixture::take(true));
+    p("Textures/Wood Grain.tif", b"II*\0");
+    p("Textures/Old Map.bmp", b"BM");
+    p("RPG Icons/sword-icon.png", &fixture::png(8, 8, |_, _| [200, 200, 200, 255]));
+    p("RPG Icons/click.wav", &fixture::wav_bytes(200));
+    p("Clips/Run Cycle.anim", b"%YAML 1.1\n--- !u!74 &7400000\nAnimationClip:\n  m_Name: Run Cycle\n  m_FloatCurves:\n  - attribute: RootT.x\n  m_AnimationClipSettings:\n    m_StartTime: 0\n    m_StopTime: 0.8\n    m_LoopTime: 1\n");
+    p("Clips/Binary Clip.anim", b"\0\0\0\x14UnityFS\0");
+    p("Art/buttons.png", &fixture::png(16, 8, |x, _| if x < 8 { [0, 200, 0, 255] } else { [200, 0, 0, 255] }));
+    p("Art/buttons.png.meta", b"fileFormatVersion: 2\nTextureImporter:\n  spriteMode: 2\n  spriteSheet:\n    sprites:\n    - name: button_ok\n      rect:\n        x: 0\n    - name: button_cancel\n      rect:\n        x: 8\n  textureType: 8\n");
+    p("Art/plain.png", &fixture::png(8, 8, |_, _| [90, 90, 90, 255]));
+    p("Art/plain.png.meta", b"fileFormatVersion: 2\nTextureImporter:\n  spriteMode: 0\n  textureType: 0\n");
+    b.put("lib/Sound Pack/door creak.aiff", b"FORM\0\0\0\x04AIFF");
+    b.put("lib/Sound Pack/wind.aif", b"FORM\0\0\0\x04AIFF");
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    let o = b.ok(&["index"]);
+    assert!(!o.contains("rror"), "a file no reader knows is listed, not failed: {o}");
+    let k = kinds_by_name(&b);
+    let kind = |n: &str| k.get(n).map(|x| x.0.as_str()).unwrap_or("none");
+    for (n, want) in [("Wooden Chair 01", "model"), ("Barn Door", "model"), ("Wood Grain", "texture"), ("Old Map", "texture"), ("door creak", "sound"), ("wind", "sound"),
+        // what a file holds, where a reader knows: takes with nothing drawn, a sprite's import settings
+        ("Idle Breathing", "anim"), ("buttons", "ui"), ("plain", "texture"),
+        // the folder by a word of its name; a folder of icons makes only pictures ui
+        ("Wave Hello", "anim"), ("sword-icon", "ui"), ("click", "sound"), ("Waving Flag", "model"),
+        ("Run Cycle", "anim"), ("Binary Clip", "anim")] {
+        assert_eq!(kind(n), want, "{n}: {:?}", k.get(n));
+    }
+    // a clip is measured as a take is; a binary one and a file no reader knows have a record and no facts
+    assert!(b.ok(&["show", "Run Cycle"]).contains("anim  0.8s  looping humanoid"), "{}", b.ok(&["show", "Run Cycle"]));
+    let c: Vec<&str> = k["Binary Clip"].1.split('\t').collect();
+    assert_eq!((c[10], c[20]), ("", ""), "no facts: {:?}", c);
+    assert!(b.ok(&["show", "Barn Door"]).contains("Barn Door  Props Pack"), "a model no reader knows is shown by name and pack");
+    // a sliced sheet says how many sprites it holds, and is found by their names
+    let o = b.ok(&["find", "button cancel"]);
+    assert!(o.lines().nth(1).unwrap_or("").contains("buttons  Props Pack  ui  16x8px  (sheet of 2 sprites)"), "{o}");
+    // a clip Godot cannot read is said to be left behind, not failed on
+    let id = b.ok(&["show", "Run Cycle"]).split_whitespace().next().unwrap().to_string();
+    let o = b.ok(&["get", &id, "out", "--for", "godot"]);
+    assert!(o.contains("Run Cycle: .anim clips are Unity's own animation and are not carried"), "{o}");
+}
+
+#[test]
+fn an_unpacked_package_is_its_own_pack_and_its_folders_say_what_files_are() {
+    let b = Box_::new("package");
+    let n = std::cell::Cell::new(0u32);
+    let put = |rel: &str, body: &[u8]| {
+        b.put(&format!("packs/{rel}"), body);
+        n.set(n.get() + 1);
+        b.put(&format!("packs/{rel}.meta"), format!("fileFormatVersion: 2\nguid: {:032x}\n", n.get()).as_bytes());
+    };
+    let village = "Fantasy Village/Assets/Some Maker/Fantasy Village";
+    put(&format!("{village}/Models/Barrel.fbx"), &fixture::cube(50.0, 90.0, 50.0, 1.0, true, true));
+    put(&format!("{village}/Characters/Knight.fbx"), &fixture::man());
+    // particles whose renderer is off: nothing to see and nothing drawn flat, still an effect
+    let fx = "%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: Smoke Puff\n  m_IsActive: 1\n--- !u!4 &2\nTransform:\n  m_GameObject: {fileID: 1}\n  m_Father: {fileID: 0}\n--- !u!198 &3\nParticleSystem:\n  m_GameObject: {fileID: 1}\n--- !u!199 &4\nParticleSystemRenderer:\n  m_GameObject: {fileID: 1}\n  m_Enabled: 0\n--- !u!95 &5\nAnimator:\n  m_GameObject: {fileID: 1}\n--- !u!111 &6\nAnimation:\n  m_GameObject: {fileID: 1}\n";
+    put(&format!("{village}/Prefabs/Smoke Puff.prefab"), fx.as_bytes());
+    // a product named for effects whose models are models
+    let spells = "Spell Effects/Assets/Other Maker/Spell Effects";
+    put(&format!("{spells}/Models/Wand.fbx"), &fixture::cube(5.0, 40.0, 5.0, 1.0, true, true));
+    put(&format!("{spells}/Textures/Wand Wood.png"), &fixture::png(8, 8, |_, _| [120, 60, 20, 255]));
+    b.ok(&["add", b.dir.join("packs").to_str().unwrap(), "--name", "packs"]);
+    b.ok(&["index"]);
+    let k = kinds_by_name(&b);
+    let row = |n: &str| k.get(n).map(|x| x.1.split('\t').map(String::from).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!((row("Barrel")[3].as_str(), row("Wand")[3].as_str()), ("Fantasy Village", "Spell Effects"), "the package names the pack");
+    assert_eq!((k["Wand"].0.as_str(), k["Smoke Puff"].0.as_str(), k["Barrel"].0.as_str()), ("model", "vfx", "model"));
+    // the folders every file of a package sits in are no word of any one of them
+    for w in ["maker", "other"] { let o = b.afk(&["find", w]).1; assert!(o.contains("nothing matches"), "{w}: {o}"); }
+    // a rigged model filed under characters is a character: a pick of it lacks its animation
+    let id = b.ok(&["show", "Knight"]).split_whitespace().next().unwrap().to_string();
+    let seen = b.dir.join("seen.tsv");
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(&seen, format!("{t}\t{id}\tFantasy Village\n")).unwrap();
+    let (c, o, e) = split(&b, &["pick", &format!("knight={id}")], &[("AFK_SEEN", seen.to_str().unwrap())]);
+    assert_eq!(c, 0, "{o}{e}");
+    assert!(e.lines().any(|l| l.starts_with("nothing picked for: animation")), "{o}{e}");
+}
+
+#[test]
+fn same_named_models_in_two_folders_of_a_pack_are_two_things() {
+    let b = Box_::new("apart");
+    let cube = |h: f64| fixture::cube(50.0, h, 50.0, 1.0, true, true);
+    b.put("lib/Furniture/Indoor/Chair.fbx", &cube(90.0));
+    b.put("lib/Furniture/Indoor/Chair.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    b.put("lib/Furniture/Outdoor/Chair.fbx", &cube(120.0));
+    b.put("lib/Furniture/Outdoor/LODs/Chair_LOD1.fbx", &cube(119.0));
+    b.put("lib/Furniture/Outdoor/Chair_Collider.fbx", &cube(118.0));
+    // one file twice is one thing; the builds of one model in their own folders are one thing
+    b.put("lib/Furniture/Copies/A/Table.fbx", &cube(70.0));
+    b.put("lib/Furniture/Copies/B/Table.fbx", &cube(70.0));
+    b.put("lib/Furniture/FBX/Lamp.fbx", &cube(150.0));
+    b.put("lib/Furniture/OBJ/Lamp.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let rows = |n: &str| std::fs::read_to_string(b.dir.join("home/index.tsv")).unwrap().lines().filter(|l| l.split('\t').nth(2) == Some(n)).map(|l| { let c: Vec<&str> = l.split('\t').collect(); (c[0].to_string(), c[19].to_string()) }).collect::<Vec<_>>();
+    let mut chairs = rows("Chair");
+    chairs.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(chairs.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Furniture/Indoor/Chair.fbx|Furniture/Indoor/Chair.obj", "Furniture/Outdoor/Chair.fbx|Furniture/Outdoor/Chair_Collider.fbx|Furniture/Outdoor/LODs/Chair_LOD1.fbx"], "{chairs:?}");
+    assert_ne!(chairs[0].0, chairs[1].0, "each its own id");
+    assert_eq!(rows("Table").len(), 1);
+    assert_eq!(rows("Lamp").iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Furniture/FBX/Lamp.fbx|Furniture/OBJ/Lamp.obj"]);
+    // ids survive a second index
+    b.ok(&["index"]);
+    let mut again = rows("Chair");
+    again.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(again, chairs);
 }

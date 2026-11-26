@@ -16,6 +16,8 @@ pub fn to(s: &str) -> Result<To, String> {
     Ok(match s { "godot" => To::Godot, "unity" => To::Unity, "unreal" => To::Unreal, "gltf" | "glb" => To::Gltf, _ => return Err(format!("--for {s}: godot, unity, unreal or gltf")) })
 }
 impl To {
+    /// Its letter in `exts::TABLE`'s engines; glTF takes the pictures Godot reads.
+    pub fn letter(self) -> char { match self { To::Unity => 'u', To::Unreal => 'r', _ => 'g' } }
     /// The files an asset may have, the one this engine takes best first.
     pub fn wants(self) -> &'static [&'static str] {
         match self {
@@ -53,7 +55,6 @@ pub struct Job {
     /// A scale for the next model's import settings (Godot's root scale); the model's file is never changed.
     pub scale: Option<f32>,
 }
-fn ends(p: &str, e: &str) -> bool { p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e)) }
 fn stem(n: &str) -> &str { n.rsplit_once('.').map_or(n, |x| x.0) }
 fn absolute(p: &Path) -> PathBuf { if p.is_absolute() { p.into() } else { std::env::current_dir().unwrap_or_default().join(p) } }
 impl Job {
@@ -103,14 +104,17 @@ impl Job {
         }
         unreachable!()
     }
+    /// Whether this engine reads a file of this class (`exts`) as it is.
+    fn reads(&self, name: &str, class: &str) -> bool {
+        crate::exts::of(&crate::exts::ending(name)).is_some_and(|x| x.class == class && x.engines.contains(self.to.letter()))
+    }
     /// A texture put in place once. `role`: normal, data (not a colour) or colour.
     pub fn texture(&mut self, s: &Src, role: &str) -> Result<Option<String>, String> {
         let key = format!("{}|{}", s.key(), if self.to == To::Unreal { role } else { "" });
         if let Some(at) = self.put.get(&key) { return Ok(Some(at.clone())); }
         let name = s.name();
         let flip = self.to == To::Unreal && role == "normal";
-        let reads: &[&str] = match self.to { To::Unity => &["png", "tga", "jpg", "jpeg", "psd", "tif", "tiff", "bmp", "exr", "hdr"], To::Unreal => &["png", "tga", "jpg", "jpeg", "psd", "bmp", "exr", "hdr"], _ => &["png", "tga", "jpg", "jpeg", "bmp", "webp", "exr", "hdr", "svg"] };
-        if !reads.iter().any(|e| ends(&name, e)) { self.left.insert(format!("{name}: a kind of picture {:?} does not read", self.to)); return Ok(None); }
+        if !self.reads(&name, "picture") { self.left.insert(format!("{name}: a kind of picture {:?} does not read", self.to)); return Ok(None); }
         let dir = self.textures.clone();
         let mut at = None;
         if flip {
@@ -143,7 +147,7 @@ impl Job {
     pub fn sound(&mut self, from: &Path, at: &str) -> Result<(), String> {
         self.copy(from, at)?;
         self.meta(at, "AudioImporter:\n  serializedVersion: 7\n")?;
-        if ends(at, "flac") && self.to == To::Godot || (ends(at, "mp3") || ends(at, "aif") || ends(at, "aiff")) && self.to == To::Unreal { self.left.insert(format!("{at}: a kind of sound {:?} does not read", self.to)); }
+        if self.to != To::Gltf && !self.reads(at, "sound") { self.left.insert(format!("{at}: a kind of sound {:?} does not read", self.to)); }
         Ok(())
     }
     pub fn asis(&mut self, from: &Path, at: &str) -> Result<(), String> { self.copy(from, at)?; self.meta(at, "DefaultImporter:\n  externalObjects: {}\n") }

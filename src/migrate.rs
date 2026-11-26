@@ -6,6 +6,7 @@ use crate::facts::mat::{self, fl};
 use crate::facts::thing::{Built, Is, Lamp, Mesh, Node, Shape};
 use crate::facts::unity::{self, Model, Note, Project};
 use crate::facts::{self, fbx, look, M};
+use crate::exts;
 use crate::project::file;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -259,13 +260,16 @@ impl<'a> Carry<'a> {
         if let Some(f) = self.only.take() { self.reach(&f)?; }
         let files = std::mem::take(&mut self.files);
         let is = |p: &str, l: &[&str]| l.contains(&ext(p).as_str());
-        for f in files.iter().filter(|f| is(f, &["png", "tga", "jpg", "jpeg", "psd", "tif", "tiff", "bmp", "exr", "hdr", "webp", "svg"])) { self.picture(f)?; }
+        let of = |f: &str, c: &str| exts::is(&ext(f), c);
+        for f in files.iter().filter(|f| of(f, "picture")) { self.picture(f)?; }
         for f in &files {
             let at = place(f);
-            if is(f, &["wav", "ogg", "mp3", "flac", "aif", "aiff"]) { let p = self.base.join(f); self.job.sound(&p, &at)?; self.count("sounds"); }
-            if is(f, &["ttf", "otf", "woff2"]) { let p = self.base.join(f); self.job.asis(&p, &at)?; self.count("fonts"); }
+            if of(f, "sound") { let p = self.base.join(f); self.job.sound(&p, &at)?; self.count("sounds"); }
+            if of(f, "font") { let p = self.base.join(f); self.job.asis(&p, &at)?; self.count("fonts"); }
         }
-        for f in files.iter().filter(|f| is(f, &["mat", "tres"])) { self.material(f)?; }
+        // a material afk can read; another engine's binary one is said to be left behind
+        let readable = |f: &str| exts::of(&ext(f)).is_some_and(|x| x.class == "material" && x.read);
+        for f in files.iter().filter(|f| readable(f)) { self.material(f)?; }
         // a mesh is only saved by itself if a scene asks for it
         let mut asked: HashSet<String> = HashSet::new();
         let mut scenes: Vec<String> = vec![];
@@ -288,7 +292,9 @@ impl<'a> Carry<'a> {
                 "asset" if self.unity && self.asset(f) => {}
                 "prefab" | "unity" if self.unity && self.job.to == To::Godot => {}
                 "prefab" | "unity" | "tscn" => self.lost(format!(".{e} (scenes are only carried from Unity to Godot)")),
-                "png" | "tga" | "jpg" | "jpeg" | "psd" | "tif" | "tiff" | "bmp" | "exr" | "hdr" | "webp" | "svg" | "wav" | "ogg" | "mp3" | "flac" | "aif" | "aiff" | "ttf" | "otf" | "woff2" | "mat" | "tres" | "meta" | "import" | "uid" | "godot" | "bin" => {}
+                _ if matches!(exts::class(&e), Some("picture" | "sound" | "font")) || readable(f) => {}
+                "meta" | "import" | "uid" | "godot" | "bin" => {}
+                "anim" => self.lost(".anim clips (Unity's own animation; export the take as FBX to carry it)"),
                 "cs" | "gd" | "asmdef" => self.lost(format!(".{e} scripts")),
                 "uasset" | "umap" => self.lost(format!(".{e} (only Unreal itself can read these; export them from the editor)")),
                 "shader" | "shadergraph" | "shadersubgraph" | "gdshader" | "cginc" | "hlsl" => self.lost(format!(".{e} shaders (a material that uses one keeps what its inputs say)")),

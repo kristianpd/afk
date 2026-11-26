@@ -54,7 +54,19 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 4, "glb" | "gltf" | "obj" => 5, "fbx" => 6, "tscn" => 7, "prefab" => 4, "unity" => 2, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 5, "jpg" | "jpeg" | "anim" => 1, "glb" | "gltf" | "obj" => 5, "fbx" => 7, "tscn" => 7, "prefab" => 5, "unity" => 2, _ => 0 } }
+/// Whether what an older reader measured must be measured again. A reader that learnt to say more of only some files
+/// leaves the others as they were: an FBX that draws nothing and has takes, a prefab nothing in which could be seen,
+/// a picture with import settings beside it (`meta`).
+pub fn stale(ext: &str, f: &Facts, meta: bool) -> bool {
+    if f.ver >= ver(ext) { return false; }
+    match (ext, f.ver) {
+        ("fbx", 6) => f.tris == 0 && f.ms > 0 && f.print.is_empty() && f.err.is_empty(),
+        ("prefab", 4) => f.err.starts_with("nothing in it can be seen"),
+        ("png" | "tga", 4) | ("jpg" | "jpeg", 0) => meta,
+        _ => true,
+    }
+}
 /// A print as it is kept in a line.
 pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<[u8; 32]> {
@@ -85,9 +97,7 @@ pub fn counted(v: &[String]) -> String {
     k.iter().map(|x| format!("{} {}", v.iter().filter(|y| y == x).count(), x)).collect::<Vec<_>>().join(", ")
 }
 
-pub fn can_read(ext: &str) -> bool {
-    matches!(ext, "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab" | "unity" | "tres" | "mat" | "wav" | "ogg" | "flac" | "png" | "tga" | "jpg" | "jpeg")
-}
+pub fn can_read(ext: &str) -> bool { crate::exts::of(ext).is_some_and(|x| x.read) }
 
 /// A file larger than this is not a model or material.
 const MOST: u64 = 1 << 30;
@@ -245,7 +255,8 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
         "fbx" => {
             let b = bytes(path)?;
             let o = fbx::all(&b).map(|(f, mut s, unit)| { let f = imported(path, unit, f, &mut s); shaped(path, f, &mut s, pack, cache) }).map_err(|e| e.to_string());
-            if what != "anim" { return o; }
+            // a file that draws nothing and has takes is an animation wherever it sits
+            if what != "anim" && !o.as_ref().is_ok_and(|f| f.tris == 0 && f.ms > 0) { return o; }
             let f = o.unwrap_or_default();
             match fbx::motion(&b) {
                 Some((m, _)) => Ok(Facts { tags: m.tags().join(" "), print: hex(&m.print), ms: f.ms.max((m.secs * 1000.0) as u32), ..f }),
@@ -265,15 +276,30 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
             Ok(Facts { parts: godot::beside(&unity::placed(path, cache)?).unwrap_or_default(), ..Default::default() })
         }
         // what draws nothing in three dimensions may be drawn flat
-        "prefab" => unity::whole(path, cache).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)).or_else(|e| flat::facts(path, cache).map_err(|_| e)),
+        // what holds particle systems and nothing else to see is an effect, whether or not it can be drawn flat
+        "prefab" => unity::whole(path, cache).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)).or_else(|e| flat::facts(path, cache).or_else(|_| {
+            if e.starts_with("nothing in it can be seen: particle systems") { Ok(Facts { tags: "effect".into(), ..Default::default() }) } else { Err(e) }
+        })),
+        "anim" => unity::clip(path),
         "tscn" => godot::read(path, cache).map(|f| match solid(path, cache) { Ok(mut s) => shaped(path, f, &mut s, pack, cache), _ => f }),
-        _ => media::read(path, ext).map(|f| described(path, ext, f)),
+        _ => media::read(path, ext).map(|f| sprite(path, ext, described(path, ext, f))),
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)) {
         Ok(Ok(f)) => Facts { ver: ver(ext), ..f },
         Ok(Err(e)) => Facts { ver: ver(ext), ..Facts::err(&e) },
         Err(_) => Facts { ver: ver(ext), ..Facts::err("reader failed") },
     }
+}
+/// A picture its import settings bring in as a sprite is tagged `sprite`, and the sprites it is cut into are its parts.
+fn sprite(path: &Path, ext: &str, f: Facts) -> Facts {
+    if !crate::exts::is(ext, "picture") { return f; }
+    let mut meta = path.as_os_str().to_owned();
+    meta.push(".meta");
+    let Some(t) = std::fs::metadata(&meta).ok().filter(|m| m.len() < 16 << 20).and_then(|_| std::fs::read(&meta).ok()) else { return f };
+    let (on, names) = unity::sprites(&String::from_utf8_lossy(&t));
+    if !on { return f; }
+    let tags = if f.tags.is_empty() { "sprite".to_string() } else { format!("{} sprite", f.tags) };
+    Facts { tags, parts: if names.len() > 1 { names.join(";") } else { f.parts }, ..f }
 }
 /// What its samples or pixels say. A file whose header is fine and whose body is not keeps what the header said.
 fn described(path: &Path, ext: &str, f: Facts) -> Facts {
@@ -369,6 +395,51 @@ mod tests {
         assert_eq!(one("large.fbx", Some("    globalScale: 100\n    useFileScale: 1\n")), ([5.0, 4.0, 3.0], 4.0));
         assert_eq!(one("units.fbx", Some("    globalScale: 1\n    useFileScale: 0\n")), ([5.0, 4.0, 3.0], 4.0));
         assert_eq!(one("bad.fbx", Some("    globalScale: 0\n")), ([0.05, 0.04, 0.03], 0.04));
+    }
+    /// A model file that draws nothing and holds a take is measured as an animation, whatever folder it is in.
+    #[test]
+    fn a_take_with_nothing_drawn_is_measured_as_a_motion() {
+        let d = crate::fixture::tmp("take");
+        std::fs::create_dir_all(&d).unwrap();
+        let c = godot::Cache::default();
+        let (bare, drawn) = (d.join("Idle.fbx"), d.join("Wave.fbx"));
+        std::fs::write(&bare, crate::fixture::take(false)).unwrap();
+        std::fs::write(&drawn, crate::fixture::take(true)).unwrap();
+        let f = read(&bare, "fbx", "p", "model", &c);
+        assert_eq!((f.tris, f.ms, f.err.as_str()), (0, 2000, ""));
+        assert!(!f.print.is_empty(), "its motion is measured: {f:?}");
+        let g = read(&drawn, "fbx", "p", "model", &c);
+        assert!(g.tris > 0, "a drawn model keeps its model's facts: {g:?}");
+        // an older reader's facts stand unless the new one says more of that file
+        assert!(stale("fbx", &Facts { ms: 2000, ver: 6, ..Default::default() }, false));
+        assert!(!stale("fbx", &Facts { ms: 2000, tris: 4, ver: 6, ..Default::default() }, false));
+        assert!(stale("png", &Facts { ver: 4, ..Default::default() }, true) && !stale("png", &Facts { ver: 4, ..Default::default() }, false));
+        assert!(stale("prefab", &Facts { ver: 4, err: "nothing in it can be seen: particle systems".into(), ..Default::default() }, false) && !stale("prefab", &Facts { ver: 4, ..Default::default() }, false));
+        assert!(stale("glb", &Facts { ver: 4, ..Default::default() }, false) && !stale("anim", &Facts { ver: 1, ..Default::default() }, false));
+    }
+    /// A Unity clip says how long it is, whether it loops and whether it moves a person; a binary one says it cannot be read.
+    #[test]
+    fn a_unity_clip_says_its_length_and_loop() {
+        let d = crate::fixture::tmp("clip");
+        std::fs::create_dir_all(&d).unwrap();
+        let clip = |name: &str, body: &str| { let p = d.join(name); std::fs::write(&p, body).unwrap(); read(&p, "anim", "p", "anim", &godot::Cache::default()) };
+        let run = clip("Run Cycle.anim", "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!74 &7400000\nAnimationClip:\n  m_Name: Run Cycle\n  m_FloatCurves:\n  - curve:\n      m_Curve: []\n    attribute: RootT.x\n    path: \n  m_AnimationClipSettings:\n    serializedVersion: 2\n    m_StartTime: 0.25\n    m_StopTime: 1.05\n    m_LoopTime: 1\n");
+        assert_eq!((run.ms, run.tags.as_str(), run.err.as_str()), (800, "looping humanoid", ""));
+        let door = clip("door-open.anim", "%YAML 1.1\n--- !u!74 &7400000\nAnimationClip:\n  m_EditorCurves:\n  - attribute: m_LocalRotation.y\n  m_AnimationClipSettings:\n    m_StopTime: 2\n    m_LoopTime: 0\n");
+        assert_eq!((door.ms, door.tags.as_str()), (2000, ""));
+        let bin = clip("Binary Clip.anim", "\0\0\0\x14\0\0\0\x11UnityFS");
+        assert!(bin.err.contains("binary") && bin.ms == 0, "{bin:?}");
+        for bad in ["%YAML 1.1\n--- !u!74 &1\nAnimationClip:\n    m_StopTime: 1e999\n", "%YAML 1.1\n--- !u!74 &1\nAnimationClip:\n    m_StartTime: 5\n    m_StopTime: x\n", "%YAML", "--- !u!"] { let f = clip("bad.anim", bad); assert_eq!(f.ms, 0, "{bad}"); }
+    }
+    /// A picture brought into Unity as a sprite says so, and a sliced sheet names its sprites.
+    #[test]
+    fn a_sliced_sheet_names_its_sprites() {
+        let sheet = "fileFormatVersion: 2\nTextureImporter:\n  spriteMode: 2\n  spriteSheet:\n    serializedVersion: 2\n    sprites:\n    - serializedVersion: 2\n      name: button_ok\n      rect:\n        x: 0\n      bones:\n      - name: not a sprite\n        position: {x: 0}\n    - name: 'button_cancel'\n      rect:\n        x: 64\n    outline: []\n  name: not one either\n  textureType: 8\n";
+        assert_eq!(unity::sprites(sheet), (true, vec!["button_ok".to_string(), "button_cancel".into()]));
+        assert_eq!(unity::sprites("TextureImporter:\n  spriteMode: 0\n  textureType: 0\n  spriteSheet:\n    sprites: []\n"), (false, vec![]));
+        assert_eq!(unity::sprites("TextureImporter:\n  textureType: 8\n"), (true, vec![]));
+        assert_eq!(unity::sprites("sprites:\n- name: a\n- name: b\nspriteMode: 1\n"), (true, vec!["a".to_string(), "b".into()]));
+        for bad in ["", "sprites:", "    sprites:\n  -\n -   name:\n", "\u{0}\u{ffff}"] { unity::sprites(bad); }
     }
     /// A shader that colours skin from a mask: the picture leaves the skin white, the material says its colour.
     #[test]
