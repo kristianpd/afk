@@ -543,10 +543,15 @@ fn tile(r: &Rec, c: &Cache, side: usize, cut: bool, ppm: Option<f32>) -> Result<
             return Ok((facts::motion::strip(&t, side), m));
         }
     }
-    if matches!(r.kind.as_str(), "model" | "anim") {
-        let (s, p) = solid(r, c)?;
-        let t = facts::solid::shape(&s, &p).map(|s| format!("{}; {}", s.tags().join(" "), s.text())).unwrap_or("nothing drawn in it".into());
-        return Ok((facts::solid::draw_at(&s, &p, side, ppm.filter(|_| r.kind == "model")), t));
+    if matches!(r.kind.as_str(), "model" | "anim" | "vfx") {
+        let o = solid(r, c);
+        if let Some((s, p)) = o.as_ref().ok().filter(|o| !o.0.tris.is_empty() || r.kind != "vfx" && built(r, "prefab").is_none()) {
+            let t = facts::solid::shape(s, p).map(|s| format!("{}; {}", s.tags().join(" "), s.text())).unwrap_or("nothing drawn in it".into());
+            return Ok((facts::solid::draw_at(s, p, side, ppm.filter(|_| r.kind == "model")), t));
+        }
+        // a user interface or a particle effect: drawn flat
+        if let Some(Ok((q, is))) = built(r, "prefab").map(|f| facts::flat::picture(&f, c, side)) { let t = facts::flat::text(&q, &is); return Ok((q, t)); }
+        if r.kind != "vfx" { return o.map(|(s, p)| (facts::solid::draw_at(&s, &p, side, ppm), "nothing drawn in it".to_string())); }
     }
     if r.kind == "material" {
         let (m, p) = material(r, c)?;

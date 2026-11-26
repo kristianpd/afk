@@ -198,6 +198,7 @@ mattered little; afk took fewer calls than file tools.
 | Kind | Files | What is measured |
 |---|---|---|
 | Models | glTF (`.gltf`, `.glb`), FBX (binary), `.obj`, Godot `.tscn`, Unity `.prefab` and `.unity` (text) | size, triangles, colliders, LODs, parts, shape, colours, rigging |
+| Interfaces and effects | Unity `.prefab` (text) of interface pictures or particle systems | drawn flat: the pictures laid out by their rectangles, or a few still billboards of each system's texture tinted by its start colour; size in interface units, colours, `effect` |
 | Materials | Godot `.tres`, Unity `.mat` | roughness, metal, see-through, glow, tiling, colours |
 | Textures and sprites | `.png`, `.tga` (`.jpg`: pixel size only) | role, tiling, palette, stretch borders |
 | Sounds | `.wav` (`.ogg`, `.flac`: length only) | loudness, length, pitch, brightness, loops, hits |

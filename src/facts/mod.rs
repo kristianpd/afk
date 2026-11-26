@@ -1,6 +1,7 @@
 //! Measured facts read straight from asset files. No engine is started and nothing in a file is run.
 pub mod fbx;
 pub mod feel;
+pub mod flat;
 pub mod godot;
 pub mod gltf;
 pub mod look;
@@ -53,7 +54,7 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 4, "fbx" | "glb" | "gltf" | "obj" => 5, "tscn" => 7, "prefab" | "unity" => 2, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 4, "fbx" | "glb" | "gltf" | "obj" => 5, "tscn" => 7, "prefab" => 3, "unity" => 2, _ => 0 } }
 /// A print as it is kept in a line.
 pub fn hex(p: &[u8; 32]) -> String { p.iter().map(|b| format!("{b:02x}")).collect() }
 pub fn unhex(s: &str) -> Option<[u8; 32]> {
@@ -215,7 +216,8 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
             if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big a scene".into()); }
             Ok(Facts { parts: godot::beside(&unity::placed(path, cache)?).unwrap_or_default(), ..Default::default() })
         }
-        "prefab" => unity::whole(path, cache).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)),
+        // what draws nothing in three dimensions may be drawn flat
+        "prefab" => unity::whole(path, cache).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)).or_else(|e| flat::facts(path, cache).map_err(|_| e)),
         "tscn" => godot::read(path, cache).map(|f| match solid(path, cache) { Ok(mut s) => shaped(path, f, &mut s, pack, cache), _ => f }),
         _ => media::read(path, ext).map(|f| described(path, ext, f)),
     };

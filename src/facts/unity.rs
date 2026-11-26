@@ -33,7 +33,7 @@ pub fn xxh(b: &[u8]) -> i64 {
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Ref { pub id: i64, pub guid: String }
 pub fn rf(v: &str) -> Ref { Ref { id: v.split_once("fileID:").and_then(|x| x.1.trim_start().split(|c: char| c != '-' && !c.is_ascii_digit()).next()?.parse().ok()).unwrap_or(0), guid: mat::guid(v).unwrap_or_default() } }
-pub struct Doc { pub class: u32, pub id: i64, stripped: bool, pub text: Vec<String> }
+pub struct Doc { pub class: u32, pub id: i64, pub stripped: bool, pub text: Vec<String> }
 /// The parts of a Unity text file. A line its writer broke inside braces is put together again.
 pub fn docs(t: &str) -> Vec<Doc> {
     let mut out: Vec<Doc> = Vec::new();
@@ -58,27 +58,27 @@ impl Doc {
     pub fn num(&self, k: &str, or: f64) -> f64 { self.get(k).and_then(|v| v.parse().ok()).filter(|x: &f64| x.is_finite()).unwrap_or(or) }
     pub fn rf(&self, k: &str) -> Ref { self.get(k).map(rf).unwrap_or_default() }
     /// What older writers call by another name.
-    fn older(&self, k: &str, was: &str) -> Ref { self.rf(if self.get(k).is_some() { k } else { was }) }
-    fn xyz<const N: usize>(&self, k: &str, or: [f64; N]) -> [f64; N] { self.get(k).map_or(or, |v| flow(v, or)) }
+    pub fn older(&self, k: &str, was: &str) -> Ref { self.rf(if self.get(k).is_some() { k } else { was }) }
+    pub fn xyz<const N: usize>(&self, k: &str, or: [f64; N]) -> [f64; N] { self.get(k).map_or(or, |v| flow(v, or)) }
     /// The `- ` lines under a key.
-    fn list(&self, k: &str) -> Vec<&str> {
+    pub fn list(&self, k: &str) -> Vec<&str> {
         let Some(i) = self.text.iter().position(|l| l.trim_start().strip_prefix(k).is_some_and(|r| r.trim_end() == ":")) else { return vec![] };
         self.text[i + 1..].iter().map(|l| l.trim_start()).map_while(|l| l.strip_prefix("- ")).collect()
     }
 }
-fn flow<const N: usize>(v: &str, or: [f64; N]) -> [f64; N] {
+pub fn flow<const N: usize>(v: &str, or: [f64; N]) -> [f64; N] {
     let mut o = or;
     for (x, s) in o.iter_mut().zip(v.split(',')) { if let Some(n) = s.split_once(':').and_then(|q| q.1.trim_matches(['}', ' ']).parse::<f64>().ok()).filter(|n| n.is_finite()) { *x = n; } }
     o
 }
 /// Place, turn and scale as Unity holds them.
 #[derive(Clone, Copy, Debug)]
-pub struct Trs { p: [f64; 3], q: [f64; 4], s: [f64; 3] }
+pub struct Trs { pub p: [f64; 3], pub q: [f64; 4], pub s: [f64; 3] }
 impl Default for Trs { fn default() -> Trs { Trs { p: [0.0; 3], q: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] } } }
 impl Trs {
-    fn of(d: &Doc) -> Trs { let o = Trs::default(); Trs { p: d.xyz("m_LocalPosition", o.p), q: d.xyz("m_LocalRotation", o.q), s: d.xyz("m_LocalScale", o.s) } }
+    pub fn of(d: &Doc) -> Trs { let o = Trs::default(); Trs { p: d.xyz("m_LocalPosition", o.p), q: d.xyz("m_LocalRotation", o.q), s: d.xyz("m_LocalScale", o.s) } }
     /// Mirrored along x, which is how Unity's left-handed space lies in everyone else's.
-    fn m(&self) -> M {
+    pub fn m(&self) -> M {
         let l = self.q.iter().map(|x| x * x).sum::<f64>().sqrt();
         let [x, y, z, w] = if l > 1e-9 { [self.q[0] / l, -self.q[1] / l, -self.q[2] / l, self.q[3] / l] } else { [0.0, 0.0, 0.0, 1.0] };
         let r = [[1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)], [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)], [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)]];
@@ -86,7 +86,7 @@ impl Trs {
         std::array::from_fn(|i| [r[i][0] * self.s[0], r[i][1] * self.s[1], r[i][2] * self.s[2], p[i]])
     }
     /// One value of a list of changes.
-    fn set(&mut self, k: &str, v: f64) -> bool {
+    pub fn set(&mut self, k: &str, v: f64) -> bool {
         let Some((a, c)) = k.rsplit_once('.') else { return false };
         let Some(i) = ["x", "y", "z", "w"].iter().position(|x| *x == c) else { return false };
         let t = match a { "m_LocalPosition" => self.p.get_mut(i), "m_LocalRotation" => self.q.get_mut(i), "m_LocalScale" => self.s.get_mut(i), _ => None };
@@ -254,7 +254,7 @@ pub struct Read { pub thing: Thing, pub name: String, ids: HashMap<i64, String>,
 type Seen<T> = Mutex<HashMap<String, Option<Arc<T>>>>;
 /// A project's files by guid. What is read of them is kept for the next that asks.
 #[derive(Default)]
-pub struct Project { pub guid: Arc<HashMap<String, PathBuf>>, also: Arc<HashMap<String, PathBuf>>, models: Seen<Model>, loose: Seen<Vec<(i64, Mesh)>>, things: Mutex<HashMap<PathBuf, Result<Arc<Read>, String>>>, stems: OnceLock<HashMap<String, Key>>, mats: Mutex<HashMap<String, Option<Mat>>> }
+pub struct Project { pub guid: Arc<HashMap<String, PathBuf>>, also: Arc<HashMap<String, PathBuf>>, models: Seen<Model>, loose: Seen<Vec<(i64, Mesh)>>, things: Mutex<HashMap<PathBuf, Result<Arc<Read>, String>>>, stems: OnceLock<HashMap<String, Key>>, mats: Mutex<HashMap<String, Option<Mat>>>, pub flats: Mutex<HashMap<PathBuf, Option<Arc<super::flat::Tree>>>> }
 fn kept<T>(m: &Seen<T>, k: &str, most: usize, get: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
     if let Some(x) = m.lock().unwrap_or_else(|e| e.into_inner()).get(k) { return x.clone(); }
     let x = get().map(Arc::new);
@@ -312,7 +312,7 @@ impl Project {
         }).get(&n.to_lowercase())
     }
     /// A material, its pictures those the project has.
-    fn material(&self, g: &str) -> Option<Mat> {
+    pub fn material(&self, g: &str) -> Option<Mat> {
         if let Some(m) = self.mats.lock().unwrap_or_else(|e| e.into_inner()).get(g) { return m.clone(); }
         let m = self.file(g).filter(|f| ending(f) == "mat").and_then(|f| {
             let mut m = super::material(f).ok()?;
@@ -327,8 +327,8 @@ impl Project {
 }
 
 /// One change a prefab makes to another it holds.
-struct Change { of: i64, key: String, value: String, rf: Ref }
-fn changes(d: &Doc) -> Vec<Change> {
+pub struct Change { pub of: i64, pub key: String, pub value: String, pub rf: Ref }
+pub fn changes(d: &Doc) -> Vec<Change> {
     let (mut out, mut key, mut value, mut of) = (Vec::new(), String::new(), String::new(), 0);
     for l in &d.text {
         let t = l.trim_start();

@@ -1436,3 +1436,40 @@ fn a_folder_that_is_one_pack_is_named_after_itself() {
     for p in ["marked", "lone", "plain", "own", "forest", "desert", "hud-pack", "menu-pack"] { assert!(packs.iter().any(|x| x == p), "{p} missing from {packs:?}"); }
     for p in ["FBX", "OBJ", "Textures", "Models", "Big Sound Library", "many", "bykind", "ui"] { assert!(!packs.iter().any(|x| x == p), "{p} is not a pack: {packs:?}"); }
 }
+
+#[test]
+fn interfaces_and_effects_are_drawn_flat() {
+    let b = Box_::new("flat");
+    let g = |c: char| c.to_string().repeat(32);
+    let put = |rel: &str, body: &[u8], guid: &str| {
+        b.put(&format!("lib/ui-pack/Assets/{rel}"), body);
+        b.put(&format!("lib/ui-pack/Assets/{rel}.meta"), format!("fileFormatVersion: 2\nguid: {guid}\nspriteMode: 1\n").as_bytes());
+    };
+    put("Sprites/White.png", &fixture::png(8, 8, |_, _| [255, 255, 255, 255]), &g('a'));
+    put("Sprites/Blue.png", &fixture::png(8, 8, |_, _| [0, 0, 255, 255]), &g('b'));
+    // a red panel, a blue badge in its top right quarter
+    let go = |id: u32, name: &str| format!("--- !u!1 &{id}\nGameObject:\n  m_Name: {name}\n  m_IsActive: 1\n");
+    let rect = |id: u32, go: u32, father: u32, amax: &str, size: &str| format!("--- !u!224 &{id}\nRectTransform:\n  m_GameObject: {{fileID: {go}}}\n  m_Father: {{fileID: {father}}}\n  m_AnchorMin: {{x: 0.5, y: 0.5}}\n  m_AnchorMax: {{{amax}}}\n  m_AnchoredPosition: {{x: 0, y: 0}}\n  m_SizeDelta: {{{size}}}\n  m_Pivot: {{x: 0.5, y: 0.5}}\n");
+    let img = |id: u32, go: u32, s: &str, c: &str| format!("--- !u!114 &{id}\nMonoBehaviour:\n  m_GameObject: {{fileID: {go}}}\n  m_Enabled: 1\n  m_Color: {{{c}}}\n  m_Sprite: {{fileID: 21300000, guid: {s}, type: 3}}\n");
+    let ui = format!("%YAML 1.1\n{}{}{}{}{}{}", go(1, "Panel"), rect(2, 1, 0, "x: 0.5, y: 0.5", "x: 200, y: 100"), img(3, 1, &g('a'), "r: 1, g: 0, b: 0, a: 1"), go(11, "Badge"), rect(12, 11, 2, "x: 1, y: 1", "x: 0, y: 0"), img(13, 11, &g('b'), "r: 1, g: 1, b: 1, a: 1"));
+    put("Prefabs/Menu_Panel_01.prefab", ui.as_bytes(), &g('c'));
+    // a flame: a white picture tinted orange by the colour its particles start with
+    put("Textures/Flame.png", &fixture::png(8, 8, |_, _| [255, 255, 255, 255]), &g('d'));
+    put("Materials/Flame.mat", format!("%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Flame\n  m_Shader: {{fileID: 200, guid: 0000000000000000f000000000000000, type: 0}}\n  m_SavedProperties:\n    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {{fileID: 2800000, guid: {}, type: 3}}\n", g('d')).as_bytes(), &g('e'));
+    let fx = format!("%YAML 1.1\n{}--- !u!4 &2\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_Father: {{fileID: 0}}\n--- !u!198 &3\nParticleSystem:\n  m_GameObject: {{fileID: 1}}\n  InitialModule:\n    startColor:\n      minMaxState: 0\n      maxColor: {{r: 1, g: 0.5, b: 0, a: 1}}\n    startSize:\n      scalar: 0.5\n--- !u!199 &4\nParticleSystemRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Enabled: 1\n  m_Materials:\n  - {{fileID: 2100000, guid: {}, type: 2}}\n", go(1, "FX_Flame_01"), g('e'));
+    put("Prefabs/FX/FX_Flame_01.prefab", fx.as_bytes(), &g('f'));
+    // damaged: cut short, numbers that are not numbers, a parent that is itself
+    put("Prefabs/Menu_Broken_01.prefab", ui[..ui.len() * 2 / 3].replace("200", "1e999").replace("{fileID: 0}", "{fileID: 2}").as_bytes(), &g('9'));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let o = b.ok(&["show", "Menu_Panel_01"]);
+    assert!(o.contains("200x100px"), "{o}");
+    let o = b.ok(&["show", "Menu_Panel_01", "--json"]);
+    assert!(o.contains("\"red\"") && o.contains("\"blue\""), "{o}");
+    let o = b.ok(&["show", "FX_Flame_01", "--json"]);
+    assert!(o.contains("\"effect\"") && o.contains("\"orange\""), "{o}");
+    let o = b.ok(&["sheet", "Menu_Panel_01", "FX_Flame_01", "Menu_Broken_01", "-o", "../s.png"]);
+    assert!(o.contains("user interface red blue") && o.contains("2 pictures laid out, 200x100 units"), "{o}");
+    assert!(o.contains("effect orange") && o.contains("1 particle systems"), "{o}");
+    assert!(o.contains("Menu_Broken_01") && std::fs::read(b.dir.join("s.png")).unwrap().starts_with(b"\x89PNG"), "{o}");
+}
