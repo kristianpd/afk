@@ -1079,9 +1079,20 @@ fn named_png(o: &str, say: &str) -> PathBuf {
 fn a_sheet_with_no_file_named_gets_its_own() {
     let b = Box_::new("ownsheet");
     b.library();
+    // afk's own sheets older than a day go when a new one is made; nothing else does
+    let own = b.tmp().join("afk-sheets");
+    std::fs::create_dir_all(&own).unwrap();
+    let aged = |name: &str, hours: u64| {
+        let p = own.join(name);
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600)).unwrap();
+        p
+    };
+    let (old, young, other) = (aged("afk-sheet-1-0.png", 25), aged("afk-sheet-2-0.png", 23), aged("mine.png", 99));
     let (one, two) = (named_png(&b.ok(&["sheet", "guard tower", "-k", "model"]), "wrote "), named_png(&b.ok(&["sheet", "crate", "-k", "model"]), "wrote "));
+    assert!(!old.exists() && young.exists() && other.exists());
     assert_ne!(one, two, "two sheets never share a file");
-    for p in [&one, &two] { assert_eq!(p.parent().unwrap().canonicalize().unwrap(), b.tmp(), "{}", p.display()); }
+    for p in [&one, &two] { assert_eq!(p.parent().unwrap().canonicalize().unwrap(), own, "{}", p.display()); }
     let name = one.file_name().unwrap().to_string_lossy().into_owned();
     assert!(name.starts_with("afk-sheet-") && name.ends_with(".png"), "{name}");
     // -o still says where, and is said in full

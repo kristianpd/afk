@@ -526,7 +526,7 @@ fn tile(r: &Rec, c: &Cache, side: usize, ppm: Option<f32>) -> Result<(art::Pic, 
     let t = told(r, &p);
     Ok((p.shrunk(side), t))
 }
-/// Where a sheet goes: `-o`, else a new file in the temp folder that nothing else has.
+/// Where a sheet goes: `-o`, else a new file in afk's own folder in the temp folder that nothing else has.
 /// `k` sheets: `-o FILE.png` gives FILE-1.png, FILE-2.png...
 fn sheet_files(a: &Args, k: usize) -> Result<Vec<PathBuf>, String> {
     if let Some(o) = a.get("out") {
@@ -535,9 +535,23 @@ fn sheet_files(a: &Args, k: usize) -> Result<Vec<PathBuf>, String> {
         let (stem, ext) = (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or("png".into()));
         return Ok((1..=k).map(|i| p.with_file_name(format!("{stem}-{i}.{ext}"))).collect());
     }
-    let dir = std::env::temp_dir();
+    let dir = std::env::temp_dir().join("afk-sheets");
     let dir = std::path::absolute(&dir).unwrap_or(dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    sweep(&dir, std::time::SystemTime::now());
     (0..k).map(|_| fresh(&dir)).collect()
+}
+/// Sheets kept this long in afk's own folder; older ones it made itself are deleted when a new one is made.
+const SHEET_HOURS: u64 = 24;
+/// Deletes afk's own sheets in `dir` older than a day. Never fails: a sheet left behind does no harm.
+fn sweep(dir: &Path, now: std::time::SystemTime) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("afk-sheet-") && name.ends_with(".png")) { continue; }
+        let old = e.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).is_some_and(|d| d.as_secs() >= SHEET_HOURS * 3600);
+        if old { let _ = std::fs::remove_file(e.path()); }
+    }
 }
 /// A file in `dir` made new for this sheet, never one that is there.
 fn fresh(dir: &Path) -> Result<PathBuf, String> {

@@ -144,3 +144,13 @@ pub fn tga(w: u32, h: u32, at: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
 pub fn frame_png(w: u32, h: u32, edge: u32) -> Vec<u8> {
     png(w, h, |x, y| [255, 255, 255, if x < edge || y < edge || x >= w - edge || y >= h - edge { 255 } else { 0 }])
 }
+/// A folder of the test's own in the temp folder, made empty, and gone when the test ends, passed or failed.
+pub struct Tmp(std::path::PathBuf);
+impl Drop for Tmp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+impl std::ops::Deref for Tmp { type Target = std::path::Path; fn deref(&self) -> &std::path::Path { &self.0 } }
+impl AsRef<std::path::Path> for Tmp { fn as_ref(&self) -> &std::path::Path { &self.0 } }
+pub fn tmp(name: &str) -> Tmp {
+    let d = std::env::temp_dir().join(format!("afk-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    Tmp(d)
+}

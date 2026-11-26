@@ -76,7 +76,7 @@ fn bulk(p: &Path) -> Option<Vec<Entry>> {
 mod tests {
     #[test]
     fn both_ways_agree() {
-        let d = std::env::temp_dir().join(format!("afk-dir-{}", std::process::id()));
+        let d = crate::fixture::tmp("dir");
         std::fs::create_dir_all(d.join("sub")).unwrap();
         for i in 0..700 { std::fs::write(d.join(format!("file number {i} é.txt")), vec![0; i]).unwrap(); }
         let show = |mut v: Vec<super::Entry>| { v.sort_by(|a, b| a.name.cmp(&b.name)); v.into_iter().map(|e| (e.name, e.dir, e.size, e.mtime)).collect::<Vec<_>>() };

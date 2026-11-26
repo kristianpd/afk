@@ -127,7 +127,7 @@ mod tests {
     }
     #[test]
     fn models_wear_what_the_list_says() {
-        let d = std::env::temp_dir().join(format!("afk-worn-{}", std::process::id()));
+        let d = crate::fixture::tmp("worn");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("pack/FBX")).unwrap();
         std::fs::write(d.join("pack/Material_List.txt"), L).unwrap();

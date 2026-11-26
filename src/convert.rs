@@ -723,7 +723,7 @@ mod tests {
     }
     #[test]
     fn a_mesh_written_as_glb_reads_back_the_same() {
-        let d = std::env::temp_dir().join(format!("afk-glb-{}", std::process::id()));
+        let d = crate::fixture::tmp("glb");
         let s = plain(&block());
         let mut j = Job::new(To::Unreal, &d, true);
         j.made(&block(), "Box.glb", &|_| None).unwrap();

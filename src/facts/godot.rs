@@ -566,7 +566,7 @@ mod tests {
     }
     #[test]
     fn scene_size_and_colliders() {
-        let d = std::env::temp_dir().join(format!("afk-godot-{}", std::process::id()));
+        let d = crate::fixture::tmp("godot");
         std::fs::create_dir_all(d.join("m")).unwrap();
         std::fs::write(d.join("project.godot"), "").unwrap();
         std::fs::write(d.join("m/a.res"), mesh_bytes()).unwrap();
@@ -619,7 +619,7 @@ shape = SubResource("Box_1")
     /// A scene with its meshes written in it: one square as bytes in base64 or as numbers, a plane, and an empty mesh.
     #[test]
     fn meshes_and_materials_written_in_a_scene() {
-        let d = std::env::temp_dir().join(format!("afk-within-{}", std::process::id()));
+        let d = crate::fixture::tmp("within");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("project.godot"), "").unwrap();
@@ -694,7 +694,7 @@ mesh = SubResource("Mesh_none")
     /// A scene that places itself is followed four deep and no further; a damaged material it names costs nothing.
     #[test]
     fn scenes_in_scenes_stop_and_damage_is_grey() {
-        let d = std::env::temp_dir().join(format!("afk-deep-{}", std::process::id()));
+        let d = crate::fixture::tmp("deep");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("project.godot"), "").unwrap();
@@ -711,7 +711,7 @@ mesh = SubResource("Mesh_none")
     /// A scene that stands a model file and says of its pieces what they wear and which are hidden.
     #[test]
     fn a_model_file_dressed_by_a_scene() {
-        let d = std::env::temp_dir().join(format!("afk-dressed-{}", std::process::id()));
+        let d = crate::fixture::tmp("dressed");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("project.godot"), "").unwrap();
