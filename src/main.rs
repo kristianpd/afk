@@ -1506,28 +1506,39 @@ fn list(a: &Args, pack: &str, out: &mut String) -> Result<(), String> {
     let total: usize = by.values().map(|v| v.len()).sum();
     let _ = writeln!(out, "# {pack}: {total} designs{}", if any { format!(" with any of: {} (none has them all; to look for each: afk find \"{}\" -p {pack})", want.join(" "), want.join(", ")) } else { String::new() });
     if let Some(g) = style::Styles::open().map(|s| s.near(pack, 8, &[])).filter(|v| !v.is_empty()) { let _ = writeln!(out, "goes with: {}", g.join(", ")); }
-    // a long one is cut to its folders; a folder's words give the rest
-    let short = a.words.len() == 1 && by.values().flatten().map(|x| x.1.name.len()).sum::<usize>() > 6000;
-    if short { let _ = writeln!(out, "too many to name; afk packs {pack} FOLDER for one of these"); }
+    // every design, its folder's shared start said once; one too long for a page is cut to its folders
     let mut all: Vec<(String, String)> = Vec::new(); // folder, what is said of one thing in it
+    let mut sums: Vec<(String, String)> = Vec::new(); // the same by families: the first word of each name
+    let mut bare: Vec<(String, String)> = Vec::new(); // and by name alone
     for (place, v) in by {
-        if short {
-            let mut eg: Vec<&str> = Vec::new();
-            for x in v.iter().step_by((v.len() / 4).max(1)).take(4) { eg.push(&x.1.name); }
-            let t = format!("{} designs, {} files, such as {}", v.len(), v.iter().map(|x| x.2).sum::<u32>(), eg.join(", "));
-            all.push((place, t));
-            continue;
+        let names: Vec<&str> = v.iter().map(|x| x.1.name.trim_start_matches("SM_")).collect();
+        let lead = if names.len() > 2 { shared_start(&names) } else { String::new() };
+        let place = if lead.is_empty() { place } else { format!("{place} ({lead}..)") };
+        let mut fam: BTreeMap<String, usize> = BTreeMap::new();
+        for nm in &names {
+            let rest = nm.strip_prefix(lead.as_str()).unwrap_or(nm);
+            let w = rest.split('_').find(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit())).unwrap_or(rest);
+            *fam.entry(w.to_string()).or_default() += 1;
         }
-        for (_, r, n) in &v {
-            let nm = r.name.trim_start_matches("SM_").trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+        for (w, c) in fam { sums.push((place.clone(), if c > 1 { format!("{w} {c}") } else { w })); }
+        for ((_, _, n), nm) in v.iter().zip(&names) {
+            let t = nm.strip_prefix(lead.as_str()).unwrap_or(nm).trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+            bare.push((place.clone(), if *n > 1 { format!("{t} x{n}") } else { t.to_string() }));
+        }
+        for ((_, r, n), nm) in v.iter().zip(&names) {
+            let nm = nm.strip_prefix(lead.as_str()).unwrap_or(nm).trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
             let mut s = if nm.is_empty() { r.name.clone() } else { nm.to_string() };
             if *n > 1 { let _ = write!(s, " x{n}"); }
             if let Some(m) = metres(&r.facts) { let _ = write!(s, " {}", m.trim_end_matches('m')); }
-            if r.facts.ms > 0 { let _ = write!(s, " {:.1}s", r.facts.ms as f32 / 1000.0); }
+            if r.facts.ms > 0 && matches!(r.kind.as_str(), "sound" | "anim") { let _ = write!(s, " {:.1}s", r.facts.ms as f32 / 1000.0); }
             if !r.games.is_empty() { s.push_str(" in-game"); }
             all.push((place.clone(), s));
         }
     }
+    let long = |v: &[(String, String)]| a.words.len() == 1 && v.iter().map(|x| x.1.len() + 2).sum::<usize>() + v.len() / 4 > LINES * 80;
+    if long(&all) && !long(&bare) { let _ = writeln!(out, "names only (afk packs {pack} WORD for sizes)"); all = bare; }
+    let short = long(&all);
+    if short { let _ = writeln!(out, "too many to name one by one: the first word of each, how many have it; afk packs {pack} WORD for those"); all = sums; }
     let (from, start) = (from(a)?, out.len());
     let (mut lines, mut last) = (0, "");
     for (i, (place, t)) in all.iter().enumerate().skip(from) {
@@ -1541,6 +1552,12 @@ fn list(a: &Args, pack: &str, out: &mut String) -> Result<(), String> {
     }
     if out.len() > start { out.push('\n'); }
     Ok(())
+}
+/// The first word and `_` most names of a folder start with (`Prop_` of Prop_Chair and Prop_Lamp), said once for them.
+fn shared_start(names: &[&str]) -> String {
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for n in names { if let Some(i) = n.find('_') { *count.entry(&n[..=i]).or_default() += 1; } }
+    count.into_iter().filter(|(_, c)| *c * 4 >= names.len() * 3).max_by_key(|(_, c)| *c).map(|(w, _)| w.to_string()).unwrap_or_default()
 }
 fn credit(a: &Args, dest: &Path, l: &str) -> Result<(), String> {
     let p = credits(a, dest);

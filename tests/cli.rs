@@ -471,8 +471,9 @@ fn finishes_fold_cards_sink_and_long_packs_are_summed_up() {
     assert!(o.lines().nth(1).unwrap().contains("Small_Plane_01"), "{o}");
     let o = b.ok(&["find", "left bumper", "-p", "zz pack"]);
     assert!(o.contains("ICON_Pad_LB  zz-pack"), "the pack that was asked for is the one named: {o}");
+    // a pack that fits on a page is named in full, the start its folder's names share said once
     let o = b.ok(&["packs", "big-pack"]);
-    assert!(o.contains("too many to name; afk packs big-pack FOLDER") && o.contains("Set0: ") && o.len() < 2000, "{o}");
+    assert!(o.contains("Set0 (ICON_..): Thing_a_") && o.matches("Thing_").count() == 400 && !o.contains("ICON_Thing") && o.len() < 14_000, "{o}");
     assert!(b.ok(&["packs", "big-pack", "set1"]).contains("Thing"));
     let o = b.ok(&["sheet", "-p", "big", "--variants", "-o", "g.png"]);
     let more = o.lines().find(|l| !l.starts_with("sheet: ") && !l.ends_with(" sheets")).unwrap();
@@ -495,7 +496,7 @@ fn a_long_list_is_cut_and_goes_on() {
         loop {
             let o = b.ok(&["packs", pack, "thing", "--from", &from.to_string()]);
             assert!(o.len() < 14_000 && o.lines().count() <= 152, "{} bytes, {} lines", o.len(), o.lines().count());
-            for w in o.split([' ', ',', '\n']).filter(|w| w.starts_with("ICON_Thing")) { assert!(seen.insert(w.to_string()), "{w} twice"); }
+            for w in o.split([' ', ',', '\n']).filter(|w| w.starts_with("Thing_") || w.starts_with("ICON_Thing")) { assert!(seen.insert(w.to_string()), "{w} twice"); }
             pages += 1;
             let Some(l) = o.lines().last().filter(|l| l.contains(" more: --from ")) else { break };
             assert_eq!(l.split(' ').next().unwrap().parse::<usize>().unwrap() + seen.len(), n, "{l}");
@@ -503,9 +504,14 @@ fn a_long_list_is_cut_and_goes_on() {
         }
         assert!(seen.len() == n && pages > 1, "{pack}: {} in {pages} pages", seen.len());
     }
+    // one too long to name one by one, even without sizes, is said by the first word of each name and how many have it
+    for i in 0..1500 { b.put(&format!("lib/ui/huge-pack/Set/ICON_{}_Item_Called_Something_Long_{}.png", ["Sword", "Shield", "Potion"][i % 3], word(i)), &fixture::frame_png(16, 16, 1 + i as u32 % 5)); }
+    b.ok(&["index"]);
+    let o = b.ok(&["packs", "huge-pack"]);
+    assert!(o.contains("first word of each") && o.contains("Set (ICON_..): Potion 500, Shield 500, Sword 500") && o.len() < 2000, "{o}");
     // a list of folders is cut the same way
     let o = b.ok(&["packs", "deep-pack"]);
-    assert!(o.lines().count() <= 153 && o.contains("too many to name") && o.contains("250 more: --from 151"), "{o}");
+    assert!(o.lines().count() <= 153 && o.contains("250 more: --from 151"), "{o}");
 }
 
 #[test]

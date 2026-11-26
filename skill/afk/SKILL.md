@@ -14,23 +14,28 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    each word, `(label)` from the pack's name or labels, `no:` what it lacks), what each `holds:`, `goes with:`
    the packs nearest its look. Its first line, `sheet: PATH`, is one row a pack of its look: read it. Choose the pack whose
    look is the scene's. `find` ending with `a theme?` points here.
-2. **Ask all the roles at once near that pack and look at once.** Two or three words a role, split by commas,
-   each saying what the thing is ("viking warrior", not "hero"; "snow ground", not "level"):
-   `afk find "table, bench, barrel, lantern" --near PACK -k model -n 6 --sheet`: what is named for the role in the
-   pack first, then in the packs that go with it, then in packs of its style; `(other style)` marks the rest. Read the sheet (a role to a row, numbered
-   with name and size; the list under the results says which id). `-p PACK` only to stay strictly inside one.
-   A role the pack names differently (a "cowboy" in a pack of Hunters and Thugs) gets `-- PACK has nothing called
-   that; its characters most like ...`: its own of the same sort, nearest in look. Try those before leaving the pack.
-   Leave `-k` out to ask for models, sounds, animations and UI in one find (each question finds its own kind), or give several: `-k sound,anim`.
-3. **Throw out wrong sizes.** Text: width x height x depth; sheet: the longest side (`-s 1..4` keeps that). Compare
+2. **Read the chosen pack whole.** `afk packs PACK` names everything in it, a folder a line, with sizes (a big pack: names
+   only, or the first word of each and how many). It is the shopping list: the idea's roles, plus what the pack holds
+   that sells the scene and you had not thought of (a piano, cobwebs, a market stall). Note every role it covers.
+3. **Find those inside the pack and look at once.** Two or three words a role, split by commas, each saying what the
+   thing is ("viking warrior", not "hero"; "snow ground", not "level"), with the pack's own words from its list:
+   `afk find "table, bench, barrel, lantern" -p PACK -k model -n 4 --sheet`. Read the sheet (a role to a row,
+   numbered with name and size; the list under the results says which id).
+   **Only the roles the pack lacks** go to `--near PACK`: in the packs that go with it, then in packs of its style;
+   `(other style)` marks the rest. A plainer piece of the chosen pack beats a finer one of another look: one look
+   matters more than any single piece. A role the pack names differently (a "cowboy" in a pack of Hunters and Thugs)
+   gets `-- PACK has nothing called that; its characters most like ...`: try those before leaving the pack.
+   Sounds, animations, UI and effects are rarely in a model pack: `afk theme` ends with `also:` lines for them; ask
+   them in one find without `-k` (each question finds its own kind) or with several: `-k sound,anim`.
+4. **Throw out wrong sizes.** Text: width x height x depth; sheet: the longest side (`-s 1..4` keeps that). Compare
    with the real thing (a tent 2-4 m long, a lantern 0.3 m, a door 2 m high); several times off is wrong.
-4. **Choose on the picture, from 4-6 candidates a role.** A name shows neither style nor truth (a "Bar" may be a
+5. **Choose on the picture, from 4-6 candidates a role.** A name shows neither style nor truth (a "Bar" may be a
    cable). Never pick what you have not seen. `afk like ID`: more in the same look; `afk packs PACK WORDS`: what it holds.
-5. **Answer with `afk pick ROLE=ID ROLE=ID ...`** (`wall=d7037c0e`): role, id, kind, pack and the real path of
+6. **Answer with `afk pick ROLE=ID ROLE=ID ...`** (`wall=d7037c0e`): role, id, kind, pack and the real path of
    each, and one sheet of the set side by side: look at it, swap the odd one out (colour, detail, scale) and pick
    again. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy. `ROLE=none`
    when nothing fits, rather than forcing a weak pick.
-6. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs.
+7. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs.
 
 A line says what choosing needs; `afk show ID` all of it. `-t`, `-c`, `--with broken|open|lit|...` filter and print
 theirs. Sheets get a new file (`-o FILE.png` to keep one). Do not pipe afk through head or grep: the lines are short and the first is the sheet.
