@@ -111,7 +111,7 @@ sheet go on several, each saying which numbers it holds.
 ## Bring your own describer
 
 Measurements cannot say style, mood or what a thing really is. Any vision model can, and afk keeps what it says.
-afk never calls a model itself: you run the loop below with the model you choose (we use Claude Sonnet; [Results](#results)). Several describers can work at once, and each describer's words are kept apart under its `--by` name.
+afk never calls a model itself: you run the loop below with the model you choose (we use Claude Sonnet; see [Benchmarks](#benchmarks)). Several describers can work at once, and each describer's words are kept apart under its `--by` name.
 
 ```
 afk describe help                        # the format and the loop, to hand to the model
