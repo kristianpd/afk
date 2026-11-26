@@ -27,9 +27,9 @@ const ROW_MIN: usize = 3;
 /// Pictures a pack's row of the sheet, and of them at most this many that have a word of the theme.
 const ROW: usize = 10;
 const THEMED: usize = 4;
-/// Folders said a pack, and names said a word.
+/// Folders said a pack, and names said a word (the sheet shows the rest).
 const FOLDERS: usize = 6;
-const NAMES: usize = 4;
+const NAMES: usize = 2;
 
 /// One word of a theme: the index words it can mean, and the rows that have it themselves.
 struct Word { w: String, held: Held }

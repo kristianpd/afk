@@ -197,12 +197,12 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             let f = filter(a, &ix)?;
             let n: usize = a.get("n").map(|s| s.parse().map_err(|_| format!("-n {s}: a number"))).transpose()?.unwrap_or(8);
             let r = named(a, &ix, &a.words[0])?;
-            let _ = writeln!(out, "# like {}", line(&ix.rec(r)));
+            let _ = writeln!(out, "# like {}", line(&ix.rec(r), brief(a)));
             let v = ix.like(r, &f, n).ok_or("nothing is known of what it is like; afk index measures files it can read")?;
             if v.is_empty() { out.push_str("nothing is like it\n"); return Ok(1); }
             for (o, d) in v {
                 let other = f.near.as_ref().is_some_and(|n| ix.tier(o, n) == search::OTHER && search::STYLED.contains(&KINDS[(ix.row(o).bits & 15) as usize]));
-                let _ = writeln!(out, "{:>3.0}%  {}{}", 100.0 - d * 400.0, line(&ix.rec(o)), if other { "  (other style)" } else { "" });
+                let _ = writeln!(out, "{:>3.0}%  {}{}", 100.0 - d * 400.0, line(&ix.rec(o), brief(a)), if other { "  (other style)" } else { "" });
                 if let Some(t) = ix.is(o) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); }
             }
         }
@@ -627,7 +627,7 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &st
         // the results above already said the rest
         else if lines == Legend::Names { let _ = writeln!(out, "{:>3}  {:08x}  {}", i + 1, r.id, r.name); }
         else if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some("engine scene only")).collect::<Vec<_>>().join(", ")); }
-        else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
+        else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r, brief(a))); }
         if lines == Legend::Full { if let Some(w) = ix.is_of(r) { let _ = writeln!(out, "       {}: {}", w.head(), w.short()); } }
         tiles.push(art::Tile { name: short(r), size: tile_size(r), pic: p });
     }
@@ -812,7 +812,7 @@ fn todo(a: &Args, by: &str, out: &mut String) -> Result<(), String> {
     let (seen, blind): (Vec<Rec>, Vec<Rec>) = picked.into_iter().partition(|r| PICTURED.contains(&r.kind.as_str()));
     if !seen.is_empty() { draw(a, &ix, &seen, &[], "sheet:", Legend::No, None, out)?; }
     for (i, r) in seen.iter().chain(&blind).enumerate() {
-        let facts = measured(r, false);
+        let facts = measured(r, false, ALL);
         let _ = writeln!(out, "{}\t{:08x}\t{}\t{}\t{}\t{}{}", i + 1, r.id, r.name, r.kind, r.pack, facts.trim_start(), if i >= seen.len() { " (no picture)" } else { "" });
     }
     Ok(())
@@ -1028,7 +1028,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
         let _ = writeln!(out, "{}# {q}: {head}{}{slips}", if i > 0 { "\n" } else { "" }, if spelt.is_empty() { String::new() } else { format!("  (no asset has: {spelt})") });
         for (k, h) in r.hits.iter().enumerate() {
             if k == shown && k > 0 && r.verdict != "all" { out.push_str("-- these do not:\n"); }
-            let _ = write!(out, "{}", line(&asked(a, ix.rec(h.rec))));
+            let _ = write!(out, "{}", line(&asked(a, ix.rec(h.rec)), brief(a)));
             for (w, t) in &h.near { let _ = if w == t { write!(out, "  (only in it: {w})") } else { write!(out, "  ({t} for {w})") }; }
             if !h.lacks.is_empty() { let _ = write!(out, "  (no {})", h.lacks.join(", no ")); }
             let is = ix.is(h.rec);
@@ -1040,7 +1040,9 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             if let Some(t) = is { let _ = writeln!(out, "  {}: {}", t.head(), t.short()); }
         }
         if theme.is_none() && !matches!(r.verdict, "strong" | "all") && !q.is_empty() && theme::named_by_packs(&ix, q) { theme = Some(q.clone()); }
-        if r.verdict != "strong" && !r.without.is_empty() { let _ = writeln!(out, "not shown: {}", r.without.iter().map(|(k, w, n)| format!("{n} {k} without \"{w}\"")).collect::<Vec<_>>().join(", ")); }
+        // what else lacks a word is said only when what is shown may be the wrong kind: not when it is the thing asked for
+        let named = !a.on("kind") && r.head.as_ref().is_some_and(|w| r.hits.iter().any(|h| !h.lacks.contains(w) && !h.near.iter().any(|n| &n.0 == w)));
+        if r.verdict != "strong" && !r.without.is_empty() && !named { let _ = writeln!(out, "not shown: {}", r.without.iter().map(|(k, w, n)| format!("{n} {k} without \"{w}\"")).collect::<Vec<_>>().join(", ")); }
     }
     if a.on("json") { out.push_str("]\n"); }
     if a.on("sheet") && picked.iter().any(|p| !p.1.is_empty()) {
@@ -1221,18 +1223,27 @@ fn metres(f: &facts::Facts) -> Option<String> {
     Some(format!("{}x{}x{}m", n(f.size[0]), n(f.size[1]), n(f.size[2])))
 }
 fn scene_only(r: &Rec) -> bool { matches!(r.kind.as_str(), "model" | "scene" | "vfx") && r.builds.split(' ').all(|b| matches!(b.to_ascii_lowercase().as_str(), "tscn" | "prefab" | "unity" | "uasset")) }
+/// Which facts a line says: everything (`afk show`), or what choosing needs and the triangles or colliders when a
+/// filter asked for them.
+#[derive(Clone, Copy)]
+struct Say { all: bool, tris: bool, col: bool, has: bool }
+const ALL: Say = Say { all: true, tris: true, col: true, has: true };
+const BRIEF: Say = Say { all: false, tris: false, col: false, has: false };
+/// What a result line says for these options: `-t`, `-c` and `--with` add the fact they filter by.
+fn brief(a: &Args) -> Say { Say { all: false, tris: a.on("tris"), col: a.on("collider"), has: a.get("with").is_some() } }
 /// What an agent needs to choose, and no more. Width x height x depth.
-fn line(r: &Rec) -> String { format!("{:08x}  {}  {}{}", r.id, r.name, r.pack, measured(r, true)) }
-/// What is measured of it, each fact after two spaces; `kind`: with its kind if it is not a model.
-fn measured(r: &Rec, kind: bool) -> String {
+fn line(r: &Rec, say: Say) -> String { format!("{:08x}  {}  {}{}", r.id, r.name, r.pack, measured(r, true, say)) }
+/// What is measured of it, each fact after two spaces; `kind`: with its kind if it is not a model. Triangles, colliders,
+/// levels of detail, file formats and parts only when `say` asks.
+fn measured(r: &Rec, kind: bool, say: Say) -> String {
     let f = &r.facts;
     let mut s = String::new();
     let mut put = |t: String| { s.push_str("  "); s.push_str(&t); };
     if kind && r.kind != "model" { put(r.kind.clone()); }
     if let Some(m) = metres(f) { put(m); }
-    if f.tris > 0 { put(if f.tris >= 1000 { format!("{:.1}k tri", f.tris as f32 / 1000.0) } else { format!("{} tri", f.tris) }); }
-    if !f.colliders.is_empty() { put(format!("col: {}", f.colliders)); }
-    if f.lods > 1 { put(format!("{} lods", f.lods)); }
+    if f.tris > 0 && say.tris { put(if f.tris >= 1000 { format!("{:.1}k tri", f.tris as f32 / 1000.0) } else { format!("{} tri", f.tris) }); }
+    if !f.colliders.is_empty() && say.col { put(format!("col: {}", f.colliders)); }
+    if f.lods > 1 && say.all { put(format!("{} lods", f.lods)); }
     if f.ms > 0 && r.kind != "model" { put(format!("{:.1}s", f.ms as f32 / 1000.0)); }
     if f.px[0] > 0 { put(format!("{}x{}px", f.px[0], f.px[1])); }
     // has: says what it comes broken as
@@ -1249,9 +1260,13 @@ fn measured(r: &Rec, kind: bool) -> String {
         if !t.is_empty() { put(t.join(" ")); }
     }
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
-    if scene_only(r) { put(format!("[{} only]", r.builds)); } else if r.kind == "model" { put(format!("[{}]", r.builds)); }
-    let has: Vec<String> = kin::each(&r.kin).iter().filter(|x| !same::ALIKE.contains(&x.0)).map(|(k, v)| if *k == "part" { format!("{} parts", v.len()) } else { k.to_string() }).collect();
-    if !has.is_empty() { put(format!("has: {}", has.join(", "))); }
+    if say.all {
+        if scene_only(r) { put(format!("[{} only]", r.builds)); } else if r.kind == "model" { put(format!("[{}]", r.builds)); }
+    }
+    if say.has {
+        let has: Vec<String> = kin::each(&r.kin).iter().filter(|x| !same::ALIKE.contains(&x.0)).map(|(k, v)| if *k == "part" { format!("{} parts", v.len()) } else { k.to_string() }).collect();
+        if !has.is_empty() { put(format!("has: {}", has.join(", "))); }
+    }
     if !r.games.is_empty() { put(format!("in game: {}", r.games)); }
     s
 }
@@ -1277,14 +1292,14 @@ fn named(a: &Args, ix: &Index, w: &str) -> Result<u32, String> {
     match v[..] {
         [] => one(ix, w),
         [r] => Ok(r),
-        _ => Err(format!("{w} could be:\n{}", v.iter().take(20).map(|r| line(&ix.rec(*r))).collect::<Vec<_>>().join("\n"))),
+        _ => Err(format!("{w} could be:\n{}", v.iter().take(20).map(|r| line(&ix.rec(*r), BRIEF)).collect::<Vec<_>>().join("\n"))),
     }
 }
 fn one(ix: &Index, id: &str) -> Result<u32, String> {
     match ix.by_id(id)[..] {
         [] => Err(format!("no asset {id}")),
         [r] => Ok(r),
-        ref many => Err(format!("{id} could be:\n{}", many.iter().take(20).map(|r| line(&ix.rec(*r))).collect::<Vec<_>>().join("\n"))),
+        ref many => Err(format!("{id} could be:\n{}", many.iter().take(20).map(|r| line(&ix.rec(*r), BRIEF)).collect::<Vec<_>>().join("\n"))),
     }
 }
 fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
@@ -1321,7 +1336,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
         let _ = writeln!(out, "{j}");
         return;
     }
-    let _ = writeln!(out, "{}", line(r));
+    let _ = writeln!(out, "{}", line(r, ALL));
     if let Some(t) = ix.is_of(r) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); }
     if r.has("x100?") { out.push_str("  x100?  far smaller than such things are in other packs: scale it by 100
 "); }
@@ -1366,7 +1381,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     let mut rel: Vec<u32> = ix.in_pack(&r.pack).into_iter().filter(|n| Some(ix.row(*n).design) == mine).collect();
     rel.sort();
     let rel: Vec<Rec> = rel.into_iter().map(|n| ix.rec(n)).filter(|o| o.id != r.id && o.kind == r.kind && o.pack == r.pack).collect();
-    for o in rel.iter().take(12) { let _ = writeln!(out, "  variant {}", line(o)); }
+    for o in rel.iter().take(12) { let _ = writeln!(out, "  variant {}", line(o, ALL)); }
     if rel.len() > 12 { let _ = writeln!(out, "  and {} more", rel.len() - 12); }
 }
 

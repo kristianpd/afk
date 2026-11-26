@@ -72,11 +72,15 @@ fn find_measures_and_folds() {
     b.library();
     let o = b.ok(&["find", "guard tower", "crate"]);
     // node scale doubles the 0.5 m width, and the turned parent swaps it with the depth
-    assert!(o.contains("SM_Bld_GuardTower_01  fort-pack  1.0x9.0x1.0m  12 tri  col: 1 mesh  2 variants  [fbx]  has: destroyed"), "{o}");
+    assert!(o.contains("SM_Bld_GuardTower_01  fort-pack  1.0x9.0x1.0m  2 variants\n"), "what choosing needs: {o}");
+    let id = &o[o.find("  SM_Bld_GuardTower_01").unwrap() - 8..][..8];
+    assert!(b.ok(&["show", id]).contains("SM_Bld_GuardTower_01  fort-pack  1.0x9.0x1.0m  12 tri  col: 1 mesh  2 variants  [fbx]  has: destroyed"), "show says the rest");
+    // a filter by triangles or colliders says what it filtered by
+    assert!(b.ok(&["find", "guard tower", "-t", "100"]).contains("1.0x9.0x1.0m  12 tri  2 variants"));
+    assert!(b.ok(&["find", "guard tower", "-c"]).contains("1.0x9.0x1.0m  col: 1 mesh  2 variants"));
     assert!(!o.contains("GuardTower_02"), "variants are one result: {o}");
-    assert!(o.contains("GuardTower_Destroyed_01  fort-pack") && o.contains("  broken  ") && !o.contains("twin"), "{o}");
+    assert!(o.contains("GuardTower_Destroyed_01  fort-pack") && o.contains("  broken\n") && !o.contains("twin"), "{o}");
     assert_eq!(o.matches("SM_Prop_Crate_01").count(), 1, "the same file in two packs is one result: {o}");
-    assert!(o.contains("[fbx prefab]"), "{o}");
     // synonym, joined word, sound, size filter
     assert!(b.ok(&["find", "watchtower"]).contains("GuardTower"));
     assert!(b.ok(&["find", "guardtower"]).contains("GuardTower"));
@@ -138,8 +142,11 @@ fn what_is_missing_is_said() {
     assert!(o.starts_with("# dungeon wall: 1 match\n") && o.lines().nth(1).unwrap().contains("dungeon-pack"), "{o}");
     assert!(b.afk(&["find", "fort", "-k", "model"]).1.starts_with("# fort: no good match; closest:"), "a pack's name alone is no match");
     // another kind that all but one word finds
+    let o = b.afk(&["find", "enemy dungeon", "-n", "1"]).1;
+    assert!(o.contains("(no dungeon)") && o.contains("not shown: 2 model without \"enemy\""), "{o}");
+    // but not when -k was not given and the thing asked for is found in the kind shown
     let o = b.ok(&["find", "treasure enemy", "-n", "1"]);
-    assert!(o.contains("not shown: ") && (o.contains("1 sound without \"treasure\"") || o.contains("1 model without \"enemy\"")), "{o}");
+    assert!(o.contains("skeleton_enemy_die") && !o.contains("not shown"), "{o}");
     // a slip of the finger
     assert!(b.afk(&["find", "tresure"]).1.contains("no asset has: tresure (is it treasure?)"));
     assert!(!b.afk(&["find", "periscope"]).1.contains("is it"));
@@ -530,15 +537,17 @@ fn what_is_only_an_engine_scene_says_so() {
     b.put("lib/models/fort-pack/Meshes/SM_Barn_01.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
     b.ok(&["index"]);
     for (q, only) in [("hut", true), ("shed", true), ("smoke", true), ("barn", false), ("crate", false), ("skull", false), ("rifle", false)] {
+        // a find line leaves file formats to show
         let o = b.ok(&["find", q]);
-        assert_eq!(o.lines().nth(1).unwrap().contains(" only]"), only, "{q}: {o}");
+        assert!(!o.contains(" only]"), "{q}: {o}");
+        let shown = b.ok(&["show", &first(&o)[..8]]);
+        assert_eq!(shown.lines().next().unwrap().contains(" only]"), only, "{q}: {shown}");
         let k = if q == "smoke" { "vfx" } else { "model" };
-        if q != "skull" && q != "rifle" { for brief in [vec![], vec!["--brief"]] {
-            let mut v = vec!["sheet", q, "-k", k, "-n", "1", "-o", "s.png"];
-            v.extend(brief);
+        if q != "skull" && q != "rifle" {
+            let v = vec!["sheet", q, "-k", k, "-n", "1", "-o", "s.png", "--brief"];
             let o = b.ok(&v);
-            assert_eq!(o.matches("engine scene only").count() + o.matches(" only]").count(), only as usize, "{v:?}: {o}");
-        } }
+            assert_eq!(o.matches("engine scene only").count(), only as usize, "{v:?}: {o}");
+        }
     }
 }
 
@@ -868,7 +877,9 @@ fn what_belongs_together_is_linked() {
     b.put("lib/models/fort-pack/FBX/SM_Prop_Crate_01_Lid.fbx", &fixture::cube(40.0, 10.0, 40.0, 1.0, true, true));
     b.ok(&["index"]);
     let o = b.ok(&["find", "guard tower", "--with", "broken", "-k", "model"]);
+    // --with says what it filtered by, as -t and -c do
     assert!(o.contains("SM_Bld_GuardTower_01") && o.contains("has: destroyed"), "{o}");
+    assert!(!b.ok(&["find", "guard tower", "-k", "model"]).contains("has: "), "without it, has: is left to show");
     let (c, o) = b.afk(&["find", "wooden crate", "--with", "broken"]);
     assert!(c == 1 && !o.contains("SM_Prop_Crate_01"), "{o}");
     let o = b.ok(&["find", "crate", "--with", "parts"]);
@@ -1040,9 +1051,10 @@ fn a_package_is_added_found_and_got_with_only_what_it_needs() {
     assert!(first(&b.ok(&["find", "camp", "-k", "model"])).contains("Camp_01  camp  0.5x1.0x1.0m"));
     // the prefab is measured as Unity would build it, and the scene is found as a scene
     let o = b.ok(&["find", "hut", "-k", "model", "-p", "farm"]);
-    assert!(first(&o).contains("Hut  farm  0.5x1.0x1.0m") && first(&o).contains("col: 1 box") && first(&o).contains("[fbx prefab]"), "{o}");
-    assert!(first(&b.ok(&["find", "yard", "-k", "scene"])).contains("[unity only]"));
     let id = first(&o)[..8].to_string();
+    let shown = b.ok(&["show", &id]);
+    assert!(first(&o).contains("Hut  farm  0.5x1.0x1.0m") && shown.contains("col: 1 box") && shown.contains("[fbx prefab]"), "{o}{shown}");
+    assert!(b.ok(&["show", &first(&b.ok(&["find", "yard", "-k", "scene"]))[..8]]).contains("[unity only]"));
     b.ok(&["get", &id, "../got", "--for", "godot"]);
     let has = |p: &str| b.dir.join("got").join(p).is_file();
     for p in ["Prefabs/Hut.tscn", "Models/Hut.fbx", "Paint/Red.tres"] { assert!(has(p), "{p}"); }
@@ -1123,7 +1135,7 @@ fn find_with_a_sheet_says_and_draws_the_same_results() {
     args.extend(ids.iter().copied());
     let again = b.ok(&args);
     for (i, id) in ids.iter().enumerate() { assert!(again.contains(&format!("{:>3}  {id}", i + 1)), "{o}\n{again}"); }
-    assert!(again.contains(" tri"), "afk sheet alone keeps its legend: {again}");
+    assert!(again.contains("1.0x9.0x1.0m"), "afk sheet alone keeps its legend: {again}");
     // -S is short for it, -o says where
     let p = named_png(&b.ok(&["find", "crate", "-S", "-o", "c.png"]), "sheet: ");
     assert_eq!(p, b.dir.join("game/c.png"));
@@ -1912,7 +1924,8 @@ fn a_theme_is_answered_with_packs() {
     assert!(o.starts_with("# theme: cellar: 3 packs\n1  keep-pack  ") && o.lines().nth(1).unwrap().ends_with("  6 model"), "head: rank, name, counts: {o}");
     let k = under(&o, "keep-pack");
     // a design is counted once, its variants with it
-    assert!(k[0].starts_with("has: cellar 3 (") && ["Cellar_Shelf_01", "Cellar_Barrel_01", "Cellar_Door_01"].iter().all(|n| k[0].contains(n)) && !k[0].contains("Door_02"), "{o}");
+    // at most two names, then ...
+    assert!(k[0].starts_with("has: cellar 3 (") && k[0].ends_with(", ...)") && ["Cellar_Shelf_01", "Cellar_Barrel_01", "Cellar_Door_01"].iter().filter(|n| k[0].contains(*n)).count() == 2 && !k[0].contains("Door_02"), "{o}");
     assert_eq!(k[1], "holds: Props 3, Walls 2", "{o}");
     assert!(under(&o, "big-pack")[1].starts_with("holds: Crates 40, Cellar 3"), "{o}");
     // what has the word outside the packs shown, and how to find it

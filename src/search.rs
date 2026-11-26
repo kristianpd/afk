@@ -29,8 +29,9 @@ pub const STYLED: [&str; 5] = ["model", "scene", "vfx", "texture", "material"];
 pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)>, pub lent: bool, pub other: bool }
 /// `kinds`: how many designs of each kind have every word, most first. `without`: how many designs of each kind lack only that word.
 /// `looks`: asked for near some packs, how many designs with every word are in them and how many in the packs that go with them.
+/// `head`: the question's head noun, the word the thing asked for is.
 #[derive(Default)]
-pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<(String, Option<String>)>, pub slips: Vec<(String, String)>, pub designs: usize, pub kinds: Vec<(&'static str, usize)>, pub without: Vec<(&'static str, String, usize)>, pub looks: Option<[usize; 2]> }
+pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<(String, Option<String>)>, pub slips: Vec<(String, String)>, pub designs: usize, pub kinds: Vec<(&'static str, usize)>, pub without: Vec<(&'static str, String, usize)>, pub looks: Option<[usize; 2]>, pub head: Option<String> }
 /// See `Index::held_by`.
 #[derive(Default)]
 pub struct Held { pub words: Vec<String>, pub rows: HashMap<u32, bool> }
@@ -449,7 +450,7 @@ impl Index {
         // kinds to say were left out, when the question may have asked for too much
         let mut without: Vec<(&'static str, String, usize)> = without.into_iter().filter(|((k, _), _)| kind.is_none() && !matches!(*k, "texture" | "material" | "scene" | "font")).map(|((k, b), n)| (k, q[b as usize].clone(), n)).collect();
         without.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
-        Answer { hits, verdict, unknown, slips, designs, kinds, without, looks }
+        Answer { hits, verdict, unknown, slips, designs, kinds, without, looks, head: q.get(head).cloned() }
     }
     /// How near a row's packs are to those asked for: 0 theirs, 1 of the packs that go with them, `OTHER` else.
     pub fn tier(&self, r: u32, near: &HashMap<String, u8>) -> u8 {
