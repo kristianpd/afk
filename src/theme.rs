@@ -196,6 +196,7 @@ pub fn run(a: &Args, out: &mut String) -> Result<i32, String> {
             said.sort_by_key(|x| std::cmp::Reverse(x.0));
             let _ = writeln!(out, "also: {} {}  (afk find \"{}\" -k {})", KINDS[*k as usize], said.iter().map(|(n, w)| format!("{n} with {w}")).collect::<Vec<_>>().join(", "), said[0].1, KINDS[*k as usize]);
         }
+        let _ = writeln!(out, "{}", words::SCENE_NEEDS);
     }
     if !rows.iter().any(|r| !r.1.is_empty()) { return Ok(if any { 0 } else { 1 }); }
     // the drawing puts where it is above the text

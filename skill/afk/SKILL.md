@@ -22,7 +22,7 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    `afk find "table, bench, barrel, lantern" -p PACK -k model -n 4 --sheet`. Read the sheet (a role to a row,
    numbered with name and size; the list under the results says which id).
    **Only the roles the pack lacks** go to `--near PACK`: in the packs that go with it, then in packs of its style;
-   `(other style)` marks the rest. A plainer piece of the chosen pack beats a finer one of another look: one look
+   `(other style)` marks the rest; a thing named for the whole role in another look is shown after the pack's own. A plainer piece of the chosen pack beats a finer one of another look: one look
    matters more than any single piece. A role the pack names differently (a "cowboy" in a pack of Hunters and Thugs)
    gets `-- PACK has nothing called that; its characters most like ...`: try those before leaving the pack.
    **Ground, sky and animals are searched beyond the chosen pack at once** (`--near PACK`, or no pack): few packs
@@ -37,7 +37,8 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
 6. **Answer with `afk pick ROLE=ID ROLE=ID ...`** (`wall=d7037c0e`): role, id, kind, pack and the real path of
    each, and one sheet of the set side by side: look at it, swap the odd one out (colour, detail, scale) and pick
    again. `odd one out:` names a piece from another pack than the rest when theirs has its own of that name: look at
-   theirs and swap unless yours is plainly better. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy. `ROLE=none`
+   theirs and swap unless yours is plainly better. `nothing picked for:` names what a scene needs that the set lacks (animation for a character, with the library's
+   best walk-and-idle pack; sound; music): find them, or answer `ROLE=none` on purpose. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy. `ROLE=none`
    when nothing fits, rather than forcing a weak pick.
 7. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs.
 

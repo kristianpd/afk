@@ -766,6 +766,39 @@ fn odd_ones(ix: &Index, picked: &[(String, Rec)]) -> Vec<String> {
     }
     out
 }
+/// A model that moves like a person: rigged, and humanoid, of a person's size or named a character.
+fn is_character(r: &Rec) -> bool {
+    let tags: Vec<&str> = r.facts.tags.split(' ').collect();
+    r.kind == "model" && tags.contains(&"rigged") && (tags.contains(&"humanoid") || tags.contains(&"person-sized") || util::words(&r.name).iter().any(|w| words::sort_of(w) == Some("character")))
+}
+/// What a picked set lacks that a scene needs (`words::SET_NEEDS`): animation for a character, a sound for models,
+/// music; a role answered none for it counts. One line, naming the library's best humanoid walk and idle set.
+fn lacking(ix: &Index, picked: &[(String, Rec)], nones: &[String]) -> Option<String> {
+    let covers = |need: &str, role: &str| words::SET_NEEDS.iter().find(|x| x.0 == need).is_some_and(|x| util::words(role).iter().any(|w| x.1.contains(&singular(w).as_str()) || x.1.contains(&w.as_str())));
+    let said = |need: &str| nones.iter().any(|r| covers(need, r)) || picked.iter().any(|(role, _)| covers(need, role));
+    let music = |r: &Rec| r.kind == "sound" && r.paths.iter().chain(std::iter::once(&r.name)).any(|p| util::words(p).iter().any(|w| words::MUSIC.contains(&w.as_str())));
+    let mut lack: Vec<String> = Vec::new();
+    if picked.iter().any(|(_, r)| is_character(r)) && !picked.iter().any(|(_, r)| r.kind == "anim") && !said("animation") {
+        lack.push(match locomotion(ix) { Some(p) => format!("animation (humanoid walk and idle: afk find \"walk, idle\" -k anim -p {p})"), None => "animation".into() });
+    }
+    if picked.iter().any(|(_, r)| LOOKS.contains(&r.kind.as_str())) && !picked.iter().any(|(_, r)| r.kind == "sound") && !said("sound") { lack.push("sound".into()); }
+    if !picked.iter().any(|(role, r)| music(r) || covers("music", role) && r.kind == "sound") && !nones.iter().any(|r| covers("music", r)) { lack.push("music".into()); }
+    (!lack.is_empty()).then(|| format!("nothing picked for: {} (add them, or ROLE=none when the scene needs none)", lack.join(", ")))
+}
+/// The pack with the most humanoid animations of each of the first moves (`words::LOCOMOTION`), counting the fewer.
+fn locomotion(ix: &Index) -> Option<String> {
+    let groups = search::groups();
+    let mut count: HashMap<String, [usize; 2]> = HashMap::new();
+    for (k, w) in words::LOCOMOTION.iter().enumerate() {
+        for (&r, &named) in &ix.held_by(w, &groups, true).rows {
+            let bits = ix.row(r).bits;
+            // flag 21 on a clip: not known to move a person
+            if !named || KINDS[(bits & 15) as usize] != "anim" || bits >> 21 & 1 != 0 { continue; }
+            count.entry(ix.head(r).3).or_default()[k] += 1;
+        }
+    }
+    count.into_iter().filter(|x| x.1.iter().all(|n| *n > 0)).max_by_key(|x| (x.1[0].min(x.1[1]), std::cmp::Reverse(x.0.clone()))).map(|x| x.0)
+}
 fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
     let ix = Index::open()?;
     let seen = seen_recent();
@@ -806,7 +839,10 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
         for (role, r) in &picked { let _ = writeln!(out, "{role}\t{:08x}\t{}\t{}\t{}", r.id, r.kind, r.pack, path(r)); }
         for role in &nones { let _ = writeln!(out, "{role}\tnone"); }
     }
-    if !a.on("json") { for l in odd_ones(&ix, &picked) { eprintln!("{l}"); } }
+    if !a.on("json") {
+        for l in odd_ones(&ix, &picked) { eprintln!("{l}"); }
+        if let Some(l) = lacking(&ix, &picked, &nones) { eprintln!("{l}"); }
+    }
     let mut uniq = std::collections::HashSet::new();
     let recs: Vec<Rec> = picked.iter().filter(|(_, r)| uniq.insert(r.id)).map(|(_, r)| r.clone()).collect();
     if recs.iter().any(|r| PICTURED.contains(&r.kind.as_str()) || r.kind == "scene") {

@@ -18,6 +18,8 @@ pub struct Filter { pub kind: Option<String>, pub kinds: u32, pub size: Option<(
 pub const SAME: u8 = 2;
 /// Of another style than the packs asked to come first (or of none measured): last, and marked.
 pub const OTHER: u8 = 3;
+/// How many things named for the whole role, from packs of another look, are moved up to just after the packs' own.
+const LIFT: usize = 2;
 /// The kinds that have a look of their pack's: what is not of it is ordered after and marked.
 pub const STYLED: [&str; 5] = ["model", "scene", "vfx", "texture", "material"];
 /// Words in a name that say what sort of thing it is, and the sort said plainly.
@@ -239,7 +241,6 @@ impl Index {
         best.map(|b| String::from_utf8_lossy(self.term(b.2).0).into_owned())
     }
     /// The index words a question word can mean, each with how close it is.
-    fn meanings(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Vec<Mean> { self.meanings_in(w, groups, plain).0 }
     /// The same, and those of them that only end with it or have it in the middle (a clamp for a lamp).
     fn meanings_in(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> (Vec<Mean>, HashSet<usize>) {
         let mut m = alike(self, w, groups, plain);
@@ -375,6 +376,9 @@ impl Index {
                 // a word found only inside a longer one (dog in hotdog) answers after the word itself
                 let part = inner.contains(&term);
                 for (r, bits) in self.list(at, n) {
+                    // a word inside two name words joined is not in the name
+                    let bits = if part && bits & NAME != 0 && !self.one_word_has(r, w) { bits & !(NAME | HEAD) } else { bits };
+                    if bits == 0 { continue; }
                     let place = if bits & NAME != 0 { 1.0 } else if bits & SORT != 0 { IN_SORT } else if bits & (TAG | PART) != 0 { 0.65 } else if bits & FOLDER != 0 { IN_FOLDER } else if bits & SKIN != 0 { IN_SKIN } else { IN_PACK };
                     let like = (like && !sort.is_some_and(|s| s.contains(&r))) || bits == PART || part;
                     // a word like it says less than the word itself
@@ -528,6 +532,19 @@ impl Index {
         // when neither the packs nor those that go with them have it, a look further off says too little to reorder by
         // a word like it in the packs' own names (a console for a terminal) comes before the word itself elsewhere
         if looks.is_some_and(|c| c[0] + c[1] > 0) { self.by_look(&mut v, |x| x.0.max(1), |x| x.3, &tiers, |x| !called.contains(&x.3) && !(x.0 == 1 && tiers.get(&x.3) == Some(&0) && (own[x.3 as usize] | name_like[x.3 as usize]) & need == need)); }
+        // a thing named for the whole role (every word, in order) from any pack is shown, after the packs' own, when
+        // theirs has none so named: weaker names in a nearer look do not bury it
+        let role: Vec<&str> = q.iter().enumerate().filter(|(i, _)| *i < 31 && need >> i & 1 == 1).map(|(_, w)| w.as_str()).collect();
+        if looks.is_some() && role.len() >= 2 {
+            let named: Vec<usize> = (0..v.len().min(400)).filter(|i| whole(v[*i].3) && named_for(&self.name_of(v[*i].3), &role)).collect();
+            if !named.iter().any(|i| tiers.get(&v[*i].3) == Some(&0)) {
+                let lift: Vec<usize> = named.into_iter().take(LIFT).collect();
+                let rows: Vec<(u32, f32, f32, u32)> = lift.iter().map(|i| v[*i]).collect();
+                for i in lift.iter().rev() { v.remove(*i); }
+                let at = v.iter().position(|x| tiers.get(&x.3) != Some(&0)).unwrap_or(v.len());
+                for (k, x) in rows.into_iter().enumerate() { v.insert(at + k, x); }
+            }
+        }
         let designs: usize = kinds.iter().map(|k| k.1).sum();
         let top = v.iter().map(|x| x.2).fold(0.0, f32::max);
         let verdict = if designs > 0 { "strong" } else if v.first().is_some_and(|x| held[x.3 as usize] & need == need) && top >= 0.5 { "near" } else if top >= 0.5 { "fair" } else { "none" };
@@ -563,6 +580,11 @@ impl Index {
         Answer { hits, verdict, unknown, slips, designs, kinds, without, looks, head: q.get(head).cloned() }
     }
     /// How near a row's packs are to those asked for: 0 theirs, 1 of the packs that go with them, `OTHER` else.
+    /// A row's name, as written.
+    pub fn name_of(&self, r: u32) -> String { String::from_utf8_lossy(self.raw(r).split(|b| *b == b'\t').nth(2).unwrap_or(&[])).into_owned() }
+    /// Whether one word of a row's name (or the long form of a short one) has a word inside it: a word found inside
+    /// two name words joined (stall in Stairs_Tall) is in neither.
+    fn one_word_has(&self, r: u32, w: &str) -> bool { word_inside(&self.name_of(r), w) }
     pub fn tier(&self, r: u32, near: &HashMap<String, u8>) -> u8 {
         let line = self.raw(r);
         let col = |i: usize| line.split(|b| *b == b'\t').nth(i).unwrap_or(&[]);
@@ -589,12 +611,15 @@ impl Index {
     /// in what a describer wrote of them or their design, each with whether it is in its name.
     pub fn held_by(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Held {
         let mut h = Held::default();
-        for m in self.meanings(w, groups, plain).into_iter().filter(|m| m.close >= 0.6) {
+        let (means, inner) = self.meanings_in(w, groups, plain);
+        for m in means.into_iter().filter(|m| m.close >= 0.6) {
             let (t, at, n) = self.term(m.term);
+            let part = inner.contains(&m.term);
             // a word of three letters starts too many others to stand for them (lab, label)
             if w.len() < 4 && t.len() > w.len() && t.starts_with(w.as_bytes()) { continue; }
             h.words.push(String::from_utf8_lossy(t).into_owned());
             for (r, bits) in self.list(at, n) {
+                let bits = if part && bits & NAME != 0 && !self.one_word_has(r, w) { bits & !(NAME | HEAD) } else { bits };
                 if bits & (NAME | PART | FOLDER | SKIN | SORT) == 0 { continue; }
                 let e = h.rows.entry(r).or_insert(false);
                 *e |= bits & NAME != 0;
@@ -795,6 +820,22 @@ pub fn kinds() -> HashMap<String, Vec<(String, Vec<String>)>> {
     }
     m
 }
+/// Whether a name says every word of a role, in order: each a word of its own, or two of them written as one.
+fn named_for(name: &str, role: &[&str]) -> bool {
+    let n: Vec<String> = crate::util::words(name).iter().map(|w| singular(w)).collect();
+    let (mut at, mut k) = (0, 0);
+    while k < role.len() {
+        let two = role.get(k + 1).map(|b| singular(&format!("{}{b}", role[k])));
+        let Some(p) = n[at..].iter().position(|w| w == role[k] || two.as_ref() == Some(w)) else { return false };
+        k += if two.as_ref() == Some(&n[at + p]) { 2 } else { 1 };
+        at += p + 1;
+    }
+    true
+}
+/// Whether one word of a name, or the long form of a short one, has a word inside it.
+fn word_inside(name: &str, w: &str) -> bool {
+    crate::util::words(name).iter().any(|x| x.contains(w) || words::SHORT.iter().any(|(s, l)| s == x && l.contains(w)))
+}
 /// How many letters must be put in, left out, changed or swapped with the next to make one word the other.
 fn slip(a: &[u8], b: &[u8]) -> usize {
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
@@ -821,7 +862,21 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::slip;
+    use super::{named_for, slip, word_inside};
+    #[test]
+    fn a_name_is_for_the_whole_role_when_it_says_every_word_in_order() {
+        assert!(named_for("SM_Prop_Market_Stall_01", &["market", "stall"]));
+        assert!(named_for("SM_Prop_MarketStalls_02", &["market", "stall"]), "written as one, and plural");
+        assert!(named_for("SM_Prop_Market_Fruit_Stall_01", &["market", "stall"]), "a word between");
+        assert!(!named_for("SM_Prop_Stall_Market_01", &["market", "stall"]), "out of order");
+        assert!(!named_for("SM_Veh_Cart_01", &["market", "stall"]));
+    }
+    #[test]
+    fn a_word_inside_a_name_stays_inside_one_of_its_words() {
+        assert!(!word_inside("SM_Bld_House_Stairs_Tall_01", "stall"), "stairs and tall joined hold no stall");
+        assert!(word_inside("SM_Prop_Cart_HotDog", "dog"));
+        assert!(word_inside("SM_Prop_Bookstall_01", "stall"));
+    }
     #[test]
     fn slips() {
         for (a, b, n) in [("tresure", "treasure", 1), ("barell", "barrel", 2), ("craet", "crate", 1), ("crate", "crate", 0), ("", "abc", 3), ("sword", "words", 2)] { assert_eq!(slip(a.as_bytes(), b.as_bytes()), n, "{a} {b}"); }

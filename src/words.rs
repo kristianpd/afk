@@ -66,6 +66,17 @@ pub const STING_WORDS: &[&str] = &["sting", "stinger", "jingle", "fanfare", "flo
 /// A sound shorter than this, asked for as music, is a sting or a jingle rather than a track: it goes below the tracks and is marked.
 pub const STING_SECS: f32 = 15.0;
 
+/// What every scene needs beside what its idea names, said under a theme: pickers skip these.
+pub const SCENE_NEEDS: &str = "a scene also needs: ground, sky or light, ambience, music, footsteps, HUD (bars, buttons), and animations for every character";
+/// What a picked set is said to lack when it has none, and the words in a role (or a role answered none) that cover each.
+pub const SET_NEEDS: &[(&str, &[&str])] = &[
+    ("animation", &["animation", "anim", "walk", "idle", "run", "locomotion", "move", "moves"]),
+    ("sound", &["sound", "sfx", "audio", "footstep", "footsteps", "ambience", "ambiance", "swing", "impact", "hit"]),
+    ("music", &["music", "soundtrack", "bgm", "song", "track", "theme", "score"]),
+];
+/// The moves a character's set of animations starts with, to name the library's best one.
+pub const LOCOMOTION: [&str; 2] = ["walk", "idle"];
+
 /// Real sizes of common things, a line each: the words that name it, then the usual range of its longest side in metres.
 /// A model named for one of them and several times off is said to be (`real::fit`).
 pub const REAL_SIZE: &[&str] = &[

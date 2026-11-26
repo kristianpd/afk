@@ -2125,7 +2125,9 @@ fn a_theme_row_is_biggest_first_and_needs_three_things() {
 }
 /// An index of made-up cubes, a pack at a time: (pack, models, triangles, tags, packs it shares its files with), rebuilt
 /// into a library; then labels.
-fn styled_library(b: &Box_, packs: &[(&str, usize, u32, &str, &str)], labels: &[(&str, &str)]) {
+fn styled_library(b: &Box_, packs: &[(&str, usize, u32, &str, &str)], labels: &[(&str, &str)]) { styled_library_with(b, packs, labels, &[]); }
+type Extra<'a> = (&'a str, &'a str, &'a str, u32, &'a str);
+fn styled_library_with(b: &Box_, packs: &[(&str, usize, u32, &str, &str)], labels: &[(&str, &str)], extra: &[Extra]) {
     let head = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint\tparts\tbeside\tkin";
     let mut t = format!("#{head}\n");
     let mut id = 0x1000u32;
@@ -2138,6 +2140,12 @@ fn styled_library(b: &Box_, packs: &[(&str, usize, u32, &str, &str)], labels: &[
             let size = if kind == "sound" { "\t\t".to_string() } else { "3.00\t3.00\t3.00".into() };
             t.push_str(&format!("{id:08x}\t{kind}\t{name}\t{pack}\t{size}\t{}\t\t\t\t\t\t{}\t\t\t{}\tlib\t\tlib/{pack}/{name}.fbx\t{}\t\t\t\t\n", if *tris > 0 { tris.to_string() } else { String::new() }, if kind == "sound" { "wav" } else { "fbx" }, if i < 10 { *also } else { "" }, if kind == "sound" { "" } else { *tags }));
         }
+    }
+    // rows of their own: kind, name, pack, triangles, tags
+    for (kind, name, pack, tris, tags) in extra {
+        id += 1;
+        let size = if *kind == "model" { "3.00\t3.00\t3.00" } else { "\t\t" };
+        t.push_str(&format!("{id:08x}\t{kind}\t{name}\t{pack}\t{size}\t{}\t\t\t\t\t\t\t\t\t\tlib\t\tlib/{pack}/{name}.fbx\t{tags}\t\t\t\t\n", if *tris > 0 { tris.to_string() } else { String::new() }));
     }
     std::fs::create_dir_all(b.dir.join("home")).unwrap();
     std::fs::write(b.dir.join("home/index.tsv"), t).unwrap();
@@ -2590,4 +2598,59 @@ fn asked_for_music_a_sting_goes_below_the_tracks_and_is_marked() {
     // asked for a jingle, the short piece is what is meant
     let o = b.ok(&["find", "victory jingle", "-k", "sound", "-n", "4"]);
     assert!(top(&o).contains("victory_jingle_01") && !o.contains("(sting"), "{o}");
+}
+
+#[test]
+fn a_thing_named_for_the_whole_role_is_shown_from_any_pack_after_the_chosen_packs_own() {
+    let b = Box_::new("wholerole");
+    let mut extra: Vec<Extra> = vec![("model", "SM_Prop_Stall_Market_Sign_01", "town", 300, "flat-coloured vivid"), ("model", "SM_Prop_Market_Stall_01", "keep", 6000, "detailed muted dark")];
+    let names: Vec<String> = (0..6).map(|i| format!("SM_Prop_Stall_Market_Crate_{i:02}_Kind{}", (b'A' + i as u8) as char)).collect();
+    for n in &names { extra.push(("model", n.as_str(), "shops", 310, "flat-coloured vivid")); }
+    // the town, eight of its look, and a keep of another
+    let yards: Vec<String> = (0..8).map(|i| format!("yard-{i}")).collect();
+    let mut packs: Vec<(&str, usize, u32, &str, &str)> = vec![("town", 40, 300, "flat-coloured vivid", ""), ("shops", 40, 310, "flat-coloured vivid", ""), ("keep", 40, 6000, "detailed muted dark", "")];
+    packs.extend(yards.iter().enumerate().map(|(i, y)| (y.as_str(), 40, 320 + 10 * i as u32, "flat-coloured vivid", "")));
+    styled_library_with(&b, &packs, &[], &extra);
+    let o = b.ok(&["find", "market stall", "--near", "town", "-k", "model", "-n", "3"]);
+    let lines: Vec<&str> = o.lines().skip(1).filter(|l| !l.starts_with(' ')).collect();
+    assert!(lines[0].contains("SM_Prop_Stall_Market_Sign_01"), "the chosen pack first: {o}");
+    assert!(lines.iter().any(|l| l.contains("SM_Prop_Market_Stall_01") && l.ends_with("(other style)")), "named for both words in order, from another look, shown and marked: {o}");
+}
+
+#[test]
+fn a_word_found_inside_a_name_stays_inside_one_of_its_words() {
+    let b = Box_::new("oneword");
+    styled_library_with(&b, &[("town", 5, 300, "flat-coloured", "")], &[], &[("model", "SM_Bld_House_Stairs_Tall_01", "town", 300, ""), ("model", "SM_Prop_Bookstall_01", "town", 300, "")]);
+    let o = b.afk(&["find", "stall", "-n", "9"]).1;
+    assert!(o.contains("SM_Prop_Bookstall_01") && o.contains("(stall: part of bookstall)"), "{o}");
+    assert!(!o.contains("Stairs_Tall"), "stairs and tall joined hold no stall: {o}");
+}
+
+#[test]
+fn a_theme_says_what_every_scene_also_needs() {
+    let b = Box_::new("needs");
+    styled_library_with(&b, &[("town", 5, 300, "flat-coloured", "")], &[], &[("model", "SM_Prop_Market_Stall_01", "town", 300, "")]);
+    let o = b.ok(&["theme", "market", "--no-sheet"]);
+    assert!(o.contains("\na scene also needs: ground, sky or light, ambience, music, footsteps, HUD (bars, buttons), and animations for every character\n"), "{o}");
+}
+
+#[test]
+fn a_pick_says_what_the_set_lacks_and_the_best_walk_and_idle_set() {
+    let b = Box_::new("lacks");
+    let extra: Vec<Extra> = vec![("model", "SM_Chr_Hero_01", "town", 3000, "rigged humanoid person-sized"), ("model", "SM_Prop_Barrel_01", "town", 300, ""),
+        ("anim", "A_Walk_01", "moves", 0, "humanoid"), ("anim", "A_Idle_01", "moves", 0, "humanoid"), ("anim", "A_Walk_02", "moves", 0, "humanoid"),
+        ("anim", "A_Walk_03", "walks", 0, "humanoid"), ("anim", "A_Walk_04", "walks", 0, "humanoid"), ("anim", "A_Idle_Fly_01", "birds", 0, ""), ("anim", "A_Walk_Fly_01", "birds", 0, "")];
+    styled_library_with(&b, &[("town", 5, 300, "flat-coloured", "")], &[], &extra);
+    let seen = b.dir.join("seen.tsv");
+    let id = |n: &str| b.ok(&["show", n]).split_whitespace().next().unwrap().to_string();
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let ids: Vec<String> = ["SM_Chr_Hero_01", "SM_Prop_Barrel_01", "A_Walk_01"].iter().map(|n| id(n)).collect();
+    std::fs::write(&seen, ids.iter().map(|i| format!("{t}\t{i}\ttown\n")).collect::<String>()).unwrap();
+    let env = [("AFK_SEEN", seen.to_str().unwrap())];
+    let lack = |args: &[&str]| { let (c, o, e) = split(&b, args, &env); assert_eq!(c, 0, "{o}{e}"); e.lines().find(|l| l.starts_with("nothing picked for: ")).map(String::from) };
+    let l = lack(&["pick", &format!("hero={}", ids[0])]).expect("a character alone lacks much");
+    assert!(l.starts_with("nothing picked for: animation (humanoid walk and idle: afk find \"walk, idle\" -k anim -p moves), sound, music"), "the pack with both moves of a person: {l}");
+    let l = lack(&["pick", &format!("barrel={}", ids[1])]).expect("a prop lacks sound and music");
+    assert!(l.starts_with("nothing picked for: sound, music "), "no character, no animation asked: {l}");
+    assert_eq!(lack(&["pick", &format!("hero={}", ids[0]), &format!("walk={}", ids[2]), "sound=none", "music=none"]), None, "each had or said none on purpose");
 }
