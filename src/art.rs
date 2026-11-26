@@ -407,9 +407,11 @@ fn behind(p: &Pic) -> Px {
     BACKS.into_iter().max_by_key(|c| { let mut d: Vec<u8> = l.iter().map(|v| v.abs_diff(c[1])).collect(); d.sort_unstable(); d.get(d.len() / 5).copied().unwrap_or(0) }).unwrap_or(BACKS[0])
 }
 const BACKS: [Px; 3] = [[38, 42, 46, 255], [112, 116, 112, 255], [224, 224, 220, 255]];
-/// How many tiles make a sheet no reader has to shrink: about 1560 a side.
-pub fn page(cell: usize) -> (usize, usize) { ((PAGE / (cell + GAP)).max(1), (PAGE / (cell + TOP + NAME + GAP)).max(1)) }
-const PAGE: usize = 1560;
+/// What a reader sees without shrinking it: at most this long a side, at most this many pixels.
+const LONG: usize = 1568;
+const SEEN: usize = 1_150_000;
+/// Pictures are made smaller to fit one sheet down to this; below it they go on more sheets.
+const SMALLEST: usize = 140;
 const GAP: usize = 6;
 /// Above a picture its number and size, under it its name, above a question's first row the question.
 const TOP: usize = 18;
@@ -434,14 +436,45 @@ fn layout(n: usize, groups: &[(usize, String)], cell: usize, cols: usize) -> Lay
     }
     (at, labels, if n == 0 { GAP } else { y + row })
 }
-/// How many of these tiles fit on one sheet: a question starts a row, under its label.
-pub fn fits(n: usize, groups: &[(usize, String)], cell: usize) -> usize {
-    let (cols, rows) = page(cell);
-    let most = GAP + rows * (cell + TOP + NAME + GAP);
-    (1..=n).rev().find(|k| layout(*k, groups, cell, cols).2 <= most).unwrap_or(n.min(1))
+/// The columns `n` tiles fit in at `cell`, within what a reader sees unshrunk, the smallest picture of them; none if no number does.
+fn columns(n: usize, groups: &[(usize, String)], cell: usize) -> Option<usize> {
+    (1..=n.min((LONG - GAP) / (cell + GAP)).max(1)).filter_map(|c| {
+        let (w, h) = (c * (cell + GAP) + GAP, layout(n, groups, cell, c).2);
+        (w <= LONG && h <= LONG && w * h <= SEEN).then_some((w * h, c))
+    }).min().map(|x| x.1)
+}
+/// One sheet: the tiles from `start` to `end`, in `cols` columns, and the questions that start in it (or go on in it), counted from its first tile.
+pub struct Page { pub start: usize, pub end: usize, pub cols: usize, pub groups: Vec<(usize, String)> }
+/// How `n` tiles are drawn so every one is seen: the cell size, and the sheets. On one sheet if the cells can shrink to fit,
+/// down to 140 (or the asked size, if smaller); else on as many sheets of that size as it takes.
+pub fn plan(n: usize, groups: &[(usize, String)], cell: usize) -> (usize, Vec<Page>) {
+    let least = cell.min(SMALLEST);
+    let mut c = cell;
+    loop {
+        if let Some(cols) = columns(n, groups, c) { return (c, vec![Page { start: 0, end: n, cols, groups: groups.to_vec() }]); }
+        if c == least { break; }
+        c = (c * 9 / 10).max(least);
+    }
+    let mut pages = Vec::new();
+    let mut start = 0;
+    while start < n {
+        // the questions as this sheet sees them: one already begun is labelled again at its top
+        let mine = |end: usize| -> Vec<(usize, String)> {
+            let mut g: Vec<(usize, String)> = groups.iter().filter(|g| g.0 > start && g.0 < end).map(|g| (g.0 - start, g.1.clone())).collect();
+            if let Some(q) = groups.iter().rev().find(|g| g.0 <= start) { g.insert(0, (0, q.1.clone())); }
+            g
+        };
+        // as many as fit, and one always
+        let (mut end, mut cols) = (start + 1, columns(1, &mine(start + 1), c).unwrap_or(1));
+        while end < n { match columns(end + 1 - start, &mine(end + 1), c) { Some(k) => { end += 1; cols = k; } None => break } }
+        pages.push(Page { start, end, cols, groups: mine(end) });
+        start = end;
+    }
+    (c, pages)
 }
 /// Numbered tiles on one picture, with each one's name and size. Labels are black on white, which reads right at the smallest size. `back` is a plain colour, or a picture each tile is drawn over.
-pub fn sheet(tiles: &[Tile], groups: &[(usize, String)], cell: usize, cols: usize, back: &Back) -> Pic {
+/// `first`: the number of the first tile.
+pub fn sheet(tiles: &[Tile], groups: &[(usize, String)], cell: usize, cols: usize, first: usize, back: &Back) -> Pic {
     let gap = GAP;
     let cols = cols.min(tiles.len()).max(1);
     let (at, labels, h) = layout(tiles.len(), groups, cell, cols);
@@ -460,7 +493,7 @@ pub fn sheet(tiles: &[Tile], groups: &[(usize, String)], cell: usize, cols: usiz
             Back::Check => for j in 0..cell { for k in 0..cell { let c = if (j / 12 + k / 12) % 2 == 0 { 70 } else { 110 }; o.px[(y + strip + j) * o.w + x + k] = [c, c, c, 255]; } },
             Back::Pic(b) => for j in 0..cell { for k in 0..cell { let q = b.px[(j + b.h.saturating_sub(cell) / 2) % b.h * b.w + (k + b.w.saturating_sub(cell) / 2) % b.w]; o.px[(y + strip + j) * o.w + x + k] = [q[0], q[1], q[2], 255]; } },
         }
-        let n = (i + 1).to_string();
+        let n = (first + i).to_string();
         write(&mut o, x + 2, y + 2, &n, 2, black);
         // the size at the right: large if there is room beside the number, else small, else not at all
         let room = cell.saturating_sub(wide(&n, 2) + 8);
@@ -574,7 +607,7 @@ mod tests {
     #[test]
     fn sheets_hold_every_tile() {
         let t: Vec<Tile> = (0..5).map(|i| Tile { name: format!("T{i}"), size: String::new(), pic: if i == 3 { None } else { Some(panel()) }, as_is: false }).collect();
-        let s = sheet(&t, &[], 100, 3, &Back::Plain([0, 0, 0, 255]));
+        let s = sheet(&t, &[], 100, 3, 1, &Back::Plain([0, 0, 0, 255]));
         let row = 100 + TOP + NAME + GAP;
         assert_eq!((s.w, s.h), (3 * 106 + 6, 2 * row + 6));
         // the middle of the first tile is the white panel, of the fourth (no picture) the back
@@ -585,7 +618,7 @@ mod tests {
     #[test]
     fn tiles_say_their_name_and_size() {
         let t = |name: &str, size: &str| Tile { name: name.into(), size: size.into(), pic: None, as_is: false };
-        let s = sheet(&[t("Tent", "3.2m"), t("", "")], &[], 100, 2, &Back::Plain([255, 255, 255, 255]));
+        let s = sheet(&[t("Tent", "3.2m"), t("", "")], &[], 100, 2, 1, &Back::Plain([255, 255, 255, 255]));
         // the name under the picture, the size at the right above it; a tile with neither has only its number
         assert!(ink(&s, 6, 6 + TOP + 100, 100, NAME) > 20);
         assert!(ink(&s, 6 + 50, 6, 50, TOP) > 20);
@@ -601,7 +634,7 @@ mod tests {
     fn each_question_starts_a_row_under_its_label() {
         let t = || Tile { name: "x".into(), size: String::new(), pic: None, as_is: false };
         let g = vec![(0, "tent".to_string()), (2, "campfire".to_string())];
-        let s = sheet(&(0..3).map(|_| t()).collect::<Vec<_>>(), &g, 100, 9, &Back::Plain([0, 0, 0, 255]));
+        let s = sheet(&(0..3).map(|_| t()).collect::<Vec<_>>(), &g, 100, 9, 1, &Back::Plain([0, 0, 0, 255]));
         let row = 100 + TOP + NAME + GAP;
         // two rows of tiles, each under a label band, though all three would fit on one
         assert_eq!((s.w, s.h), (3 * 106 + 6, 6 + 2 * (BAND + row)));
@@ -609,10 +642,30 @@ mod tests {
         // the third tile is first in the second row
         assert_eq!(s.px[(6 + 2 * BAND + row + TOP + 50) * s.w + 56], [0, 0, 0, 255]);
         assert_eq!(s.px[(6 + BAND + TOP + 50) * s.w + 106 + 106 + 56], [255, 255, 255, 255]);
-        // what fits on a page counts the labels
-        let (c, r) = page(160);
-        assert_eq!(fits(1000, &[], 160), c * r);
-        assert!(fits(1000, &[(0, "a".into()), (1, "b".into())], 160) < c * r);
+    }
+    #[test]
+    fn every_tile_is_on_a_sheet_a_reader_sees_whole() {
+        let q = |v: &[usize]| v.iter().map(|i| (*i, format!("q{i}"))).collect::<Vec<(usize, String)>>();
+        for (n, groups, cell) in [(36, q(&[]), 256), (9, q(&[]), 512), (5, q(&[0, 2]), 160), (400, q(&[]), 160), (120, q(&[0, 30, 31, 90]), 300), (3, q(&[]), 48), (1, q(&[0]), 512)] {
+            let (c, pages) = plan(n, &groups, cell);
+            assert!(c <= cell && c >= cell.min(SMALLEST), "{n} at {cell}: {c}");
+            // one after the other, none left out, none twice
+            assert_eq!((pages[0].start, pages.last().unwrap().end), (0, n));
+            assert!(pages.windows(2).all(|w| w[0].end == w[1].start && w[0].start < w[0].end));
+            for p in &pages {
+                let s = sheet(&(p.start..p.end).map(|_| Tile { name: "x".into(), size: String::new(), pic: None, as_is: false }).collect::<Vec<_>>(), &p.groups, c, p.cols, p.start + 1, &Back::Auto);
+                assert!(s.w <= LONG && s.h <= LONG && s.w * s.h <= SEEN, "{n} at {cell}: {}x{}", s.w, s.h);
+                if !groups.is_empty() { assert_eq!(p.groups[0].0, 0, "a sheet starts under a label"); }
+            }
+            // few enough to shrink onto one sheet, they are
+            if n <= 36 { assert_eq!(pages.len(), 1, "{n} at {cell}"); }
+        }
+        // shrunk no further than 140: more go on more sheets
+        let (c, pages) = plan(400, &[], 160);
+        assert_eq!((c, pages.len() > 1), (SMALLEST, true));
+        // 36 large pictures shrink to fit, and use the width
+        let (c, pages) = plan(36, &[], 256);
+        assert!(c >= SMALLEST && pages[0].cols >= 6, "{c} {}", pages[0].cols);
     }
     #[test]
     fn each_tile_stands_out_from_its_back() {
@@ -622,9 +675,8 @@ mod tests {
         let mut car = of([250, 250, 250, 255]);
         car.fill(10, 22, 20, 8, [20, 20, 20, 255]);
         assert_eq!(behind(&car), BACKS[1]);
-        let s = sheet(&[Tile { name: String::new(), size: String::new(), pic: Some(of([10, 10, 10, 255])), as_is: false }], &[], 100, 1, &Back::Auto);
+        let s = sheet(&[Tile { name: String::new(), size: String::new(), pic: Some(of([10, 10, 10, 255])), as_is: false }], &[], 100, 1, 1, &Back::Auto);
         assert_eq!((s.px[0], s.px[30 * s.w + 10]), ([255, 255, 255, 255], BACKS[2]));
-        for cell in [48, 160, 512] { let (c, r) = page(cell); assert!(c * (cell + 6) + 6 <= 1568 && r * (cell + TOP + NAME + GAP) + 6 <= 1568); }
     }
     #[test]
     fn an_uneven_frame_has_a_hole_and_borders_to_check() {

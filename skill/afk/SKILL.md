@@ -13,7 +13,8 @@ It cannot know style or mood. You judge those, and only pictures show them.
 1. **Ask all the roles at once and look at once.** Two or three words a role, each in quotes:
    `afk find "army tent" "camp fire" "bed roll" "oil lantern" -k model -n 6 --sheet`
    One call prints the text results and draws them on one sheet, a role to a row, each picture numbered
-   with its name and size; the last line, `sheet: PATH`, is the picture. Read it.
+   with its name and size; the `sheet: PATH` line at the end is the picture. Read it. Too many for one
+   picture go on several, each `sheet:` line saying which numbers it holds; read them all.
    Single words in a row (`"tent" "lantern"`) are read as one question; give each role two words, or use
    `afk sheet "tent" "lantern"`, which takes every word as its own question.
    Synonyms are already covered. Try other words only when a role finds nothing or only near misses

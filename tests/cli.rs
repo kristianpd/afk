@@ -1201,3 +1201,42 @@ fn paths_are_one_line_a_result() {
     check(&b.ok(&["find", "guard tower", "crate", "-n", "1", "--paths"]), &[&tower, &crate_]);
     check(&b.ok(&["sheet", &tower, &crate_, "--paths"]), &[&tower, &crate_]);
 }
+
+#[test]
+fn every_numbered_picture_is_on_a_sheet() {
+    let b = Box_::new("pages");
+    let word = |mut i: usize| { let mut w = String::new(); for _ in 0..3 { w.push((b'a' + (i % 26) as u8) as char); i /= 26; } w };
+    for i in 0..90 { b.put(&format!("lib/ui/many-pack/Set/ICON_{}.png", word(i * 7)), &fixture::frame_png(16, 16, 1 + i as u32 % 5)); }
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let ids: Vec<String> = b.ok(&["sheet", "-p", "many", "--brief"]).lines().filter(|l| l.starts_with(' ')).filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect();
+    assert!(ids.len() >= 60, "{ids:?}");
+    // the numbers the text gives and the numbers the sheets hold are the same, and all of them
+    let drawn = |args: &[&str]| -> (usize, Vec<PathBuf>) {
+        let o = b.ok(args);
+        let listed: Vec<usize> = o.lines().filter(|l| l.starts_with(' ')).filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect();
+        let (mut held, mut files) = (Vec::new(), Vec::new());
+        for l in o.lines().filter_map(|l| l.strip_prefix("wrote ")) {
+            let (f, range) = match l.split_once("  ") { Some((f, r)) => (f, Some(r)), None => (l, None) };
+            let png = std::fs::read(f).unwrap();
+            let (w, h) = (u32::from_be_bytes(png[16..20].try_into().unwrap()) as usize, u32::from_be_bytes(png[20..24].try_into().unwrap()) as usize);
+            assert!(w <= 1568 && h <= 1568 && w * h <= 1_150_000, "{f}: {w}x{h}");
+            match range { Some(r) => { let (x, y) = r.split_once('-').unwrap(); held.extend(x.parse::<usize>().unwrap()..=y.parse().unwrap()); } None => held.extend(1..=listed.len()) }
+            files.push(PathBuf::from(f));
+        }
+        assert_eq!(listed, (1..=listed.len()).collect::<Vec<_>>(), "{o}");
+        assert_eq!(held, listed, "every numbered picture is on a sheet: {o}");
+        assert!(!o.contains("more than fit"), "{o}");
+        (listed.len(), files)
+    };
+    let of = |head: &[&'static str], n: usize| -> Vec<String> { head.iter().map(|s| s.to_string()).chain(ids[..n].iter().cloned()).collect() };
+    let run = |v: Vec<String>| drawn(&v.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+    // large ones shrink onto one sheet
+    let (n, files) = run(of(&["sheet", "--cell", "256", "--brief"], 36));
+    assert_eq!((n, files.len()), (36, 1));
+    let (n, files) = run(of(&["sheet", "--cell", "512", "--brief", "-o", "nine.png"], 9));
+    assert_eq!((n, files.len()), (9, 1));
+    // too many to shrink: more sheets, and -o numbers them
+    let (n, files) = run(of(&["sheet", "--brief", "-o", "many.png"], 60));
+    assert!(n == 60 && files.len() > 1 && files[0].ends_with("game/many-1.png"), "{files:?}");
+}

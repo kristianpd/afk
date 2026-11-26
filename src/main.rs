@@ -57,7 +57,8 @@ const REST: &str = "  afk find \"guard tower\" \"sandbag wall\"   search; each q
   afk packs [WORDS]       the packs, what is in them, their labels
   afk list PACK [WORDS]   what a pack holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on)
   afk sheet ID|\"QUESTION\"...   numbered pictures of sprites, textures, materials, models and sounds, and what each is like
-      -o FILE.png  where (else a new file in the temp folder; the last line says which)     --paths  as find --paths
+      -o FILE.png  where (else new files in the temp folder); too many to see at once go on more sheets, each saying its numbers
+      --paths  as find --paths
       -p PACK     everything in a pack (--from N, as its last line says, for the next page)     --variants  every variant of what is found
       --on auto|dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question
@@ -546,10 +547,17 @@ fn tile(r: &Rec, c: &Cache, side: usize, cut: bool) -> Result<(art::Pic, String)
     Ok((match art::ready(&p, side, None) { Some((q, _)) if cut => q, _ => p.shrunk(side) }, t))
 }
 /// Where a sheet goes: `-o`, else a new file in the temp folder that nothing else has.
-fn sheet_file(a: &Args) -> Result<PathBuf, String> {
-    if let Some(o) = a.get("out") { return std::path::absolute(o).map_err(|e| format!("{o}: {e}")); }
+/// `k` sheets: `-o FILE.png` gives FILE-1.png, FILE-2.png...
+fn sheet_files(a: &Args, k: usize) -> Result<Vec<PathBuf>, String> {
+    if let Some(o) = a.get("out") {
+        let p = std::path::absolute(o).map_err(|e| format!("{o}: {e}"))?;
+        if k == 1 { return Ok(vec![p]); }
+        let (stem, ext) = (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or("png".into()));
+        return Ok((1..=k).map(|i| p.with_file_name(format!("{stem}-{i}.{ext}"))).collect());
+    }
     let dir = std::env::temp_dir();
-    fresh(&std::path::absolute(&dir).unwrap_or(dir))
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    (0..k).map(|_| fresh(&dir)).collect()
 }
 /// A file in `dir` made new for this sheet, never one that is there.
 fn fresh(dir: &Path) -> Result<PathBuf, String> {
@@ -582,9 +590,9 @@ fn path_line(i: usize, r: &Rec) -> String { format!("{}\t{:08x}\t{}\n", i + 1, r
 /// `sides`: the size each is used at, so a board shows it no bigger than the game would. `groups`: the tile each question starts at, and the question.
 /// `say` leads the line that names the file.
 fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, String)], say: &str, out: &mut String) -> Result<(), String> {
-    let cell = cell(a)?;
+    let (cell, pages) = art::plan(recs.len(), groups, cell(a)?);
     let back = art::back(a.get("on").unwrap_or(if sides.is_empty() { "auto" } else { "dark" }))?;
-    let file = sheet_file(a)?;
+    let files = sheet_files(a, pages.len())?;
     let c = textures(ix, recs);
     let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
     // reading large pictures takes memory, so only a few at a time
@@ -602,12 +610,16 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, S
         let used = sides.get(i).copied().unwrap_or(0);
         tiles.push(art::Tile { name: short(r), size: tile_size(r), pic: if used > 0 { p.map(|p| p.shrunk(used)) } else { p }, as_is: used > 0 });
     }
-    let cols = art::page(cell).0;
-    std::fs::write(&file, art::encode(&art::sheet(&tiles, groups, cell, cols, &back))).map_err(|e| format!("{}: {e}", file.display()))?;
-    let _ = writeln!(out, "{say} {}", file.display());
+    // every one is on a sheet, and each sheet says which numbers it holds
+    if pages.len() > 1 { let _ = writeln!(out, "{} pictures on {} sheets:", recs.len(), pages.len()); }
+    for (p, file) in pages.iter().zip(&files) {
+        std::fs::write(file, art::encode(&art::sheet(&tiles[p.start..p.end], &p.groups, cell, p.cols, p.start + 1, &back))).map_err(|e| format!("{}: {e}", file.display()))?;
+        if pages.len() > 1 { let _ = writeln!(out, "{say} {}  {}-{}", file.display(), p.start + 1, p.end); } else { let _ = writeln!(out, "{say} {}", file.display()); }
+    }
     Ok(())
 }
 /// A sheet of these, a question to a row or more: the same asset only once, from `--from`, as many as fit.
+const MOST_SHEETS: usize = 4;
 fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, say: &str, out: &mut String) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     let labelled = asked_for.len() > 1;
@@ -618,12 +630,14 @@ fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, sa
     for (i, (g, _)) in flat.iter().enumerate() {
         if labelled && (i == 0 || flat[i - 1].0 != *g) { groups.push((i, asked_for[*g].0.clone().unwrap_or("these".into()))); }
     }
-    let fit = art::fits(flat.len(), &groups, cell(a)?);
+    // a whole pack is shown a few sheets at a time
+    let pages = art::plan(flat.len(), &groups, cell(a)?).1;
+    let fit = pages.get(MOST_SHEETS - 1).map(|p| p.end).unwrap_or(flat.len());
     groups.retain(|g| g.0 < fit);
     let left = flat.len().saturating_sub(fit);
     let recs: Vec<Rec> = flat.iter().take(fit).map(|(_, r)| asked(a, ix.rec(*r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
-    if left > 0 { let _ = writeln!(out, "{left} more than fit on one sheet: --from {} for the next", from(a)? + fit + 1); }
+    if left > 0 { let _ = writeln!(out, "{left} more than fit on {MOST_SHEETS} sheets: --from {} for the next", from(a)? + fit + 1); }
     draw(a, ix, &recs, &[], &groups, say, out)
 }
 /// How many `--from` skips.
