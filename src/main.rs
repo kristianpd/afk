@@ -697,11 +697,11 @@ fn describe_cmd(a: &Args, out: &mut String) -> Result<i32, String> {
                 };
                 match why {
                     Ok((x, w)) => { all.insert(x, w); stored += 1; }
-                    Err(e) => { bad += 1; let _ = writeln!(out, "line {}: {e}; skipped", n + 1); }
+                    Err(e) => { bad += 1; if bad <= 10 { let _ = writeln!(out, "line {}: {e}; skipped", n + 1); } }
                 }
             }
             if stored > 0 { describe::save(&ix, by, &all)?; }
-            let _ = writeln!(out, "stored {stored} by {by} ({} in all){}", all.len(), if bad > 0 { format!(", {bad} bad lines skipped") } else { String::new() });
+            let _ = writeln!(out, "stored {stored} by {by} ({} in all){}", all.len(), if bad > 0 { format!(", {bad} bad lines skipped{}", if bad > 10 { " (the first 10 shown)" } else { "" }) } else { String::new() });
             if bad > 0 { return Ok(1); }
         }
         o => return Err(format!("no describe {o}: describe todo, add or help")),

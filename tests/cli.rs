@@ -1313,6 +1313,12 @@ fn describe_add_keeps_good_lines_and_says_the_bad() {
     let t = std::fs::read_to_string(&f).unwrap();
     assert!(t.contains("wooden lookout") && !t.contains("stone") && t.lines().count() == 2, "{t}");
     assert!(b.ok(&["show", &tower]).contains("  is: what: wooden lookout"));
+    // many bad lines: the first ten are named, the rest only counted
+    let many: String = (0..25).map(|i| format!("{:08x}\tword\n", i + 1)).collect();
+    let (c, o) = b.fed(&["describe", "add", "-", "--by", "mine"], &many);
+    assert_eq!(c, 1, "{o}");
+    assert_eq!(o.matches("; skipped").count(), 10, "{o}");
+    assert!(o.contains("25 bad lines skipped (the first 10 shown)"), "{o}");
     // a name that could leave the folder is refused
     assert_eq!(b.fed(&["describe", "add", "-", "--by", "../x"], "").0, 2);
     assert!(b.ok(&["describe", "help"]).contains("what: <plain noun phrase, the thing as a player would name it>; also: <2-4 other words people search for>; use: <its role: wall piece, floor tile, door, prop, hero weapon, enemy, decoration, effect...>; style: <genre/era: medieval fantasy, pirate, gothic horror, sci-fi...>; mood: <1-2 words, or ->; look: <material and condition: mossy stone, rusty iron, clean wood>"));
