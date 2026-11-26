@@ -2271,3 +2271,11 @@ fn a_pack_with_few_look_alikes_leans_on_its_labels() {
     styled_library(&b, &packs, &[("realm", "pirate harbour ships"), ("isle", "pirate harbour ships")]);
     assert_eq!(goes(&b.ok(&["packs", "realm"]))[0], "isle");
 }
+#[test]
+fn pick_splits_pairs_handed_over_as_one_word() {
+    let b = Box_::new("pickone");
+    b.library();
+    let (c, o, e) = split(&b, &["pick", "hit=rifle_shot_far far=rifle_shot_far", "--json"], &[]);
+    assert_eq!(c, 0, "{e}");
+    assert!(o.contains("\"role\":\"hit\"") && o.contains("\"role\":\"far\""), "{o}");
+}

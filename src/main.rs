@@ -697,7 +697,9 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
     let ix = Index::open()?;
     let seen = seen_recent();
     let (mut bad, mut picks): (Vec<String>, Vec<(String, Rec)>) = (Vec::new(), Vec::new());
-    for w in &a.words {
+    // a shell that does not split a variable hands every pair over as one word: split it here
+    let words: Vec<String> = a.words.iter().flat_map(|w| if w.contains(char::is_whitespace) && w.split_whitespace().all(|t| t.contains('=')) { w.split_whitespace().map(String::from).collect() } else { vec![w.clone()] }).collect();
+    for w in &words {
         let (role, name) = match w.split_once('=') { Some((r, n)) if !r.is_empty() && !n.is_empty() && !r.contains(char::is_whitespace) => (r.to_string(), n), _ => ("-".to_string(), w.as_str()) };
         match named(a, &ix, name) { Ok(r) => picks.push((role, ix.rec(r))), Err(e) => bad.push(format!("{w}: {e}")) }
     }
