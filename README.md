@@ -148,7 +148,7 @@ Libraries: a commercial library of about 170 low-poly packs (~100k assets), and 
 | storing 100k descriptions | 2 s |
 | indexing the 34k-asset test library, facts cached | 16 s |
 
-**Rankers.** `AFK_RANK=bm25` swaps the hand-tuned ranker for BM25 over weighted fields (name, folder, pack, a describer's words), to compare the two with `afk score`.
+**Rankers.** Results are ranked by BM25 over weighted fields (name, folder, pack, a describer's words; the describer's words stand in for the name where it lacks one), with the question's head noun weighted above the words before it and two of its words side by side in a name counted once more. What has every word still comes first. `AFK_RANK=tuned` brings back the older hand-tuned ranker for one release, to compare the two with `afk score`.
 
 **Search quality.** `afk score GOLD.tsv` runs a gold file through `find` with no model involved: a line is
 `QUERY<TAB>FLAGS<TAB>ID ID...`, the ids being the right answers, judged once by a person or by a model looking at
