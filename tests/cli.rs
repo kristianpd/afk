@@ -2533,3 +2533,19 @@ fn whole_words_rank_before_words_found_inside_another() {
     assert!(b.ok(&["find", "hot dog", "-n", "2"]).lines().skip(1).all(|l| l.to_ascii_lowercase().contains("hotdog")));
     assert!(b.ok(&["show", "SM_Prop_Cart_HotDog"]).contains("SM_Prop_Cart_HotDog"), "a name with a half kept inside a word is found by name");
 }
+
+#[test]
+fn the_bm25_ranker_puts_a_name_before_a_folder_and_a_rare_word_before_a_common_one() {
+    let b = Box_::new("bm25");
+    let cube = |h| fixture::cube(40.0, h, 80.0, 1.0, true, true);
+    b.put("lib/models/yard-pack/FBX/SM_Prop_Barrel_01.fbx", &cube(100.0));
+    b.put("lib/models/yard-pack/Barrel/SM_Prop_Lid_01.fbx", &cube(10.0));
+    for i in 0..6 { b.put(&format!("lib/models/yard-pack/FBX/SM_Prop_Box_Red_0{i}.fbx"), &cube(30.0 + i as f64)); }
+    b.put("lib/models/yard-pack/FBX/SM_Prop_Crate_Red_01.fbx", &cube(60.0));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let (_, o) = b.with_env(&["find", "barrel", "-n", "3"], &[("AFK_RANK", "bm25")]);
+    assert!(o.find("SM_Prop_Barrel_01").unwrap() < o.find("SM_Prop_Lid_01").unwrap(), "{o}");
+    let (_, o) = b.with_env(&["find", "red crate", "-n", "3"], &[("AFK_RANK", "bm25")]);
+    assert!(o.lines().nth(1).unwrap().contains("SM_Prop_Crate_Red_01"), "{o}");
+}

@@ -148,6 +148,8 @@ Libraries: a commercial library of about 170 low-poly packs (~100k assets), and 
 | storing 100k descriptions | 2 s |
 | indexing the 34k-asset test library, facts cached | 16 s |
 
+**Rankers.** `AFK_RANK=bm25` swaps the hand-tuned ranker for BM25 over weighted fields (name, folder, pack, a describer's words), to compare the two with `afk score`.
+
 **Search quality.** `afk score GOLD.tsv` runs a gold file through `find` with no model involved: a line is
 `QUERY<TAB>FLAGS<TAB>ID ID...`, the ids being the right answers, judged once by a person or by a model looking at
 sheets. A project keeps its own gold file outside this repository and runs `afk score` after each change; `--accept`
@@ -202,7 +204,7 @@ mattered little; afk took fewer calls than file tools.
 | `afk pick ROLE=ID...` | the answer: role, id, kind, pack and real path of each, one sheet of the set; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
 | `afk packs [WORDS]` / `afk packs PACK` | the packs; what one named in full holds, variants folded, and the 8 packs nearest its look (`goes with:`) |
 | `afk sheet ID\|"QUESTION"...` | numbered pictures: `--on dark\|light\|check`, `--cell`, `--variants`, `--to-scale`, `-p PACK` |
-| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for godot` (other engines experimental) |
+| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for godot` (other engines experimental); `--real-size` scales a model several times off its real thing (a cow saved half a metre long) in its import settings |
 | `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |
 | `afk learn FILE.unitypackage` | which picture each model of a pack wears |
 | `afk collider ID` | fit simple collision shapes; `--json` or `--godot FILE.tscn` |

@@ -104,6 +104,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --on auto|dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question     --to-scale  models at one size of metre, a 1.8 m person beside the first
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --credits FILE)
+      --for godot --real-size: a model several times off its real thing's size is scaled to it in its import settings
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
       --for godot   made ready for it: its own files as they are, else converted, and what was lost said
@@ -1202,10 +1203,12 @@ fn folder_hints(ix: &Index, hits: &[u32], q: &str) -> Vec<String> {
     let styles = style::Styles::open();
     if let Some((top, c)) = count.iter().max_by_key(|x| (*x.1, std::cmp::Reverse(*x.0))).filter(|x| *x.1 >= 3 && *x.1 * 2 > hits.len()) {
         let (pack, kind, dir) = *top;
-        let n = ix.rows_of(pack).into_iter().filter(|r| { let (k, d) = kind_and_dir(ix, *r); k == *kind && d == *dir }).count();
+        let name = seg(dir);
+        let fw = index::file_words(&name, &[]);
+        // what sits in that folder has its words; the rarest of them is the shortest list to read
+        let rows = fw.iter().map(|w| ix.in_folder(w)).filter(|v| !v.is_empty()).min_by_key(|v| v.len()).unwrap_or_else(|| ix.rows_of(pack));
+        let n = rows.into_iter().filter(|r| { let (k, d) = kind_and_dir(ix, *r); k == *kind && d == *dir && ix.head(*r).3 == *pack }).count();
         if n >= c * 2 && n > hits.len() {
-            let name = seg(dir);
-            let fw = index::file_words(&name, &[]);
             let word = ask.iter().find(|w| fw.contains(w)).or(fw.iter().find(|w| !words::kind_word(w))).or(ask.first()).cloned().unwrap_or_default();
             out.push(format!("folder {name} holds {n} {kind}s like these: afk packs {pack} {word} -k {kind}"));
         }
