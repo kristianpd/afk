@@ -80,6 +80,23 @@ fn file(top: &[Nd], big: bool, zip: bool) -> Vec<u8> {
     o.extend(vec![0; 64]);
     o
 }
+/// Two boxes of a metre under one node, as a modelling tool leaves them: the second lies two metres along x where it was
+/// made, its node at zero with its pivot at its middle.
+pub fn pivoted() -> Vec<u8> {
+    let boxed = |id: i64, x: f64| {
+        let mut v = Vec::new();
+        for i in 0..8 { v.extend([x + if i & 1 > 0 { 100.0 } else { 0.0 }, if i & 2 > 0 { 100.0 } else { 0.0 }, if i & 4 > 0 { 100.0 } else { 0.0 }]); }
+        let mut ix = Vec::new();
+        for q in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] { ix.extend([q[0], q[1], q[2], -q[3] - 1]); }
+        Nd("Geometry", vec![V::L(id), V::S("g"), V::S("Mesh")], vec![Nd("Vertices", vec![V::Ds(v)], vec![]), Nd("PolygonVertexIndex", vec![V::Is(ix)], vec![])])
+    };
+    let pivot = |x: f64| Nd("Properties70", vec![], vec![p("RotationPivot", vec![V::D(x), V::D(50.0), V::D(50.0)]), p("ScalingPivot", vec![V::D(x), V::D(50.0), V::D(50.0)])]);
+    file(&[
+        Nd("Objects", vec![], vec![boxed(10, 0.0), boxed(11, 200.0),
+            Nd("Model", vec![V::L(1), V::S("Body"), V::S("Mesh")], vec![]), Nd("Model", vec![V::L(2), V::S("Lid"), V::S("Mesh")], vec![pivot(250.0)])]),
+        Nd("Connections", vec![], [(10, 1), (11, 2), (2, 1)].iter().map(|(a, z)| Nd("C", vec![V::S("OO"), V::L(*a), V::L(*z)], vec![])).collect()),
+    ], true, true)
+}
 /// A body that two bones move, under a node of its own; a hat on the upper bone with a plume on it, and a post that hangs on none.
 pub fn man() -> Vec<u8> {
     let geo = |id: i64| Nd("Geometry", vec![V::L(id), V::S("g"), V::S("Mesh")], vec![Nd("Vertices", vec![V::Ds(vec![0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 100.0, 0.0])], vec![]), Nd("PolygonVertexIndex", vec![V::Is(vec![0, 1, -3])], vec![])]);

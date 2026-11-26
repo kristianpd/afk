@@ -508,6 +508,9 @@ pub struct Piece { pub path: Vec<String>, pub bone: Option<usize>, pub rig: Opti
     pub faces: Vec<(usize, [[f32; 2]; 3])>, pub slots: Vec<usize>,
     /// Where it stands in the file, in metres, y up.
     pub place: M,
+    /// Its triangles as an engine that keeps no pivots holds its mesh: its own offset taken in, and moved so its pivot is its zero,
+    /// which the node is then stood at. In metres, as the file's axes are.
+    pub pivoted: M,
 }
 impl Piece {
     /// Where Godot puts it: what bones move lies in their skeleton, what hangs on one in a holder of its own name there.
@@ -553,7 +556,11 @@ pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool, f64), &'static str> {
         let w = s.place(*m);
         let w: M = std::array::from_fn(|i| { let (r, n) = if s.z_up { [(0, 1.0), (2, 1.0), (1, -1.0)][i] } else { (i, 1.0) }; [w[r][0] * n, w[r][1] * n, w[r][2] * n, w[r][3] * n * s.unit] });
         let scale = s.models.get(m).and_then(|x| x.1.get(b"Lcl Scaling".as_slice())).and_then(|v| v.get(..3)?.try_into().ok()).unwrap_or([1.0; 3]);
-        Piece { path, bone, rig, scale, mesh: geo.name.clone(), tris, faces, slots, place: w, mats, skinned: s.skin.contains_key(g) }
+        let d = &s.models[m].1;
+        let own = mul(&tr(v3(d, "GeometricTranslation", 0.0)), &mul(&rot(v3(d, "GeometricRotation", 0.0)), &sc(v3(d, "GeometricScaling", 1.0))));
+        let mut pivoted = mul(&tr(neg(v3(d, "RotationPivot", 0.0))), &own);
+        for r in &mut pivoted { r[3] *= s.unit; }
+        Piece { path, bone, rig, scale, mesh: geo.name.clone(), tris, faces, slots, place: w, pivoted, mats, skinned: s.skin.contains_key(g) }
     }).collect();
     Ok((out, s.z_up, s.unit))
 }

@@ -474,7 +474,9 @@ impl<'a> Reader<'a> {
         if let Some(i) = self.p.loose(&m.guid).and_then(|l| l.iter().position(|q| q.0 == m.id)) { return Some((ID, Of::Loose(m.guid.clone(), i))); }
         let Some(x) = self.p.model(&m.guid) else { self.lost("meshes that are not in a model file of the project"); return None; };
         let Some(i) = x.piece(m.id) else { self.lost("meshes not found in their model"); return None };
-        Some((x.fix(), Of::Piece(m.guid.clone(), i)))
+        // Unity keeps a mesh about its pivot and stands its node there
+        let fix = mul(&x.fix(), &x.pieces[i].pivoted);
+        Some((if is_id(&fix) { ID } else { fix }, Of::Piece(m.guid.clone(), i)))
     }
     fn solid(&mut self, comps: &[&Doc], path: &str) {
         for (area, name) in [(false, "Body"), (true, "Area")] {
@@ -775,6 +777,21 @@ mod tests {
         let c = changes(&d[0]);
         assert_eq!((c.len(), c[0].of, c[0].key.as_str(), c[0].value.as_str()), (1, -7, "m_LocalPosition.x", "2"));
         assert_eq!(rf("{fileID: -7, guid: 134640d0dfc077740ba34ab255e6de91,   type: 3}"), Ref { id: -7, guid: "134640d0dfc077740ba34ab255e6de91".into() });
+    }
+    /// A prefab stands a model file's pieces at their pivots; their meshes lie about them, not where they were made.
+    #[test]
+    fn a_piece_stood_at_its_pivot_is_not_moved_twice() {
+        let d = crate::fixture::tmp("pivoted");
+        let put = |rel: &str, b: &[u8], g: char, meta: &str| { let p = d.join("Assets").join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, b).unwrap(); std::fs::write(format!("{}.meta", p.display()), format!("fileFormatVersion: 2\nguid: {}\n{meta}", g.to_string().repeat(32))).unwrap(); p };
+        std::fs::create_dir_all(d.join("Assets")).unwrap();
+        std::fs::write(d.join("Assets.meta"), "guid: ffffffffffffffffffffffffffffffff\n").unwrap();
+        put("Models/Thing.fbx", &crate::fixture::pivoted(), 'a', "ModelImporter:\n  fileIDToRecycleName:\n    4300000: Body\n    4300002: Lid\n");
+        let fbx = "a".repeat(32);
+        let node = |go: u32, name: &str, t: u32, at: &str, father: u32, mesh: u32| format!("--- !u!1 &{go}\nGameObject:\n  m_Name: {name}\n  m_IsActive: 1\n--- !u!4 &{t}\nTransform:\n  m_GameObject: {{fileID: {go}}}\n  m_LocalRotation: {{x: 0, y: 0, z: 0, w: 1}}\n  m_LocalPosition: {{{at}}}\n  m_LocalScale: {{x: 1, y: 1, z: 1}}\n  m_Father: {{fileID: {father}}}\n--- !u!33 &{}\nMeshFilter:\n  m_GameObject: {{fileID: {go}}}\n  m_Mesh: {{fileID: {mesh}, guid: {fbx}, type: 3}}\n--- !u!23 &{}\nMeshRenderer:\n  m_GameObject: {{fileID: {go}}}\n  m_Enabled: 1\n  m_Materials: []\n", go + 2, go + 3);
+        // Unity's x is the other way: the lid's pivot, 2.5 m along the file's x, is at -2.5
+        let f = put("Prefabs/Thing.prefab", format!("%YAML 1.1\n{}{}", node(1, "Thing", 2, "x: 0, y: 0, z: 0", 0, 4300000), node(11, "Lid", 12, "x: -2.5, y: 0.5, z: 0.5", 2, 4300002)).as_bytes(), 'b', "");
+        let (f, s) = whole(&f, &Cache::default()).unwrap();
+        assert_eq!((s.tris.len(), f.size.map(|x| (x * 100.0).round() / 100.0)), (24, [3.0, 1.0, 1.0]), "the body and the lid a metre apart, as made");
     }
     #[test]
     fn places_are_mirrored() {
