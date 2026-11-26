@@ -82,8 +82,9 @@ fn find_measures_and_folds() {
     assert!(b.ok(&["find", "guardtower"]).contains("GuardTower"));
     assert!(b.ok(&["find", "distant gun", "-k", "sound"]).contains("rifle_shot_far  noise-pack  sound  1.5s"));
     assert!(b.ok(&["find", "skull icon", "-k", "ui"]).contains("64x64px"));
-    let o = b.ok(&["find", "crate", "tower", "-b"]);
-    assert!(o.contains("GuardTower") && !o.contains("Crate"), "only things with a broken twin: {o}");
+    let o = b.ok(&["find", "crate", "tower", "--with", "broken"]);
+    assert!(o.contains("GuardTower") && !o.contains("Crate"), "only things that also come broken: {o}");
+    assert_eq!(b.afk(&["find", "tower", "-b"]).0, 2, "--with broken says it");
     // a texture named like a model does not outrank it
     b.put("lib/models/fort-pack/Textures/Crate.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\x01\0");
     b.ok(&["index"]);
@@ -168,6 +169,12 @@ fn packs_are_named_or_said_to_be_missing() {
     assert!(o.starts_with("no pack is called sounds; the packs with sound, most first:\nnoise-pack  1 sound"), "{o}");
     // what a pack is about, and what it ships though another pack is listed for it
     assert!(b.ok(&["packs", "two"]).contains("  about: torch"), "{}", b.ok(&["packs", "two"]));
+    // what most of its things measure does not help choose a pack: only its head line and what it is about are said
+    let p = b.dir.join("home/packs.tsv");
+    let t: String = std::fs::read_to_string(&p).unwrap().lines().map(|l| if l.starts_with("fort-pack-two\t") { format!("{l}; model: mostly near 12 triangles; texture: grey 75%\n") } else { format!("{l}\n") }).collect();
+    std::fs::write(&p, t).unwrap();
+    let o = b.ok(&["packs", "two"]);
+    assert!(o.contains("  about: torch") && o.lines().skip(1).all(|l| l.starts_with("  about: ")), "{o}");
     assert!(b.ok(&["packs", "other"]).contains("other-pack  1 model"));
     assert!(b.ok(&["sheet", "-p", "fort-pack", "-k", "model", "--brief", "-o", "s.png"]).matches("SM_Prop_Crate").count() == 1);
     assert!(b.ok(&["help"]).len() < 1500 && b.ok(&["help", "all"]).contains("afk reject"));
@@ -281,9 +288,11 @@ fn reindex_sees_changes_and_keeps_ids() {
 fn catalogue_and_labels() {
     let b = Box_::new("list");
     b.library();
-    let o = b.ok(&["list", "fort"]);
-    assert!(o.contains("Bld_GuardTower x2 1.0x9.0x1.0,") && o.contains("Prop_Crate 1.0x1.0x1.0"), "{o}");
-    assert_eq!(b.afk(&["ls", "fort"]).0, 2, "one name a command");
+    // a pack named in full: what it holds
+    let o = b.ok(&["packs", "fort-pack"]);
+    assert!(o.starts_with("# fort-pack: ") && o.contains("Bld_GuardTower x2 1.0x9.0x1.0,") && o.contains("Prop_Crate 1.0x1.0x1.0"), "{o}");
+    assert!(b.ok(&["packs", "fort"]).starts_with("fort-pack  "), "words: the packs that have them");
+    for gone in ["ls", "list"] { assert_eq!(b.afk(&[gone, "fort-pack"]).0, 2, "one name a command"); }
     b.ok(&["label", "fort-pack", "medieval", "low", "poly"]);
     b.ok(&["index", "--names"]);
     assert!(b.ok(&["packs", "medieval"]).contains("fort-pack"));
@@ -442,9 +451,9 @@ fn finishes_fold_cards_sink_and_long_packs_are_summed_up() {
     assert!(o.lines().nth(1).unwrap().contains("Small_Plane_01"), "{o}");
     let o = b.ok(&["find", "left bumper", "-p", "zz pack"]);
     assert!(o.contains("ICON_Pad_LB  zz-pack"), "the pack that was asked for is the one named: {o}");
-    let o = b.ok(&["list", "big-pack"]);
-    assert!(o.contains("too many to name") && o.contains("Set0: ") && o.len() < 2000, "{o}");
-    assert!(b.ok(&["list", "big-pack", "set1"]).contains("Thing"));
+    let o = b.ok(&["packs", "big-pack"]);
+    assert!(o.contains("too many to name; afk packs big-pack FOLDER") && o.contains("Set0: ") && o.len() < 2000, "{o}");
+    assert!(b.ok(&["packs", "big-pack", "set1"]).contains("Thing"));
     let o = b.ok(&["sheet", "-p", "big", "--variants", "-o", "g.png"]);
     assert!(o.starts_with(&format!("{} more than fit", o.split(' ').next().unwrap())), "{o}");
 }
@@ -461,7 +470,7 @@ fn a_long_list_is_cut_and_goes_on() {
     for (pack, n) in [("wide-pack", 600), ("deep-pack", 400)] {
         let (mut from, mut seen, mut pages) = (1, std::collections::HashSet::new(), 0);
         loop {
-            let o = b.ok(&["list", pack, "thing", "--from", &from.to_string()]);
+            let o = b.ok(&["packs", pack, "thing", "--from", &from.to_string()]);
             assert!(o.len() < 14_000 && o.lines().count() <= 152, "{} bytes, {} lines", o.len(), o.lines().count());
             for w in o.split([' ', ',', '\n']).filter(|w| w.starts_with("ICON_Thing")) { assert!(seen.insert(w.to_string()), "{w} twice"); }
             pages += 1;
@@ -472,7 +481,7 @@ fn a_long_list_is_cut_and_goes_on() {
         assert!(seen.len() == n && pages > 1, "{pack}: {} in {pages} pages", seen.len());
     }
     // a list of folders is cut the same way
-    let o = b.ok(&["list", "deep-pack"]);
+    let o = b.ok(&["packs", "deep-pack"]);
     assert!(o.lines().count() <= 153 && o.contains("too many to name") && o.contains("250 more: --from 151"), "{o}");
 }
 
@@ -1124,8 +1133,11 @@ fn paths_are_one_line_a_result() {
     let shown = b.ok(&["show", &tower]);
     assert!(shown.lines().any(|l| l.trim() == o.lines().next().unwrap().split('\t').nth(2).unwrap()), "the main path, as show gives it: {shown}");
     assert!(shown.contains(".fbx"));
-    check(&b.ok(&["find", "guard tower", "crate", "-n", "1", "--paths"]), &[&tower, &crate_]);
-    check(&b.ok(&["sheet", &tower, &crate_, "--paths"]), &[&tower, &crate_]);
+    // find and sheet hand out no paths: pick does, for what was looked at
+    for args in [vec!["find", "guard tower", "--paths"], vec!["sheet", &tower, "--paths"]] {
+        let (c, o) = b.afk(&args);
+        assert!(c == 2 && o.contains("afk pick") && !o.contains(".fbx"), "{o}");
+    }
 }
 
 #[test]
@@ -1289,8 +1301,10 @@ fn which_describer_is_searched() {
     assert_eq!(b.afk(&["find", "alien"]).0, 1);
     let (c, o) = b.with_env(&["find", "pirate"], &[("AFK_WORDS", "one")]);
     assert!(c == 0 && o.contains("is: what: pirate chest"), "{o}");
-    assert!(b.ok(&["find", "alien", "--words", "two"]).contains("is: what: alien pod"));
-    assert!(b.ok(&["show", &crate_, "--words", "two"]).contains("is: what: alien pod"));
+    let two = [("AFK_WORDS", "two")];
+    assert!(b.with_env(&["find", "alien"], &two).1.contains("is: what: alien pod"));
+    assert!(b.with_env(&["show", &crate_], &two).1.contains("is: what: alien pod"));
+    assert_eq!(b.afk(&["find", "alien", "--words", "two"]).0, 2, "one way to say it");
     let (c, o) = b.with_env(&["find", "pirate"], &[("AFK_WORDS", "none")]);
     assert!(c == 1 && !o.contains("is:"), "{o}");
     let (c, o) = b.with_env(&["show", &crate_], &[("AFK_WORDS", "none")]);
@@ -1299,7 +1313,7 @@ fn which_describer_is_searched() {
     assert!(c == 2 && o.contains("no words by three; there are one, two"), "{o}");
     // a damaged cache is made again
     for f in ["one", "two"] { std::fs::write(b.dir.join(format!("home/words/.{f}.cache")), b"AFKWRD01 broken").unwrap(); }
-    assert!(b.ok(&["find", "alien", "--words", "two"]).contains("is: what: alien pod"));
+    assert!(b.with_env(&["find", "alien"], &two).1.contains("is: what: alien pod"));
 }
 
 #[test]
@@ -1551,9 +1565,10 @@ fn undescribed_kin_borrow_words_below_their_own() {
 fn a_file_in_two_packs_is_handed_out_from_the_pack_asked() {
     let b = Box_::new("ownpath");
     b.library();
-    let path = |args: &[&str]| b.ok(args).lines().next().unwrap().split('\t').nth(2).unwrap().to_string();
-    assert!(path(&["find", "crate", "-n", "1", "--paths"]).contains("/fort-pack/"), "unasked, the first pack's copy");
-    let o = path(&["find", "crate", "-p", "other-pack", "-n", "1", "--paths"]);
+    // what pick hands out after a find with a sheet
+    let path = |args: &[&str]| { let o = b.ok(args); let id = &o.lines().nth(1).unwrap()[..8]; b.ok(&["pick", &format!("crate={id}")]).lines().next().unwrap().split('\t').nth(4).unwrap().to_string() };
+    assert!(path(&["find", "crate", "-n", "1", "--sheet"]).contains("/fort-pack/"), "unasked, the first pack's copy");
+    let o = path(&["find", "crate", "-p", "other-pack", "-n", "1", "--sheet"]);
     assert!(o.contains("/other-pack/") && o.ends_with("SM_Prop_Crate_01.fbx"), "{o}");
     let s = b.ok(&["find", "crate", "-p", "other-pack", "-n", "1"]);
     assert!(s.contains("other-pack"), "{s}");

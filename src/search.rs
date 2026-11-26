@@ -11,7 +11,7 @@ pub struct Index { tsv: Map, bin: Map, pub n: usize, parts: [(usize, usize); PAR
 pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u32 }
 
 #[derive(Default)]
-pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub twin: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>> }
+pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>> }
 /// `lacks`: the question's words it has nothing for. `near`: those it has only a word like, and that word.
 #[derive(Default)]
 /// `said`: the field of its description a word of the question was found in only there.
@@ -546,7 +546,6 @@ pub fn keep(row: &Row, f: &Filter, kind: Option<u32>) -> bool {
         })
         && f.tris.is_none_or(|t| row.tris > 0 && row.tris <= t)
         && (!f.collider || row.bits & 16 != 0)
-        && (!f.twin || row.bits & 32 != 0)
         && (!f.in_game || row.bits & 64 != 0)
 }
 

@@ -600,23 +600,12 @@ fn styled(recs: &mut [Rec]) {
         for w in on { if !r.facts.tags.split(' ').any(|t| t == w) { if !r.facts.tags.is_empty() { r.facts.tags.push(' '); } r.facts.tags += w; } }
     }
 }
-/// What each pack is about and how fine its models are: the words its names use that other packs' seldom do, and for
-/// the rest the words most of its things share.
+/// What each pack is about: the words its names use that other packs' seldom do.
 fn looks(recs: &[Rec]) -> HashMap<&str, String> {
-    let mut by: BTreeMap<(&str, &str), (u32, HashMap<&str, u32>, Vec<u32>)> = BTreeMap::new();
     let mut named: BTreeMap<&str, BTreeMap<String, std::collections::HashSet<String>>> = BTreeMap::new(); // pack -> word -> designs
-    for r in recs.iter().filter(|r| matches!(r.kind.as_str(), "model" | "texture" | "sound" | "ui" | "anim" | "material")) {
-        if !matches!(r.kind.as_str(), "texture" | "material") {
-            let d = design(&r.name, &r.kind);
-            for w in crate::util::words(&d) { if w.len() > 2 && !is_num(&w) { named.entry(&r.pack).or_default().entry(singular(&w)).or_default().insert(d.clone()); } }
-        }
-        let e = by.entry((&r.pack, &r.kind)).or_default();
-        if r.facts.tags.is_empty() { continue; }
-        e.0 += 1;
-        // a model's look says little of its pack
-        if r.kind != "model" { for t in r.facts.tags.split(' ') { *e.1.entry(t).or_default() += 1; } }
-        let x = match r.kind.as_str() { "model" => r.facts.tris, "sound" | "anim" => r.facts.ms, _ => 0 };
-        if x > 0 { e.2.push(x); }
+    for r in recs.iter().filter(|r| matches!(r.kind.as_str(), "model" | "sound" | "ui" | "anim")) {
+        let d = design(&r.name, &r.kind);
+        for w in crate::util::words(&d) { if w.len() > 2 && !is_num(&w) { named.entry(&r.pack).or_default().entry(singular(&w)).or_default().insert(d.clone()); } }
     }
     let mut in_packs: HashMap<&str, u32> = HashMap::new();
     for w in named.values().flat_map(|v| v.keys()) { *in_packs.entry(w).or_default() += 1; }
@@ -627,16 +616,6 @@ fn looks(recs: &[Rec]) -> HashMap<&str, String> {
             .map(|(w, d)| (d.len() as f32 * (named.len() as f32 / in_packs[w.as_str()] as f32 + 1.0).ln(), w.as_str())).collect();
         t.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
         if !t.is_empty() { out.entry(pack).or_default().push(format!("about: {}", t.iter().take(12).map(|x| x.1).collect::<Vec<_>>().join(" "))); }
-    }
-    for ((pack, kind), (n, t, mut x)) in by {
-        if n < 5 { continue; }
-        x.sort_unstable();
-        let mid = x.get(x.len() / 2).map(|m| if kind == "model" { format!("mostly near {m} triangles") } else { format!("mostly near {:.1} s", *m as f32 / 1000.0) });
-        let mut t: Vec<_> = t.into_iter().filter(|x| x.1 * 4 >= n).collect();
-        t.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        let w = t.iter().take(5).map(|x| format!("{} {}%", x.0, x.1 * 100 / n));
-        let s: Vec<String> = mid.into_iter().chain(w).collect();
-        if !s.is_empty() { out.entry(pack).or_default().push(format!("{kind}: {}", s.join(", "))); }
     }
     out.into_iter().map(|(p, v)| (p, v.join("; "))).collect()
 }
@@ -839,7 +818,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         let d = *designs.entry(key).or_insert(dn);
         let k = KINDS.iter().position(|k| *k == r.kind).unwrap_or(0) as u32;
         let flag = |b: bool, s: u32| (b as u32) << s;
-        let bits = k | flag(!r.facts.colliders.is_empty(), 4) | flag(r.has("twin"), 5) | flag(!r.games.is_empty(), 6) | flag(r.has("broken"), 7) | (all.len().min(255) as u32) << 8
+        let bits = k | flag(!r.facts.colliders.is_empty(), 4) | flag(!r.games.is_empty(), 6) | flag(r.has("broken"), 7) | (all.len().min(255) as u32) << 8
             | flag(r.has("x100?"), 16) | flag(r.has("x0.01?"), 17) | flag(r.has("scale?"), 18);
         rows.extend((tsv.len() as u64).to_le_bytes());
         let line = r.line();

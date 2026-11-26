@@ -39,7 +39,7 @@ Example:
   0a1b2c3d\twhat: wooden barrel; also: cask, keg, container; use: prop; style: medieval fantasy; mood: -; look: clean wood, iron bands
 
 NAME is the describer (default: default); several can be kept side by side. find, show, sheet and like search the
-words of the only one there is, or of AFK_WORDS=NAME (--words NAME); AFK_WORDS=none searches none.
+words of the only one there is, or of AFK_WORDS=NAME; AFK_WORDS=none searches none.
 ";
 
 pub fn dir() -> PathBuf { home().join("words") }
@@ -79,7 +79,7 @@ pub fn all() -> Vec<String> {
     v.sort();
     v
 }
-/// Whose words are searched: `AFK_WORDS` (or `--words`), else the only describer there is; `none`: nobody's.
+/// Whose words are searched: `AFK_WORDS`, else the only describer there is; `none`: nobody's.
 pub fn chosen() -> Result<Option<String>, String> {
     match std::env::var("AFK_WORDS") {
         Ok(v) if v == "none" => Ok(None),
