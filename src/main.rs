@@ -636,13 +636,16 @@ fn tile_size(r: &Rec) -> String {
     if f.ms > 0 { return format!("{:.1}s", f.ms as f32 / 1000.0); }
     String::new()
 }
+/// What a sheet says of each picture: nothing, its number, id and name, or all that is known.
+#[derive(Clone, Copy, PartialEq)]
+enum Legend { No, Names, Full }
 /// One result as an agent takes it: number, id, the file a game imports.
 fn path_line(i: usize, r: &Rec) -> String { format!("{}\t{:08x}\t{}\n", i + 1, r.id, full(r).into_iter().next().unwrap_or_default()) }
 /// `sides`: the size each is used at, so a board shows it no bigger than the game would. `groups`: the tile each question starts at, and the question.
 /// `say` leads the line that names the file.
-/// `lines`: a line for each picture, else only where the sheets are.
+/// `lines`: what is said of each picture, besides where the sheets are.
 /// `cols`: rows of exactly that many, on one sheet.
-fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, String)], say: &str, lines: bool, cols: Option<usize>, out: &mut String) -> Result<(), String> {
+fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, String)], say: &str, lines: Legend, cols: Option<usize>, out: &mut String) -> Result<(), String> {
     let (cell, pages) = match cols { Some(k) => art::rows(recs.len(), groups, cell(a)?, k), None => art::plan(recs.len(), groups, cell(a)?) };
     // to scale: one size of metre for every model, big enough for the largest and for a person
     let ppm = if a.on("to-scale") {
@@ -662,11 +665,13 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], sides: &[usize], groups: &[(usize, S
     }, |i, g| got[i] = g);
     let mut tiles = Vec::new();
     for (i, (r, (p, t))) in recs.iter().zip(got).enumerate() {
-        if !lines {}
+        if lines == Legend::No {}
         else if a.on("paths") { out.push_str(&path_line(i, r)); }
-        else if a.on("brief") || say != "wrote" { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some("engine scene only")).collect::<Vec<_>>().join(", ")); }
+        // the results above already said the rest
+        else if lines == Legend::Names { let _ = writeln!(out, "{:>3}  {:08x}  {}", i + 1, r.id, r.name); }
+        else if a.on("brief") { let _ = writeln!(out, "{:>3}  {:08x}  {}  {}", i + 1, r.id, r.name, t.split(", ").filter(|s| !s.starts_with("drawn")).chain(scene_only(r).then_some("engine scene only")).collect::<Vec<_>>().join(", ")); }
         else { let _ = writeln!(out, "{:>3}  {}\n       {t}", i + 1, line(r)); }
-        if lines && !a.on("paths") { if let Some(w) = ix.is_of(r) { let _ = writeln!(out, "       {}: {}", w.head(), w.text); } }
+        if lines == Legend::Full && !a.on("paths") { if let Some(w) = ix.is_of(r) { let _ = writeln!(out, "       {}: {}", w.head(), w.text); } }
         let used = sides.get(i).copied().unwrap_or(0);
         tiles.push(art::Tile { name: short(r), size: tile_size(r), pic: if used > 0 { p.map(|p| p.shrunk(used)) } else { p }, as_is: used > 0 });
     }
@@ -756,14 +761,14 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
     let recs: Vec<Rec> = picked.iter().filter(|(_, r)| uniq.insert(r.id)).map(|(_, r)| r.clone()).collect();
     if recs.iter().any(|r| PICTURED.contains(&r.kind.as_str()) || r.kind == "scene") {
         let mut s = String::new();
-        draw(a, &ix, &recs, &[], &[], "sheet:", false, None, &mut s)?;
+        draw(a, &ix, &recs, &[], &[], "sheet:", Legend::No, None, &mut s)?;
         eprint!("{s}");
     }
     Ok(0)
 }
 /// A sheet of these, a question to a row or more: the same asset only once, from `--from`, as many as fit.
 const MOST_SHEETS: usize = 4;
-fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, say: &str, out: &mut String) -> Result<(), String> {
+fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, say: &str, lines: Legend, out: &mut String) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     let labelled = asked_for.len() > 1;
     let mut flat: Vec<(usize, u32)> = Vec::new();
@@ -781,7 +786,7 @@ fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, sa
     let recs: Vec<Rec> = flat.iter().take(fit).map(|(_, r)| asked(a, ix.rec(*r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
     if left > 0 { let _ = writeln!(out, "{left} more than fit on {MOST_SHEETS} sheets: --from {} for the next", from(a)? + fit + 1); }
-    draw(a, ix, &recs, &[], &groups, say, true, None, out)
+    draw(a, ix, &recs, &[], &groups, say, lines, None, out)
 }
 /// A person's width, height and depth, drawn beside models to scale.
 const PERSON: [f32; 3] = [0.5, 1.8, 0.3];
@@ -846,7 +851,7 @@ fn todo(a: &Args, by: &str, out: &mut String) -> Result<(), String> {
     let picked: Vec<Rec> = main.into_iter().skip(from(a)?).take(n).map(|x| x.3).collect();
     if picked.is_empty() { out.push_str("done\n"); return Ok(()); }
     let (seen, blind): (Vec<Rec>, Vec<Rec>) = picked.into_iter().partition(|r| PICTURED.contains(&r.kind.as_str()));
-    if !seen.is_empty() { draw(a, &ix, &seen, &[], &[], "sheet:", false, None, out)?; }
+    if !seen.is_empty() { draw(a, &ix, &seen, &[], &[], "sheet:", Legend::No, None, out)?; }
     for (i, r) in seen.iter().chain(&blind).enumerate() {
         let facts = measured(r, false);
         let _ = writeln!(out, "{}\t{:08x}\t{}\t{}\t{}\t{}{}", i + 1, r.id, r.name, r.kind, r.pack, facts.trim_start(), if i >= seen.len() { " (no picture)" } else { "" });
@@ -894,7 +899,7 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
             *rows = all;
         }
     }
-    sheet_of(a, &ix, groups, "wrote", out)
+    sheet_of(a, &ix, groups, "wrote", Legend::Full, out)
 }
 fn board(a: &Args, out: &mut String) -> Result<(), String> {
     let p = project::picks(project::find().as_deref(), a.words.first().map(|s| s.as_str()));
@@ -911,7 +916,7 @@ fn board(a: &Args, out: &mut String) -> Result<(), String> {
             if let Some(r) = r { recs.push(r); sides.push(x.side); }
         }
     }
-    if a.on("out") { draw(a, &ix, &recs, &sides, &[], "wrote", true, None, out)?; }
+    if a.on("out") { draw(a, &ix, &recs, &sides, &[], "wrote", Legend::Full, None, out)?; }
     Ok(())
 }
 
@@ -1082,7 +1087,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     if a.on("sheet") && picked.iter().any(|p| !p.1.is_empty()) {
         // the list under the results says which number is which; with --paths it is all that is said
         if !paths { out.push('\n'); }
-        sheet_of(a, &ix, picked, "sheet:", out)?;
+        sheet_of(a, &ix, picked, "sheet:", Legend::Names, out)?;
     } else if paths {
         let mut seen = std::collections::HashSet::new();
         for (i, r) in picked.into_iter().flat_map(|p| p.1).filter(|r| seen.insert(*r)).enumerate() { out.push_str(&path_line(i, &asked(a, ix.rec(r)))); }

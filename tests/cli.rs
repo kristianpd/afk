@@ -1170,11 +1170,15 @@ fn find_with_a_sheet_says_and_draws_the_same_results() {
     let (tower, crate_) = (b.id("guard tower"), b.id("crate"));
     let list: Vec<&str> = o[plain.len()..].lines().filter(|l| l.starts_with("  ")).collect();
     assert!(list[0].starts_with(&format!("  1  {tower}")) && list.iter().any(|l| l.contains(&crate_)), "{o}");
+    // the legend says each result once: number, id, name, since the facts are in the results above
+    for l in &list { assert_eq!(l.split("  ").filter(|p| !p.is_empty()).count(), 3, "{o}"); }
+    assert!(!o[plain.len()..].contains("tri") && !o[plain.len()..].contains("is:"), "{o}");
     let ids: Vec<&str> = list.iter().map(|l| &l[5..13]).collect();
     let mut args = vec!["sheet", "-o", "ids.png"];
     args.extend(ids.iter().copied());
     let again = b.ok(&args);
     for (i, id) in ids.iter().enumerate() { assert!(again.contains(&format!("{:>3}  {id}", i + 1)), "{o}\n{again}"); }
+    assert!(again.contains(" tri"), "afk sheet alone keeps its legend: {again}");
     // -S is short for it, -o says where
     let p = named_png(&b.ok(&["find", "crate", "-S", "-o", "c.png"]), "sheet: ");
     assert_eq!(p, b.dir.join("game/c.png"));

@@ -172,7 +172,7 @@ pub fn run(a: &Args, out: &mut String) -> Result<i32, String> {
         groups_at.push((recs.len(), label));
         recs.extend(v.into_iter().map(|r| ix.rec(r)));
     }
-    crate::draw(a, &ix, &recs, &[], &groups_at, "sheet:", false, Some(ROW), out)?;
+    crate::draw(a, &ix, &recs, &[], &groups_at, "sheet:", crate::Legend::No, Some(ROW), out)?;
     Ok(0)
 }
 
