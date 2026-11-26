@@ -535,16 +535,56 @@ pub const STYLE: &[&str] = &["flat-coloured", "detailed", "vivid", "muted", "dar
 /// - `vivid`, `dark`, `light`: as one of them is tagged, else from its own colours, the most first: a strong hue is
 ///   vivid, black dark, white light;
 /// - `muted`: one of them is muted or greyscale, and it is not vivid.
+const ATLAS: u32 = 20;
 fn styled(recs: &mut [Rec]) {
-    let key = |pack: &str, name: &str| format!("{pack}\0{}", name.rsplit_once('.').filter(|(_, e)| e.len() <= 4).map_or(name, |x| x.0).to_ascii_lowercase());
-    let worn: HashMap<String, String> = recs.iter().filter(|r| matches!(r.kind.as_str(), "material" | "texture")).map(|r| (key(&r.pack, &r.name), r.facts.tags.clone())).collect();
+    // a name is matched as its bare name, any extension, any case: first in the model's own pack (or one that also has the file), then anywhere
+    let bare = |n: &str| n.rsplit_once('.').filter(|(_, e)| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric())).map_or(n, |x| x.0).to_ascii_lowercase();
+    let looks = |t: &str| t.split(' ').any(|x| matches!(x, "palette" | "untextured" | "bumpy" | "normal" | "vivid" | "muted" | "greyscale" | "dark" | "light"));
+    let mut named: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, r) in recs.iter().enumerate().filter(|(_, r)| matches!(r.kind.as_str(), "material" | "texture")) { named.entry(bare(&r.name)).or_default().push(i); }
+    let resolve = |pack: &str, name: &str| -> Option<usize> {
+        let all = named.get(&bare(name))?;
+        let own: Vec<usize> = all.iter().copied().filter(|&i| recs[i].pack == pack || recs[i].also.split(',').any(|p| p == pack)).collect();
+        let pool = if own.is_empty() { all } else { &own };
+        pool.iter().copied().find(|&i| recs[i].kind == "material" && looks(&recs[i].facts.tags)).or_else(|| pool.iter().copied().find(|&i| recs[i].kind == "texture")).or_else(|| pool.first().copied())
+    };
+    // what each material or picture says of a look; a material that only says colours takes the look of the pictures it uses
+    let mut eff: Vec<String> = recs.iter().map(|r| r.facts.tags.clone()).collect();
+    for (i, r) in recs.iter().enumerate().filter(|(_, r)| r.kind == "material" && !looks(&r.facts.tags)) {
+        for j in r.facts.textures.split(';').filter(|t| !t.is_empty()).filter_map(|t| resolve(&r.pack, t)).filter(|&j| recs[j].kind == "texture") {
+            let t = if recs[j].facts.tags.split(' ').any(|x| matches!(x, "bumpy" | "normal")) { "normal" } else { recs[j].facts.tags.as_str() };
+            if !t.is_empty() { eff[i].push(' '); eff[i] += t; }
+        }
+    }
+    // a name no record answers to still counts: models of one pack that wear it are told apart by the name alone
+    let mut gone: HashMap<String, usize> = HashMap::new();
+    let mut gone_names: Vec<String> = Vec::new();
+    let mut wears: Vec<Vec<usize>> = Vec::with_capacity(recs.len());
+    for r in recs.iter() {
+        let mut v: Vec<usize> = Vec::new();
+        if r.kind == "model" {
+            for t in r.facts.textures.split(';').filter(|t| !t.is_empty()) {
+                let j = resolve(&r.pack, t).unwrap_or_else(|| { let k = format!("{}\0{}", r.pack, bare(t)); *gone.entry(k).or_insert_with(|| { gone_names.push(bare(t)); recs.len() + gone_names.len() - 1 }) });
+                v.push(j);
+            }
+            v.sort_unstable(); v.dedup();
+        }
+        wears.push(v);
+    }
+    eff.resize(recs.len() + gone_names.len(), String::new());
+    let name_of = |j: usize| if j < recs.len() { recs[j].name.to_ascii_lowercase() } else { gone_names[j - recs.len()].clone() };
+    // one picture or material worn by a pack's many models is that pack's atlas: its models are flat in look, as painted
+    let mut count: HashMap<(String, usize), u32> = HashMap::new();
+    for (r, w) in recs.iter().zip(&wears) { for &j in w { *count.entry((r.pack.clone(), j)).or_default() += 1; } }
+    let atlas: std::collections::HashSet<(String, usize)> = count.into_iter().filter(|&((_, j), n)| n >= ATLAS && !eff[j].split(' ').any(|x| matches!(x, "bumpy" | "normal")) && !["normal", "bump"].iter().any(|w| name_of(j).contains(w))).map(|(k, _)| k).collect();
+    let flat = String::from("palette");
     let size_of = |r: &Rec| r.facts.tags.split(' ').find(|t| t.ends_with("-sized")).map(String::from);
     let mut by: HashMap<String, Vec<u32>> = HashMap::new();
     for r in recs.iter().filter(|r| r.kind == "model" && r.facts.tris > 0) { if let Some(s) = size_of(r) { by.entry(s).or_default().push(r.facts.tris); } }
     let mid: HashMap<String, u32> = by.into_iter().map(|(k, mut v)| { v.sort_unstable(); (k, v[v.len() / 2]) }).collect();
-    for r in recs.iter_mut().filter(|r| r.kind == "model") {
+    for (ri, r) in recs.iter_mut().enumerate().filter(|(_, r)| r.kind == "model") {
         let mut on: Vec<&str> = Vec::new();
-        let tags: Vec<&String> = r.facts.textures.split(';').filter(|t| !t.is_empty()).filter_map(|t| worn.get(&key(&r.pack, t))).collect();
+        let tags: Vec<&String> = wears[ri].iter().flat_map(|&j| std::iter::once(&eff[j]).chain(atlas.contains(&(r.pack.clone(), j)).then_some(&flat))).collect();
         let any = |w: &[&str]| tags.iter().any(|t| t.split(' ').any(|x| w.contains(&x)));
         let detail = any(&["bumpy", "normal"]);
         if any(&["palette", "untextured"]) && !detail { on.push("flat-coloured"); }

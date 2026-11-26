@@ -1647,3 +1647,57 @@ fn show_hands_out_the_copy_in_the_pack_asked() {
     assert!(path(&["show", &id, "--paths"]).contains("/fort-pack/"));
     assert!(path(&["show", &id, "-p", "other-pack", "--paths"]).contains("/other-pack/"));
 }
+/// A scene whose one material or picture is named by its file, as models name what they wear.
+fn wearing(b: &Box_, pack: &str, name: &str, file: &str) {
+    b.put(&format!("lib/{pack}/Prefabs/{name}.tscn"), format!("[gd_scene format=3]\n[ext_resource type=\"Material\" path=\"res://Tex/{file}\" id=\"1\"]\n[node name=\"{name}\" type=\"Node3D\"]\n").as_bytes());
+}
+fn chart() -> Vec<u8> { fixture::png(256, 256, |x, y| { let k = (x / 32 + y / 32 * 8) as u8; [k.wrapping_mul(67), k.wrapping_mul(131), k.wrapping_mul(29), 255] }) }
+fn gradient() -> Vec<u8> { fixture::png(64, 64, |x, y| { let g = ((x * 73 ^ y * 151).wrapping_mul(2654435761) >> 11 & 127) as u8; [90 + g, 60 + g / 2, 30, 255] }) }
+fn tags_of(b: &Box_, name: &str) -> String { b.ok(&["show", name]) }
+#[test]
+fn a_name_is_matched_by_its_bare_name_in_the_pack_then_in_any_pack() {
+    let b = Box_::new("barename");
+    let cube = |h: f64| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    b.put("lib/own-pack/FBX/Crate_Psd.fbx", &cube(100.0));
+    wearing(&b, "own-pack", "Crate_Psd", "Atlas_01.psd");
+    b.put("lib/own-pack/Tex/Atlas_01.png", &chart());
+    b.put("lib/far-pack/FBX/Crate_Far.fbx", &cube(101.0));
+    wearing(&b, "far-pack", "Crate_Far", "Chart_02.PSD");
+    b.put("lib/other-pack/Tex/chart_02.png", &chart());
+    b.put("lib/own-pack/FBX/Crate_None.fbx", &cube(102.0));
+    wearing(&b, "own-pack", "Crate_None", "Nothing_03.psd");
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    assert!(tags_of(&b, "Crate_Psd").contains("flat-coloured"), "{}", tags_of(&b, "Crate_Psd"));
+    assert!(tags_of(&b, "Crate_Far").contains("flat-coloured"), "{}", tags_of(&b, "Crate_Far"));
+    assert!(!tags_of(&b, "Crate_None").contains("flat-coloured"));
+}
+#[test]
+fn a_picture_worn_by_many_of_a_pack_is_its_atlas_and_flat() {
+    let b = Box_::new("atlas");
+    let cube = |h: f64| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    for i in 0..22 {
+        b.put(&format!("lib/many-pack/FBX/Prop_{i:02}.fbx"), &cube(100.0 + i as f64));
+        wearing(&b, "many-pack", &format!("Prop_{i:02}"), "Soft_01.png");
+    }
+    b.put("lib/many-pack/Tex/Soft_01.png", &gradient());
+    for i in 0..2 {
+        b.put(&format!("lib/few-pack/FBX/Item_{i:02}.fbx"), &cube(100.0 + i as f64));
+        wearing(&b, "few-pack", &format!("Item_{i:02}"), "Soft_02.png");
+    }
+    b.put("lib/few-pack/Tex/Soft_02.png", &gradient());
+    // a picture no file of the library has, worn by many of a pack, is its atlas too; a few wearing another are not
+    for i in 0..21 {
+        b.put(&format!("lib/gone-pack/FBX/Part_{i:02}.fbx"), &cube(100.0 + i as f64));
+        wearing(&b, "gone-pack", &format!("Part_{i:02}"), "Lost_01.psd");
+    }
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    let many = tags_of(&b, "Prop_05");
+    assert!(many.contains("flat-coloured"), "{many}");
+    let few = tags_of(&b, "Item_01");
+    assert!(!few.contains("flat-coloured"), "{few}");
+    let gone = tags_of(&b, "Part_03");
+    assert!(gone.contains("flat-coloured"), "{gone}");
+    assert!(!b.ok(&["show", "Soft_01"]).contains("palette"));
+}
