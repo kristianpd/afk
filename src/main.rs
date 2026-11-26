@@ -1121,7 +1121,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             out.push_str("]}");
             continue;
         }
-        let shown = r.hits.iter().filter(|h| h.lacks.is_empty() && (h.near.is_empty() || h.kin)).count();
+        let shown = r.hits.iter().filter(|h| h.lacks.is_empty() && (h.near.is_empty() || h.kin) && h.sting == 0).count();
         let head = match r.verdict {
             "none" if r.hits.is_empty() => match &f.kind { Some(k) if none_of(&ix, k) => format!("there is no {k} in the library"), _ => "nothing matches".into() },
             "all" => format!("{} designs{}", r.designs, if r.designs > r.hits.len() { format!(", the first {}; -n for more", r.hits.len()) } else { String::new() }),
@@ -1156,6 +1156,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             for (w, t) in &h.near { let _ = if w == t { write!(out, "  (only in it: {w})") } else { write!(out, "  ({t} for {w})") }; }
             for (w, t) in &h.part { let _ = write!(out, "  ({w}: part of {t})"); }
             if !h.lacks.is_empty() { let _ = write!(out, "  (no {})", h.lacks.join(", no ")); }
+            if h.sting > 0 { let _ = write!(out, "  (sting, {} s)", ((h.sting + 500) / 1000).max(1)); }
             let is = ix.is(h.rec);
             // the is: line under it says what the words were
             if let (Some(f), None) = (&h.said, &is) { let _ = write!(out, "  ({}: {f})", if h.lent { "borrowed" } else { "described" }); }

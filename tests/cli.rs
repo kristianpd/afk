@@ -2505,7 +2505,7 @@ fn most_hits_in_one_big_folder_say_how_to_list_it_all() {
     assert!(!b.ok(&["find", "music", "-k", "sound", "-n", "20"]).contains("folder Bonus_Music holds"), "nothing to say when all are shown");
     assert!(!b.ok(&["find", "punch", "-k", "sound"]).contains("holds"), "one hit is no folder of them");
     let c = b.ok(&["find", "cheerful music", "-k", "sound", "-n", "2"]);
-    assert!(c.lines().nth(1).is_some_and(|l| l.contains("music_happy_bounce")), "a mood finds its word's like: {c}");
+    assert!(c.lines().nth(1).is_some_and(|l| l.contains("music_happy_bounce") || l.contains("music_fun_circus")), "a mood finds its word's like (happy and fun are both cheerful): {c}");
 }
 
 #[test]
@@ -2548,4 +2548,46 @@ fn the_bm25_ranker_puts_a_name_before_a_folder_and_a_rare_word_before_a_common_o
     assert!(o.find("SM_Prop_Barrel_01").unwrap() < o.find("SM_Prop_Lid_01").unwrap(), "{o}");
     let (_, o) = b.with_env(&["find", "red crate", "-n", "3"], &[("AFK_RANK", "bm25")]);
     assert!(o.lines().nth(1).unwrap().contains("SM_Prop_Crate_Red_01"), "{o}");
+}
+
+fn music_library(b: &Box_) {
+    for (n, ms) in [("music_darkness_falls", 40000), ("music_happy_day", 30000), ("music_battle_march", 60000), ("music_sting_negative_01", 3000), ("music_sting_positive_02", 2500),
+        ("music_battle_sting_01", 4000), ("victory_jingle_01", 2000), ("tank_track_loop", 3000)] {
+        b.put(&format!("lib/audio/tune-pack/{n}.wav"), &fixture::wav_bytes(ms));
+    }
+    b.put("lib/models/stone-pack/FBX/SM_Wall_Dark_01.fbx", &fixture::cube(50.0, 72.0, 100.0, 1.0, true, true));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+}
+fn top(o: &str) -> &str { o.lines().find(|l| !l.starts_with('#') && !l.starts_with("--")).unwrap_or("") }
+
+#[test]
+fn music_in_a_mood_finds_tracks_of_a_mood_like_it() {
+    let b = Box_::new("moods");
+    music_library(&b);
+    for q in ["horror music", "creepy music", "dungeon music", "spooky soundtrack"] {
+        let o = b.ok(&["find", q, "-k", "sound", "-n", "4"]);
+        assert!(top(&o).contains("music_darkness_falls"), "{q}: {o}");
+    }
+    let o = b.ok(&["find", "cheerful music", "-k", "sound", "-n", "4"]);
+    assert!(top(&o).contains("music_happy_day"), "{o}");
+    // a mood's words stand for each other only in music: a dungeon wall is not a dark one
+    let o = b.ok(&["find", "dungeon wall", "-n", "4"]);
+    assert!(!o.contains("dark for dungeon") && !o.contains("darkness for dungeon"), "{o}");
+}
+
+#[test]
+fn asked_for_music_a_sting_goes_below_the_tracks_and_is_marked() {
+    let b = Box_::new("stings");
+    music_library(&b);
+    let o = b.ok(&["find", "battle music", "-k", "sound", "-n", "4"]);
+    assert!(top(&o).contains("music_battle_march"), "{o}");
+    assert!(o.lines().any(|l| l.contains("music_battle_sting_01") && l.contains("(sting, 4 s)")), "{o}");
+    // a theme beside a mood is music too; a tank's track is not
+    assert!(top(&b.afk(&["find", "battle theme", "-k", "sound", "-n", "4"]).1).contains("music_battle_march"));
+    let o = b.ok(&["find", "tank track", "-k", "sound", "-n", "4"]);
+    assert!(top(&o).contains("tank_track_loop") && !o.contains("(sting"), "{o}");
+    // asked for a jingle, the short piece is what is meant
+    let o = b.ok(&["find", "victory jingle", "-k", "sound", "-n", "4"]);
+    assert!(top(&o).contains("victory_jingle_01") && !o.contains("(sting"), "{o}");
 }

@@ -30,7 +30,8 @@ const SORT_WORDS: [(&str, &[&str]); 4] = [("character", &["chr", "character", "c
 /// `lent`: those words were borrowed from a family member or a look-alike.
 /// `other`: asked for near some packs, it is of a look neither theirs nor of the packs that go with them.
 /// `part`: words of the question it has only inside a word of its own (dog in Hotdog), and that word.
-pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub part: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)>, pub lent: bool, pub other: bool, pub kin: bool }
+/// `sting`: asked for music, the length in milliseconds of a sound too short to be a track; 0 for the rest.
+pub struct Hit { pub rec: u32, pub sting: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub part: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)>, pub lent: bool, pub other: bool, pub kin: bool }
 /// `kinds`: how many designs of each kind have every word, most first. `without`: how many designs of each kind lack only that word.
 /// `looks`: asked for near some packs, how many designs with every word are in them and how many in the packs that go with them.
 /// `head`: the question's head noun, the word the thing asked for is.
@@ -84,6 +85,8 @@ const PHRASE_W: f32 = 0.3;
 const NOT_A_PERSON: f32 = 0.15;
 /// What a word like the one asked for counts, against the word itself.
 const LIKE_W: f32 = 0.6;
+/// How far a sting goes below a track of the same step, when music is asked for.
+const STING_W: f32 = 0.2;
 /// Field weights, in the order name, sort, tag or part, folder, material, pack, describer's words.
 const FIELD: [f32; 7] = [3.0, 2.0, 1.2, 1.5, 1.0, 0.8, 0.6];
 fn fields(bits: u32) -> impl Iterator<Item = usize> {
@@ -265,7 +268,7 @@ impl Index {
     }
 
     pub fn find(&self, question: &str, f: &Filter, want: usize) -> Answer {
-        let groups = groups();
+        let mut groups = groups();
         let kinds = kinds();
         let raw = crate::util::words(question);
         let letter = raw.iter().any(|w| matches!(w.as_str(), "button" | "key" | "trigger" | "letter"));
@@ -285,6 +288,13 @@ impl Index {
         let named = said.and_then(|k| KINDS.iter().position(|x| *x == k));
         if named.is_some() && !words::sound_named(&q[head]) { q.remove(head); head = q.len() - 1; }
         let icon = f.kind.as_deref() == Some("ui") && raw.iter().any(|w| w == "icon" || w == "icons");
+        // music asked for in a mood finds the moods like it; and a sting is not the track asked for
+        let has = |l: &[&str]| q.iter().any(|w| l.contains(&w.as_str()));
+        let moods: HashSet<String> = words::MOODS.iter().flat_map(|g| g.split_whitespace()).map(singular).collect();
+        let mood = q.iter().any(|w| moods.contains(w));
+        let music = has(words::MUSIC) || mood && has(words::MUSIC_BY_MOOD);
+        if !f.plain && (music || mood && q.iter().any(|w| words::sound_named(w))) { for g in words::MOODS { join(&mut groups, g); } }
+        let stings = music && !has(words::STING_WORDS);
         let bm25 = bm25_on();
         let mut bm: Vec<f32> = if bm25 { vec![0f32; self.n] } else { vec![] };
         // the mean length of a name, from a sample of rows
@@ -481,6 +491,17 @@ impl Index {
             for x in v.iter_mut().take(200) { if self.rec(x.3).facts.px.iter().any(|p| *p >= 1024) { x.1 -= 0.4; x.2 -= 0.4; } }
             sort(&mut v);
         }
+        // asked for music, a short sound is a sting: below the tracks that answer as well, and not counted as one
+        let mut short: HashMap<u32, u32> = HashMap::new();
+        if stings {
+            for x in v.iter_mut().take(400) {
+                if KINDS[(self.row(x.3).bits & 15) as usize] != "sound" { continue; }
+                let ms = self.rec(x.3).facts.ms;
+                if ms > 0 && (ms as f32) < words::STING_SECS * 1000.0 { x.0 += 1; x.1 -= STING_W; short.insert(x.3, ms); }
+            }
+            sort(&mut v);
+        }
+        let whole = |r: u32| whole(r) && !short.contains_key(&r);
         let sort_of = |r: u32| KINDS[(self.row(r).bits & 15) as usize];
         let (mut kinds, mut without): (HashMap<&'static str, usize>, HashMap<(&'static str, u32), usize>) = Default::default();
         for x in &v {
@@ -534,7 +555,7 @@ impl Index {
                 .map(|x| (where_from((*x >> 32 & 0xff) as u32), String::from_utf8_lossy(self.term((*x & 0xffff_ffff) as usize).0).into_owned()));
             let lent = from_said.get(&rec).is_some_and(|x| x.2);
             let other = tiers.get(&rec) == Some(&OTHER) && STYLED.contains(&sort_of(rec));
-            Hit { rec, score, lacks, near, part, said, from, lent, other, kin: kin.contains(&rec) }
+            Hit { rec, score, lacks, near, part, said, from, lent, other, kin: kin.contains(&rec), sting: short.get(&rec).copied().unwrap_or(0) }
         }).collect();
         // kinds to say were left out, when the question may have asked for too much
         let mut without: Vec<(&'static str, String, usize)> = without.into_iter().filter(|((k, _), _)| kind.is_none() && !matches!(*k, "texture" | "material" | "scene" | "font")).map(|((k, b), n)| (k, q[b as usize].clone(), n)).collect();
@@ -748,11 +769,16 @@ pub fn keep(row: &Row, f: &Filter, kind: Option<u32>) -> bool {
 pub fn groups() -> HashMap<String, Vec<String>> {
     let own = std::fs::read_to_string(home().join("synonyms.txt")).unwrap_or_default();
     let mut m: HashMap<String, Vec<String>> = HashMap::new();
-    for g in words::GROUPS.iter().copied().chain(own.lines().filter(|l| !l.starts_with('#') && !l.contains(':'))) {
-        let ws: Vec<String> = g.split_whitespace().map(|w| singular(&w.to_lowercase())).collect();
-        for w in &ws { m.entry(w.clone()).or_default().extend(ws.iter().filter(|x| *x != w).cloned()); }
-    }
+    for g in words::GROUPS.iter().copied().chain(own.lines().filter(|l| !l.starts_with('#') && !l.contains(':'))) { join(&mut m, g); }
     m
+}
+/// Adds a group of words that stand for each other.
+fn join(m: &mut HashMap<String, Vec<String>>, g: &str) {
+    let ws: Vec<String> = g.split_whitespace().map(|w| singular(&w.to_lowercase())).collect();
+    for w in &ws {
+        let e = m.entry(w.clone()).or_default();
+        for x in ws.iter().filter(|x| *x != w) { if !e.contains(x) { e.push(x.clone()); } }
+    }
 }
 /// For a word, the sorts in which other words answer for it, and those words: `words::KINDS_OF` and the lines of
 /// `synonyms.txt` in its form (`SORT: WORD... / KIND...`).

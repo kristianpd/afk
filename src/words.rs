@@ -48,6 +48,24 @@ pub const GROUPS: &[&str] = &[
     "tense suspense suspenseful", "fun playful", "male masculine", "female feminine", "octopus squid kraken",
 ];
 
+/// Moods of music, a group a line: a question that asks for music (or ambience) with one of them finds the others,
+/// each counting less than the word asked. Kept apart from `GROUPS` so a dungeon wall is not a dark one.
+pub const MOODS: &[&str] = &[
+    "dark darkness gloomy gloom grim ominous sinister menacing eerie spooky creepy scary horror haunted dread dungeon crypt nightmare",
+    "cheerful happy fun upbeat cosy cozy peaceful joyful jolly merry playful lighthearted cheery",
+    "epic heroic battle action war combat fight boss orchestral",
+    "sad melancholy melancholic sorrowful mournful sombre somber tragic",
+    "mystery mysterious suspense suspenseful tense tension",
+];
+/// Words that ask for music outright.
+pub const MUSIC: &[&str] = &["music", "soundtrack", "bgm", "song"];
+/// Words that ask for music only beside a mood ("battle theme", "horror track"), since a tank has tracks.
+pub const MUSIC_BY_MOOD: &[&str] = &["track", "theme", "score"];
+/// Words that ask for the short piece itself, so it is not put below the long ones.
+pub const STING_WORDS: &[&str] = &["sting", "stinger", "jingle", "fanfare", "flourish"];
+/// A sound shorter than this, asked for as music, is a sting or a jingle rather than a track: it goes below the tracks and is marked.
+pub const STING_SECS: f32 = 15.0;
+
 /// Real sizes of common things, a line each: the words that name it, then the usual range of its longest side in metres.
 /// A model named for one of them and several times off is said to be (`real::fit`).
 pub const REAL_SIZE: &[&str] = &[

@@ -59,7 +59,8 @@ ambience loops; footsteps; sky; ground; HUD bars and buttons; animals.
 - **States** (pressed, hover, lit, open, broken): `afk sheet ID --variants` draws the family; pick a pair that
   visibly differs, from one family (Button_04 with Button_04_Glow), or a family that has one before "none".
 - **Sounds**: the line gives length, loop, loudness and character; check the length against the use (a footstep
-  under 0.5 s, an ambience a long loop), prefer a marked loop for what loops, and state length and loop.
+  under 0.5 s, an ambience a long loop), prefer a marked loop for what loops, and state length and loop. Asked for
+  music, a sound under 15 s is marked `(sting, 3 s)` and put below the tracks: a sting is not a level's music.
 - **Animations**: the line gives length, looping, how the body moves and `body: male|female` when the file or its
   folder says. Take a set from one pack and one body so the skeleton matches.
 
