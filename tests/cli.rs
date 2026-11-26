@@ -1777,3 +1777,13 @@ fn pick_reads_the_seen_log_it_is_given() {
     assert_eq!(split(&b, &["pick", &id], &[("AFK_SEEN", a)]).0, 0);
     assert_eq!(split(&b, &["pick", &id], &[("AFK_SEEN", z)]).0, 1);
 }
+
+#[test]
+fn a_name_with_a_prefix_is_found_by_name() {
+    let b = Box_::new("byname");
+    // the prefix is a word of another name, so it is a known word that names nothing here
+    b.put("lib/models/fort-pack/FBX/Rock_SM_Big_01.fbx", &fixture::cube(50.0, 50.0, 50.0, 1.0, true, true));
+    b.library();
+    let o = b.ok(&["show", "SM_Bld_GuardTower_02", "--paths"]);
+    assert!(o.trim_end().ends_with("SM_Bld_GuardTower_02.fbx"), "{o}");
+}

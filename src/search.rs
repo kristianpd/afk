@@ -133,8 +133,10 @@ impl Index {
     /// Every record with exactly this name.
     pub fn called(&self, name: &str) -> Vec<u32> {
         let mut out: Option<HashSet<u32>> = None;
-        for w in crate::util::words(name) {
+        for (k, w) in crate::util::words(name).into_iter().enumerate() {
             if w.len() <= 2 && w.starts_with('0') { continue; }
+            // names are kept without a leading prefix, so it narrows nothing
+            if k == 0 && crate::words::PREFIXES.contains(&w.as_str()) { continue; }
             let Some(i) = self.exact(&singular(&w)) else { continue };
             let (_, at, n) = self.term(i);
             let s: HashSet<u32> = self.list(at, n).filter(|(_, b)| b & crate::index::NAME != 0).map(|(r, _)| r).collect();
