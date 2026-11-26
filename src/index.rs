@@ -472,6 +472,7 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
     scales(&mut recs);
     for r in recs.iter_mut() { let w = sized(r); if !w.is_empty() { if !r.facts.tags.is_empty() { r.facts.tags.push(' '); } r.facts.tags += &w.join(" "); } }
     felt(&mut recs);
+    styled(&mut recs);
     near(&mut recs);
     crate::kin::kin(&mut recs);
     crate::same::link(&mut recs);
@@ -514,6 +515,41 @@ fn sized(r: &Rec) -> Vec<&'static str> {
     v.push(match most { x if x < 0.06 => "coin-sized", x if x < 0.45 => "hand-sized", x if x < 1.3 => "furniture-sized", x if x < 2.6 => "person-sized", x if x < 7.0 => "car-sized", x if x < 30.0 => "building-sized", _ => "terrain-sized" });
     if most >= 0.45 { match h { x if (0.3..0.65).contains(&x) => v.push("knee-high"), x if (0.75..1.35).contains(&x) => v.push("waist-high"), x if (1.5..2.2).contains(&x) => v.push("head-high"), x if x < 0.12 && side > 0.9 => v.push("ground-level"), _ => {} } }
     v
+}
+/// Tags of a model's style, from what is measured of it and of the materials and pictures it wears. Tags, not a genre.
+pub const STYLE: &[&str] = &["flat-coloured", "detailed", "vivid", "muted", "dark", "light"];
+/// A model's style, worked out at index time from facts already measured, so nothing is measured again:
+/// - what it wears is the materials and pictures of its pack its file names (Barrel_Mat.tres is the material Barrel_Mat);
+/// - `flat-coloured`: one of them is a colour chart (palette) or has no picture (untextured), and none is a detail picture;
+/// - `detailed`: one of them is a detail picture (bumpy, a normal map), or it has six times the triangles that
+///   models of its size (its `-sized` tag) have in the middle of the library, and at least 1500;
+/// - `vivid`, `dark`, `light`: as one of them is tagged, else from its own colours, the most first: a strong hue is
+///   vivid, black dark, white light;
+/// - `muted`: one of them is muted or greyscale, and it is not vivid.
+fn styled(recs: &mut [Rec]) {
+    let key = |pack: &str, name: &str| format!("{pack}\0{}", name.rsplit_once('.').filter(|(_, e)| e.len() <= 4).map_or(name, |x| x.0).to_ascii_lowercase());
+    let worn: HashMap<String, String> = recs.iter().filter(|r| matches!(r.kind.as_str(), "material" | "texture")).map(|r| (key(&r.pack, &r.name), r.facts.tags.clone())).collect();
+    let size_of = |r: &Rec| r.facts.tags.split(' ').find(|t| t.ends_with("-sized")).map(String::from);
+    let mut by: HashMap<String, Vec<u32>> = HashMap::new();
+    for r in recs.iter().filter(|r| r.kind == "model" && r.facts.tris > 0) { if let Some(s) = size_of(r) { by.entry(s).or_default().push(r.facts.tris); } }
+    let mid: HashMap<String, u32> = by.into_iter().map(|(k, mut v)| { v.sort_unstable(); (k, v[v.len() / 2]) }).collect();
+    for r in recs.iter_mut().filter(|r| r.kind == "model") {
+        let mut on: Vec<&str> = Vec::new();
+        let tags: Vec<&String> = r.facts.textures.split(';').filter(|t| !t.is_empty()).filter_map(|t| worn.get(&key(&r.pack, t))).collect();
+        let any = |w: &[&str]| tags.iter().any(|t| t.split(' ').any(|x| w.contains(&x)));
+        let detail = any(&["bumpy", "normal"]);
+        if any(&["palette", "untextured"]) && !detail { on.push("flat-coloured"); }
+        let dense = r.facts.tris >= 1500 && size_of(r).and_then(|s| mid.get(&s).copied()).is_some_and(|m| r.facts.tris >= m.saturating_mul(6));
+        if detail || dense { on.push("detailed"); }
+        let first = r.facts.tags.split(' ').find(|t| facts::look::COLOURS.contains(t));
+        let strong = |c: &str| matches!(c, "red" | "orange" | "yellow" | "green" | "teal" | "blue" | "purple" | "pink");
+        let vivid = any(&["vivid"]) || first.is_some_and(strong);
+        if vivid { on.push("vivid"); }
+        else if any(&["muted", "greyscale"]) { on.push("muted"); }
+        if any(&["dark"]) || first == Some("black") { on.push("dark"); }
+        if any(&["light"]) || first == Some("white") { on.push("light"); }
+        for w in on { if !r.facts.tags.split(' ').any(|t| t == w) { if !r.facts.tags.is_empty() { r.facts.tags.push(' '); } r.facts.tags += w; } }
+    }
 }
 /// What each pack is about and how fine its models are: the words its names use that other packs' seldom do, and for
 /// the rest the words most of its things share.
@@ -662,6 +698,22 @@ pub fn labels() -> BTreeMap<String, String> {
     t.lines().filter_map(|l| l.split_once('\t')).map(|(a, b)| (a.to_string(), b.to_string())).collect()
 }
 
+/// The words a folder's or a material's name gives: no numbers, versions or storage prefixes, shortenings said in full,
+/// and none of `known`.
+fn file_words(s: &str, known: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, w) in crate::util::words(s).into_iter().enumerate() {
+        if words::version(&w) || (k == 0 && words::PREFIXES.contains(&w.as_str())) || words::FOLDERS.contains(&w.as_str()) { continue; }
+        let long = words::SHORT.iter().find(|x| x.0 == w).map(|x| x.1);
+        if w.len() < 3 && long.is_none() && !matches!(w.as_str(), "ui" | "fx") { continue; }
+        for l in long.map(|l| l.split(' ').collect::<Vec<_>>()).unwrap_or_default().into_iter().map(String::from).chain(std::iter::once(w)) {
+            let l = singular(&l);
+            if !known.contains(&l) && !out.contains(&l) { out.push(l); }
+        }
+    }
+    out
+}
+
 pub const NAME: u32 = 1;
 pub const HEAD: u32 = 2;
 pub const FOLDER: u32 = 4;
@@ -669,10 +721,12 @@ pub const PACK: u32 = 8;
 pub const TAG: u32 = 16;
 /// The name of something it only holds.
 pub const PART: u32 = 32;
+/// The name of a material or picture it wears.
+pub const SKIN: u32 = 64;
 /// How many of a posting's low bits say where the word stood.
-pub const BITS: u32 = 6;
+pub const BITS: u32 = 7;
 pub const PARTS: usize = 6;
-pub const MAGIC: &[u8; 8] = b"AFKIDX04";
+pub const MAGIC: &[u8; 8] = b"AFKIDX05";
 pub const ROW: usize = 40;
 
 /// Write index.tsv and index.bin.
@@ -699,6 +753,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         let head = all.iter().rev().find(|w| !is_num(w) && w.len() > 1 && !words::BROKEN.contains(&w.as_str())).cloned();
         for (k, w) in all.iter().enumerate() {
             let bits = NAME | if head.as_ref() == Some(w) { HEAD } else { 0 };
+            if k == 0 && words::PREFIXES.contains(&w.as_str()) { continue; }
             if !is_num(w) || w.len() > 2 || !w.starts_with('0') { add(&mut post, &singular(w), n, bits); }
             for (s, long) in words::SHORT.iter().filter(|(s, _)| s == w) { let _ = s; for l in long.split(' ') { add(&mut post, l, n, NAME); } }
             if let Some(next) = all.get(k + 1) {
@@ -707,7 +762,15 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         }
         if let Some(f) = folders.get(i) {
             for part in f.split('/').filter(|p| !words::FOLDERS.contains(&p.to_ascii_lowercase().as_str())) {
-                for w in crate::util::words(part) { if !is_num(&w) { add(&mut post, &singular(&w), n, FOLDER); } }
+                for w in file_words(part, &[]) { add(&mut post, &w, n, FOLDER); }
+            }
+        }
+        // what its materials and pictures are called: Rust_Metal_01 is rust and metal; what its pack or name says already is left out
+        if !r.facts.textures.is_empty() {
+            let known: Vec<String> = crate::util::words(&r.pack).into_iter().chain(all.iter().cloned()).map(|w| singular(&w)).collect();
+            for t in r.facts.textures.split(';') {
+                let t = t.rsplit_once('.').filter(|(_, e)| e.len() <= 4).map_or(t, |x| x.0);
+                for w in file_words(t, &known) { if !words::SKIN_NOISE.contains(&w.as_str()) { add(&mut post, &w, n, SKIN); } }
             }
         }
         for (said, bit) in [(&r.facts.tags, TAG), (&r.facts.parts, PART)] { for w in crate::util::words(said) { if !is_num(&w) && w.len() > 1 { add(&mut post, &singular(&w), n, bit); } } }

@@ -1496,3 +1496,84 @@ fn describers_adding_at_once_lose_nothing() {
     for id in all.iter() { assert!(t.contains(&format!("{id}\twhat: thing {id}")), "{id} lost: {t}"); }
     assert!(!b.dir.join("home/words/.many.lock").exists());
 }
+
+/// A Godot scene that wears one material, and the material, with one picture.
+fn worn_scene(b: &Box_, pack: &str, name: &str, mat: &str, pic: &str) {
+    b.put(&format!("lib/{pack}/Prefabs/{name}.tscn"), format!("[gd_scene format=3]\n[ext_resource type=\"Material\" path=\"res://Mat/{mat}.tres\" id=\"1\"]\n[node name=\"{name}\" type=\"Node3D\"]\n").as_bytes());
+    b.put(&format!("lib/{pack}/Mat/{mat}.tres"), format!("[gd_resource type=\"StandardMaterial3D\" format=3]\n[ext_resource type=\"Texture2D\" path=\"res://Tex/{pic}.png\" id=\"1\"]\n[resource]\nalbedo_texture = ExtResource(\"1\")\n").as_bytes());
+}
+#[test]
+fn folders_and_materials_are_searched_below_names() {
+    let b = Box_::new("filewords");
+    let cube = |h: f64| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    b.put("lib/house-pack/Props/Furniture/Kitchen/Version2/Table_01.fbx", &cube(80.0));
+    b.put("lib/house-pack/Props/Kitchen_Table_02.fbx", &cube(90.0));
+    b.put("lib/house-pack/Bld/Wall_01.fbx", &cube(300.0));
+    b.put("lib/house-pack/Props/SM_Crate_01.fbx", &cube(60.0));
+    b.put("lib/house-pack/FBX/Barrel_01.fbx", &cube(110.0));
+    worn_scene(&b, "house-pack", "Barrel_01", "Rust_Metal_01", "rust");
+    b.put("lib/house-pack/Tex/rust.png", &fixture::png(8, 8, |_, _| [120, 60, 30, 255]));
+    b.put("lib/house-pack/Props/Rusty_Barrel_02.fbx", &cube(120.0));
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    // a folder's words find it, below what has the words in its name, and it says where they were
+    let o = b.ok(&["find", "kitchen table"]);
+    let (name, folder) = (o.find("Kitchen_Table_02"), o.find("Table_01"));
+    assert!(name.is_some() && folder.is_some() && name < folder, "{o}");
+    assert!(o.lines().any(|l| l.contains("Table_01") && l.contains("(folder: kitchen)")) && !o.lines().any(|l| l.contains("Kitchen_Table_02") && l.contains("(folder")), "{o}");
+    // a version folder is not a word
+    assert!(!b.afk(&["find", "version"]).1.contains("Table_01"));
+    // what a material is called finds what wears it
+    let o = b.ok(&["find", "rust barrel"]);
+    let (name, worn) = (o.find("Rusty_Barrel_02"), o.find("Barrel_01"));
+    assert!(name.is_some() && worn.is_some() && name < worn, "{o}");
+    assert!(o.lines().any(|l| l.contains("Barrel_01") && l.contains("(material: rust)")), "{o}");
+    assert!(b.ok(&["find", "rusty barrel"]).lines().any(|l| l.contains("Barrel_01") && l.contains("(material: rust)")));
+    // a shortened folder is said in full; a storage prefix is not a word
+    let o = b.ok(&["find", "building wall"]);
+    assert!(first(&o).contains("Wall_01") && first(&o).contains("(folder: building)"), "{o}");
+    assert!(!b.afk(&["find", "sm"]).1.contains("SM_Crate_01"));
+}
+#[test]
+fn pack_labels_are_searched_lowest_and_at_once() {
+    let b = Box_::new("labelled");
+    let cube = |h: f64| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    b.put("lib/sea-pack/Props/Barrel_03.fbx", &cube(100.0));
+    b.put("lib/farm-pack/Props/Barrel_Oak_04.fbx", &cube(101.0));
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    // labelled, with no index run: the labelled pack's barrel comes first, and says why
+    b.ok(&["label", "sea-pack", "pirate", "cove"]);
+    let o = b.ok(&["find", "pirate barrel"]);
+    assert!(first(&o).contains("Barrel_03") && first(&o).contains("(pack: pirate)"), "{o}");
+    assert!(b.ok(&["find", "barrel", "-p", "cove"]).contains("Barrel_03"));
+    // a name, then a folder, then the label
+    b.put("lib/farm-pack/Props/Pirate_Barrel_05.fbx", &cube(102.0));
+    b.put("lib/farm-pack/Pirate/Barrel_Iron_06.fbx", &cube(103.0));
+    b.ok(&["index"]);
+    let o = b.ok(&["find", "pirate barrel", "-n", "5"]);
+    let at = |n: &str| o.find(n).unwrap_or_else(|| panic!("{n}: {o}"));
+    assert!(at("Pirate_Barrel_05") < at("Barrel_Iron_06") && at("Barrel_Iron_06") < at("Barrel_03"), "{o}");
+}
+#[test]
+fn models_get_style_tags_from_what_they_wear() {
+    let b = Box_::new("style");
+    let cube = |h: f64| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    for n in ["Crate_Flat", "Crate_Grain"] { b.put(&format!("lib/yard-pack/FBX/{n}.fbx"), &cube(100.0)); }
+    worn_scene(&b, "yard-pack", "Crate_Flat", "Palette_Mat", "Atlas_01");
+    b.put("lib/yard-pack/Tex/Atlas_01.png", &fixture::png(256, 256, |x, y| { let k = (x / 32 + y / 32 * 8) as u8; [k.wrapping_mul(67), k.wrapping_mul(131), k.wrapping_mul(29), 255] }));
+    worn_scene(&b, "yard-pack", "Crate_Grain", "Grain_Mat", "Grain_01");
+    b.put("lib/yard-pack/Tex/Grain_01.png", &fixture::png(64, 64, |x, y| { let g = ((x * 73 ^ y * 151).wrapping_mul(2654435761) >> 11 & 127) as u8; [90 + g, 60 + g / 2, 30, 255] }));
+    // and a normal map that makes it bumpy
+    b.put("lib/yard-pack/Mat/Grain_Mat.tres", b"[gd_resource type=\"StandardMaterial3D\" format=3]\n[ext_resource type=\"Texture2D\" path=\"res://Tex/Grain_01.png\" id=\"1\"]\n[ext_resource type=\"Texture2D\" path=\"res://Tex/Grain_Normal.png\" id=\"2\"]\n[resource]\nalbedo_texture = ExtResource(\"1\")\nnormal_enabled = true\nnormal_texture = ExtResource(\"2\")\n");
+    b.put("lib/yard-pack/Tex/Grain_Normal.png", &fixture::png(64, 64, |x, y| { let (u, v) = ((x as f32 / 5.0).sin() * 0.5, (y as f32 / 5.0).cos() * 0.5); let k = (1.0 - u * u - v * v).sqrt(); [128 + (u * 127.0) as u8, (128.0 + v * 127.0) as u8, (128.0 + k * 127.0) as u8, 255] }));
+    b.ok(&["add", "../lib", "--name", "lib"]);
+    b.ok(&["index"]);
+    let flat = b.ok(&["show", "Crate_Flat"]);
+    assert!(flat.contains("flat-coloured") && !flat.contains("detailed"), "{flat}");
+    let grain = b.ok(&["show", "Crate_Grain"]);
+    assert!(grain.contains("detailed") && !grain.contains("flat-coloured"), "{grain}");
+    // the tags are searched and shown in the facts line
+    let o = b.ok(&["find", "detailed crate"]);
+    assert!(first(&o).contains("Crate_Grain") && first(&o).contains("detailed"), "{o}");
+}

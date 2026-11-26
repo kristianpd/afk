@@ -95,7 +95,17 @@ pub const STOP: &[&str] = &["a", "an", "the", "of", "for", "on", "in", "and", "o
 /// Folder words that say how files are stored, not what they are.
 pub const FOLDERS: &[&str] = &["assets", "models", "model", "fbx", "obj", "prefabs", "prefab", "meshes", "mesh", "source", "sourcefiles", "files",
     "sprites", "textures", "texture", "png", "animations", "animation", "audio", "sounds", "extracted", "resources", "materials", "unity", "godot",
-    "unreal", "content", "staticmeshes", "static", "static_meshes", "glb", "gltf", "ui", "wav", "ogg"];
+    "unreal", "content", "staticmeshes", "static", "static_meshes", "glb", "gltf", "ui", "wav", "ogg", "export", "exports", "import", "imported", "art", "lods", "lod"];
+/// Prefixes of names that say how a file is stored (static or skinned mesh), not what it is.
+pub const PREFIXES: &[&str] = &["sm", "sk", "smesh", "skm"];
+/// Words in the names of materials and pictures that say which map or file they are, not what is drawn.
+pub const SKIN_NOISE: &[&str] = &["mat", "mats", "material", "materials", "mtl", "tex", "texture", "textures", "albedo", "normal", "normals", "nrm", "norm",
+    "diffuse", "diff", "basecolor", "basecolour", "base", "color", "colour", "col", "map", "maps", "ao", "orm", "arm", "rma", "mask", "masks", "rough",
+    "roughness", "metallic", "metalness", "gloss", "smoothness", "spec", "specular", "emission", "emissive", "emit", "height", "bump", "occlusion",
+    "png", "tga", "psd", "jpg", "jpeg", "tif", "tiff", "exr", "dds", "tres", "res", "shader", "standard", "default", "lit", "unlit", "urp", "hdrp",
+    "alt", "new", "copy", "final", "atlas", "lod", "opengl", "directx", "gl", "dx", "instance", "inst"];
+/// A word of a folder's name that says which copy or version it is: `v2` and `1.0` are cut into `v` and numbers.
+pub fn version(w: &str) -> bool { w.bytes().all(|b| b.is_ascii_digit()) || matches!(w, "v" | "ver" | "version" | "rev") }
 pub const KIND_DIRS: &[&str] = &["models", "audio", "sounds", "sfx", "music", "ui", "textures", "animation", "animations", "vfx", "fonts", "materials"];
 /// Query words that name a kind of asset rather than a thing.
 pub fn kind_word(w: &str) -> bool { matches!(w, "icon" | "sprite" | "sound" | "audio" | "model" | "mesh" | "prop" | "texture" | "material" | "animation" | "anim" | "font" | "sfx" | "building") }

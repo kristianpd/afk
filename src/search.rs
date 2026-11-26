@@ -1,5 +1,5 @@
 //! Searching: read only the word lists a question needs, score, keep one result per design.
-use crate::index::{Rec, BITS, FOLDER, HEAD, KINDS, MAGIC, NAME, PACK, PART, PARTS, ROW, TAG};
+use crate::index::{Rec, BITS, FOLDER, HEAD, KINDS, MAGIC, NAME, PACK, PART, PARTS, ROW, SKIN, TAG};
 use crate::facts;
 use crate::util::*;
 use crate::words;
@@ -15,7 +15,8 @@ pub struct Filter { pub kind: Option<String>, pub size: Option<(f32, f32)>, pub 
 /// `lacks`: the question's words it has nothing for. `near`: those it has only a word like, and that word.
 #[derive(Default)]
 /// `said`: the field of its description a word of the question was found in only there.
-pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub said: Option<String> }
+/// `from`: where a word of the question was found when that was only in its folder, its materials or its pack: `("folder", "kitchen")`.
+pub struct Hit { pub rec: u32, pub score: f32, pub lacks: Vec<String>, pub near: Vec<(String, String)>, pub said: Option<String>, pub from: Option<(&'static str, String)> }
 /// `kinds`: how many designs of each kind have every word, most first. `without`: how many designs of each kind lack only that word.
 #[derive(Default)]
 pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: Vec<(String, Option<String>)>, pub slips: Vec<(String, String)>, pub designs: usize, pub kinds: Vec<(&'static str, usize)>, pub without: Vec<(&'static str, String, usize)> }
@@ -24,6 +25,12 @@ const HERE: u32 = 1 << 31;
 const ITSELF: f32 = 8.0;
 /// Where a describer's word counts: a little below a name.
 const SAID: f32 = 0.9;
+/// Where the words of its files and pack count: a folder, then a material or picture it wears, then its pack's name and labels.
+const IN_FOLDER: f32 = 0.55;
+const IN_SKIN: f32 = 0.5;
+const IN_PACK: f32 = 0.4;
+/// What a word found only in the files or the pack is said to be found in, by its bit.
+fn where_from(bits: u32) -> &'static str { if bits & FOLDER != 0 { "folder" } else if bits & SKIN != 0 { "material" } else { "pack" } }
 /// What an index word is to a word of a question: the word itself or a form of it, or only something like it.
 #[derive(Clone, Copy)]
 struct Mean { term: usize, close: f32, like: bool }
@@ -200,6 +207,10 @@ impl Index {
         let mut need = 0u32;
         let said = self.said.as_ref();
         let mut from_said: HashMap<u32, (usize, u32)> = HashMap::new();
+        // the words a record has in its name, tags, parts or description; and the first it has only in its files or pack:
+        // the word's place in the question, its bit and its term, packed
+        let mut named_in = vec![0u32; self.n];
+        let mut from_file: HashMap<u32, u64> = HashMap::new();
         // a pair that names one thing ("guard tower" for guardtower) answers both of its words
         for (i, w) in q.iter().enumerate() {
             let mut list = self.meanings(w, &groups, f.plain);
@@ -227,11 +238,15 @@ impl Index {
             for &Mean { term, close, like } in &list {
                 let (_, at, n) = self.term(term);
                 for (r, bits) in self.list(at, n) {
-                    let place = if bits & NAME != 0 { 1.0 } else if bits & FOLDER != 0 { 0.55 } else if bits & (TAG | PART) != 0 { 0.65 } else { 0.4 };
+                    let place = if bits & NAME != 0 { 1.0 } else if bits & (TAG | PART) != 0 { 0.65 } else if bits & FOLDER != 0 { IN_FOLDER } else if bits & SKIN != 0 { IN_SKIN } else { IN_PACK };
                     let like = like || bits == PART;
                     // the word itself counts before any word like it, wherever either is
                     let v = close * place + if like { 0.0 } else { ITSELF };
-                    if close >= 0.6 { held[r as usize] |= bit; if !like { own[r as usize] |= bit | if bits & (NAME | FOLDER | TAG) != 0 { HERE } else { 0 }; } }
+                    if close >= 0.6 {
+                        held[r as usize] |= bit;
+                        if !like { own[r as usize] |= bit | if bits & (NAME | FOLDER | TAG | SKIN) != 0 { HERE } else { 0 }; }
+                        if bits & (NAME | TAG | PART) != 0 { named_in[r as usize] |= bit; } else { from_file.entry(r).or_insert((i as u64) << 40 | (bits as u64) << 32 | term as u64); }
+                    }
                     let c = &mut now[r as usize];
                     if *c == 0.0 { touched.push(r); }
                     if v > *c { *c = v; }
@@ -246,6 +261,7 @@ impl Index {
                             if close >= 0.6 {
                                 // a word found only in what was written of it is said with the field it is in
                                 if held[r as usize] & bit == 0 { from_said.entry(r).or_insert((k, field)); }
+                                named_in[r as usize] |= bit;
                                 held[r as usize] |= bit;
                                 if !like { own[r as usize] |= bit | HERE; }
                             }
@@ -327,7 +343,10 @@ impl Index {
                 if let Some(m) = by.first() { near.push((w.clone(), String::from_utf8_lossy(self.term(m.term).0).into_owned())); }
             }
             let said = from_said.get(&rec).and_then(|(k, f)| Some(said?.field(*k, *f))).filter(|s| !s.is_empty());
-            Hit { rec, score, lacks, near, said }
+            // a word it has only in its folder, materials or pack is said with where it was found
+            let from = from_file.get(&rec).filter(|x| (**x >> 40) < 31 && named_in[rec as usize] >> (**x >> 40) & 1 == 0)
+                .map(|x| (where_from((*x >> 32 & 0xff) as u32), String::from_utf8_lossy(self.term((*x & 0xffff_ffff) as usize).0).into_owned()));
+            Hit { rec, score, lacks, near, said, from }
         }).collect();
         // kinds to say were left out, when the question may have asked for too much
         let mut without: Vec<(&'static str, String, usize)> = without.into_iter().filter(|((k, _), _)| kind.is_none() && !matches!(*k, "texture" | "material" | "scene" | "font")).map(|((k, b), n)| (k, q[b as usize].clone(), n)).collect();

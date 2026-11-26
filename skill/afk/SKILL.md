@@ -55,6 +55,9 @@ Sheets pick their own new file and print where; give `-o FILE.png` only to keep 
 - Words a describer wrote for what a thing is are searched too, and an `is:` line under a result says them
   (what it is, its use, style, mood and look); `(described: ...)` marks a result found only through them.
   Keep a set to one look by its `style:` and `look:` words, then confirm on the sheet.
+- Folder names, material and picture names, and pack labels are searched too, below names: `(folder: kitchen)`,
+  `(material: rust)` or `(pack: pirate)` says a word was found only there. Models carry measured style tags
+  (flat-coloured, detailed, vivid, muted, dark, light) in their line; they are looks, not genres.
 - Reading the sheet is one call and part of the answer, not an extra: in tests, the picks that went wrong
   (a sword twice too long, a wall kit that clashed with the rest) were ones made from text alone.
 

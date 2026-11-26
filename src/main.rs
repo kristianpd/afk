@@ -53,6 +53,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --with W     only what also comes burnt, destroyed, open, pressed, looped...: one state, broken (any of them), states (any at all) or parts
       -n 5         results per question     --all  also show what this game rejected
       --plain      no synonyms              --json
+      folder, material and picture names and pack labels are searched too, below names: (folder: kitchen),
+      (material: rust), (pack: pirate) say a word was only there; models' style tags: flat-coloured detailed vivid muted dark light
       --sheet, -S  also draw the results, numbered, a question to a row (-o FILE.png, else a new file in the temp folder)
       --paths      one line a result: number TAB id TAB the file a game imports
       --words NAME whose descriptions are searched and said (is: lines); AFK_WORDS=NAME too, none for nobody's;
@@ -105,7 +107,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk remove NAME         stop searching a folder; its files are not touched
   afk sources             the folders
   afk index [--names]     read what changed (--names: skip measuring)
-  afk label PACK WORDS    theme or style words for a pack
+  afk label PACK WORDS    theme or style words for a pack, searched at once (below names and folders) and by -p
   afk where               the index file: one asset a line, tab separated, made for grep
 ";
 
@@ -282,19 +284,24 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
             l.insert(a.words[0].clone(), a.words[1..].join(" ").replace(['\t', '\n'], " "));
             let t: String = l.iter().map(|(a, b)| format!("{a}\t{b}\n")).collect();
             util::write_atomic(&home().join("labels.tsv"), t.as_bytes()).map_err(|e| e.to_string())?;
-            let _ = writeln!(out, "{}: {}; run afk index --names to use it", a.words[0], a.words[1..].join(" "));
+            // the index takes the words at once, from what it already knows
+            if home().join("index.tsv").is_file() { rebuild()?; }
+            let _ = writeln!(out, "{}: {}", a.words[0], a.words[1..].join(" "));
         }
         // rebuild index.bin from an index.tsv (used to test very large libraries without very large libraries)
-        "rebuild" => {
-            let t = std::fs::read_to_string(home().join("index.tsv")).map_err(|e| e.to_string())?;
-            let recs: Vec<Rec> = t.lines().filter(|l| !l.starts_with('#')).filter_map(Rec::parse).collect();
-            let folders: Vec<String> = recs.iter().map(|r| r.paths[0].rsplit_once('/').map(|x| x.0).unwrap_or("").replacen(r.pack.as_str(), "", 1)).collect();
-            let _ = writeln!(out, "{} assets", index::store(&recs, &folders, &index::labels())?);
-        }
+        "rebuild" => { let _ = writeln!(out, "{} assets", rebuild()?); }
         "where" => { let _ = writeln!(out, "{}", home().join("index.tsv").display()); }
         _ => return Err(format!("no command {cmd}; see afk help")),
     }
     Ok(0)
+}
+
+/// index.bin and the pack list made again from index.tsv, with the labels as they are now.
+fn rebuild() -> Result<usize, String> {
+    let t = std::fs::read_to_string(home().join("index.tsv")).map_err(|e| e.to_string())?;
+    let recs: Vec<Rec> = t.lines().filter(|l| !l.starts_with('#')).filter_map(Rec::parse).collect();
+    let folders: Vec<String> = recs.iter().map(|r| r.paths.first().and_then(|p| p.rsplit_once('/')).map(|x| x.0).unwrap_or("").replacen(r.pack.as_str(), "", 1)).collect();
+    index::store(&recs, &folders, &index::labels())
 }
 
 /// One pick, unpick or approval: the asset, the name it gets, the side it is made ready at, a note.
@@ -962,6 +969,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             for (w, t) in &h.near { let _ = if w == t { write!(out, "  (only in it: {w})") } else { write!(out, "  ({t} for {w})") }; }
             if !h.lacks.is_empty() { let _ = write!(out, "  (no {})", h.lacks.join(", no ")); }
             if let Some(f) = &h.said { let _ = write!(out, "  (described: {f})"); }
+            if let (Some((at, w)), None) = (&h.from, &h.said) { let _ = write!(out, "  ({at}: {w})"); }
             out.push('\n');
             if let Some(t) = ix.is(h.rec) { let _ = writeln!(out, "  is: {t}"); }
         }
@@ -1026,6 +1034,10 @@ fn measured(r: &Rec, kind: bool) -> String {
         // what the name and the pack already say is not said again
         let said: Vec<String> = util::words(&r.name).into_iter().chain(util::words(&r.pack)).map(|w| singular(&w)).collect();
         let t: Vec<&str> = f.tags.split(' ').filter(|t| !t.is_empty() && !said.contains(&singular(t))).take(8).collect();
+        if !t.is_empty() { put(t.join(" ")); }
+    }
+    if r.kind == "model" {
+        let t: Vec<&str> = f.tags.split(' ').filter(|t| index::STYLE.contains(t)).collect();
         if !t.is_empty() { put(t.join(" ")); }
     }
     if r.variants > 1 { put(format!("{} variants", r.variants)); }
