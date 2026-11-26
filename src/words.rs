@@ -16,7 +16,7 @@ pub const SHORT: &[(&str, &str)] = &[
 pub const GROUPS: &[&str] = &[
     "destroyed damaged wreck wrecked broken ruin ruined burnt burned burntout crashed rubble derelict",
     "army military soldier", "soldier infantry trooper rifleman", "character person human", "enemy bandit raider",
-    "watchtower guardtower lookout", "wall barrier", "barrier barricade roadblock jersey", "checkpoint roadblock gate", "crate box chest case",
+    "ground terrain terrainsized dirt soil", "watchtower guardtower lookout", "wall barrier", "barrier barricade roadblock jersey", "checkpoint roadblock gate", "crate box chest case",
     "crate pallet", "gun rifle weapon", "pistol handgun sidearm", "nest emplacement", "barrel drum", "fuel oil gasoline petrol gas diesel",
     "antenna aerial dish mast", "dish satellite", "comms communications radio antenna", "razor barbed barb", "reticle crosshair", "minimap map radar",
     "health hp heart life", "distant far distance", "helicopter chopper heli", "plane aircraft airplane jet", "jet fighter", "car vehicle sedan",

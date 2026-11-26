@@ -2386,3 +2386,25 @@ fn a_clip_that_moves_a_person_comes_before_one_that_does_not() {
     let o = b.ok(&["find", "dog death", "-k", "anim"]);
     assert!(o.lines().nth(1).is_some_and(|l| l.contains("Dog_Death")), "{o}");
 }
+
+#[test]
+fn a_file_many_packs_carry_takes_no_words_from_their_names() {
+    let b = Box_::new("shared");
+    // columns of index.tsv: id kind name pack ... also_in(16) ... paths(19)
+    let row = |id: u32, name: &str, pack: &str, also: &str| {
+        let mut c = vec![String::new(); 25];
+        c[0] = format!("{id:08x}"); c[1] = "model".into(); c[2] = name.into(); c[3] = pack.into();
+        c[4] = "4".into(); c[5] = "0.1".into(); c[6] = "4".into(); c[7] = "100".into();
+        c[14] = "fbx".into(); c[16] = also.into(); c[17] = "lib".into(); c[19] = format!("{pack}/{name}.fbx");
+        c.join("\t") + "\n"
+    };
+    std::fs::create_dir_all(b.dir.join("home")).unwrap();
+    let t = row(1, "Ground_Grass_01", "snow-pack", "desert-pack,town-pack,farm-pack") + &row(2, "Ground_Rock_01", "snow-pack", "farm-pack");
+    std::fs::write(b.dir.join("home/index.tsv"), t).unwrap();
+    b.ok(&["rebuild"]);
+    let o = b.ok(&["find", "snow ground", "-n", "5"]);
+    let rock = o.lines().position(|l| l.contains("Ground_Rock_01")).unwrap_or_else(|| panic!("{o}"));
+    let grass = o.lines().position(|l| l.contains("Ground_Grass_01")).unwrap_or_else(|| panic!("{o}"));
+    // the file of two packs has the word from its pack; the one of four lacks it
+    assert!(o.starts_with("# snow ground: 1 match") && rock < grass && o.contains("these do not"), "{o}");
+}

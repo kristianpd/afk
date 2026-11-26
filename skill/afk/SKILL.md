@@ -14,7 +14,8 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    each word, `(label)` from the pack's name or labels, `no:` what it lacks), what each `holds:`, `goes with:`
    the packs nearest its look. Its first line, `sheet: PATH`, is one row a pack of its look: read it. Choose the pack whose
    look is the scene's. `find` ending with `a theme?` points here.
-2. **Ask all the roles at once near that pack and look at once.** Two or three words a role, split by commas:
+2. **Ask all the roles at once near that pack and look at once.** Two or three words a role, split by commas,
+   each saying what the thing is ("viking warrior", not "hero"; "snow ground", not "level"):
    `afk find "table, bench, barrel, lantern" --near PACK -k model -n 6 --sheet`: what is named for the role in the
    pack first, then in the packs that go with it, then in packs of its style; `(other style)` marks the rest. Read the sheet (a role to a row, numbered
    with name and size; the list under the results says which id). `-p PACK` only to stay strictly inside one.

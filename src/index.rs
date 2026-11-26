@@ -750,6 +750,8 @@ pub const NAME: u32 = 1;
 pub const HEAD: u32 = 2;
 pub const FOLDER: u32 = 4;
 pub const PACK: u32 = 8;
+/// A file in more packs than this takes no words from their names and labels.
+const SHARED: usize = 3;
 pub const TAG: u32 = 16;
 /// The name of something it only holds.
 pub const PART: u32 = 32;
@@ -837,7 +839,9 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         for (said, bit) in [(&plain_tags, TAG), (&r.facts.parts, PART)] { for w in crate::util::words(said) { if !is_num(&w) && w.len() > 1 { add(&mut post, &singular(&w), n, bit); } } }
         for (k, _) in crate::kin::each(&r.kin) { if let Some(t) = crate::kin::term(k) { add(&mut post, &t, n, TAG); } }
         prints.extend(facts::unhex(&r.facts.print).unwrap_or([0; 32]));
-        for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|s| !s.is_empty())) {
+        // a file many packs carry (a generic ground tile) is of none of their themes
+        let homes: Vec<&str> = std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|s| !s.is_empty())).collect();
+        for p in homes.iter().copied().filter(|_| homes.len() <= SHARED) {
             let ws = packs.entry(p).or_insert_with(|| {
                 let mut v: Vec<String> = crate::util::words(p).into_iter().chain(crate::util::words(labels.get(p).map(|s| s.as_str()).unwrap_or(""))).map(|w| singular(&w)).collect();
                 v.sort();
