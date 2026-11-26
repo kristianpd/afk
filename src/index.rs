@@ -458,13 +458,15 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
         let st = states[&split[i].0];
         if split[i].1 { flags.push("broken"); }
         if st[0] && st[1] { flags.push("twin"); }
-        if matches!(g.kind, "model") && facts.size == [0.0; 3] { flags.push(if errs > 0 { "unmeasured" } else { "nosize" }); }
+        // a prefab that only draws flat is a screen piece or an effect, whatever folder it sits in; its id stays as it was
+        let kind: &str = match (g.kind, facts.tags.split(' ').next()) { ("model", Some("interface")) => "ui", ("model", Some("effect")) => "vfx", (k, _) => k };
+        if kind == "model" && facts.size == [0.0; 3] { flags.push(if errs > 0 { "unmeasured" } else { "nosize" }); }
         let games = if src[g.src].game { g.pack.clone() } else { mine.join(",") };
         let first = &paths[0].rel;
         let place = if matches!(g.kind, "model" | "vfx") { "" } else { first.rsplit_once('/').map(|x| x.0).unwrap_or("") };
         let id = id_of(&format!("{}/{}/{}/{}/{}", src[g.src].name, g.pack, g.kind, place, bare(&g.name)));
         folders.push(first.rsplit_once('/').map(|x| x.0).unwrap_or("").replacen(g.pack.as_str(), "", 1));
-        recs.push(Rec { id, kind: g.kind.into(), name: g.name.clone(), pack: g.pack.clone(), facts, flags: flags.join(" "), builds: builds.join(" "),
+        recs.push(Rec { id, kind: kind.into(), name: g.name.clone(), pack: g.pack.clone(), facts, flags: flags.join(" "), builds: builds.join(" "),
             variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().map(|f| f.rel.clone()).collect(), beside: String::new(), kin: String::new() });
     }
     scales(&mut recs);

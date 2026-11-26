@@ -1460,6 +1460,7 @@ fn interfaces_and_effects_are_drawn_flat() {
     put("Prefabs/FX/FX_Flame_01.prefab", fx.as_bytes(), &g('f'));
     // damaged: cut short, numbers that are not numbers, a parent that is itself
     put("Prefabs/Menu_Broken_01.prefab", ui[..ui.len() * 2 / 3].replace("200", "1e999").replace("{fileID: 0}", "{fileID: 2}").as_bytes(), &g('9'));
+    put("Prefabs/Torch_Glow_01.prefab", fx.replace("FX_Flame_01", "Torch_Glow_01").as_bytes(), &g('8'));
     b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
     b.ok(&["index"]);
     let o = b.ok(&["show", "Menu_Panel_01"]);
@@ -1472,4 +1473,8 @@ fn interfaces_and_effects_are_drawn_flat() {
     assert!(o.contains("user interface red blue") && o.contains("2 pictures laid out, 200x100 units"), "{o}");
     assert!(o.contains("effect orange") && o.contains("1 particle systems"), "{o}");
     assert!(o.contains("Menu_Broken_01") && std::fs::read(b.dir.join("s.png")).unwrap().starts_with(b"\x89PNG"), "{o}");
+    // what draws flat is found as what it is, wherever it sits and whatever it is called
+    assert!(b.ok(&["find", "menu panel", "-k", "ui"]).contains("Menu_Panel_01"));
+    assert!(b.ok(&["find", "torch glow", "-k", "vfx"]).contains("Torch_Glow_01"));
+    assert!(b.ok(&["show", "Menu_Panel_01"]).lines().next().unwrap_or("").contains("  ui  "), "shown as ui");
 }

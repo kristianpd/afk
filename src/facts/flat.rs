@@ -485,7 +485,7 @@ pub fn text(q: &Pic, is: &Is) -> String {
 pub fn facts(path: &Path, c: &Cache) -> Result<Facts, String> {
     let (q, is) = picture(path, c, 96)?;
     let mut t = colours(&q);
-    let px = match is { Is::Interface(s, _) => s, Is::Effect(_) => { t.insert(0, "effect"); [0, 0] } };
+    let px = match is { Is::Interface(s, _) => { t.insert(0, "interface"); s }, Is::Effect(_) => { t.insert(0, "effect"); [0, 0] } };
     Ok(Facts { px, tags: t.join(" "), ..Default::default() })
 }
 

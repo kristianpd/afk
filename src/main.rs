@@ -543,6 +543,10 @@ fn tile(r: &Rec, c: &Cache, side: usize, cut: bool, ppm: Option<f32>) -> Result<
             return Ok((facts::motion::strip(&t, side), m));
         }
     }
+    // a screen piece made as a prefab: drawn flat
+    if r.kind == "ui" {
+        if let Some(Ok((q, is))) = built(r, "prefab").map(|f| facts::flat::picture(&f, c, side)) { let t = facts::flat::text(&q, &is); return Ok((q, t)); }
+    }
     if matches!(r.kind.as_str(), "model" | "anim" | "vfx") {
         let o = solid(r, c);
         if let Some((s, p)) = o.as_ref().ok().filter(|o| !o.0.tris.is_empty() || r.kind != "vfx" && built(r, "prefab").is_none()) {
