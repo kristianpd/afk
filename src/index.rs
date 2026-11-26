@@ -96,13 +96,17 @@ fn wanted(e: &str) -> bool { crate::exts::kind(e).is_some() }
 /// The kind a file is by its ending, name and folders, before anything in it is read. A folder counts by any word of
 /// its name (`RPG Icons`, `Character Animations`), except for scenes, whose folder is named for them alone. The first
 /// `skip` folders (the pack's own, `depth` of them, and those every file of the pack sits in) count only by their whole
-/// name: they are the pack's, not the file's; the folder a file sits in counts unless it is the pack's own.
-fn kind_of(rel: &str, e: &str, depth: usize, skip: usize) -> &'static str {
+/// name: they are the pack's, not the file's; the folder a file sits in counts unless it is the pack's own. So is a
+/// folder named with the pack's words alone.
+fn kind_of(rel: &str, e: &str, pack: &str, depth: usize, skip: usize) -> &'static str {
     let k = crate::exts::kind(e).unwrap_or("model");
     let low = rel.to_ascii_lowercase();
     let dirs: Vec<&str> = low.split('/').rev().skip(1).collect();
     let n = dirs.len();
-    let said: Vec<String> = rel.split('/').rev().skip(1).enumerate().filter(|(i, _)| n - i > skip || (*i == 0 && n > depth)).flat_map(|(_, d)| crate::util::words(d)).collect();
+    // a folder named only with the pack's words (a product's folder) is the pack's too
+    let own = crate::util::words(pack);
+    let theirs = |d: &str| { let w = crate::util::words(d); !w.is_empty() && w.iter().all(|x| own.contains(x)) };
+    let said: Vec<String> = rel.split('/').rev().skip(1).enumerate().filter(|(i, d)| (n - i > skip || (*i == 0 && n > depth)) && !theirs(d)).flat_map(|(_, d)| crate::util::words(d)).collect();
     let has = |l: &[&str]| dirs.iter().any(|d| l.contains(d));
     let says = |l: &[&str]| has(l) || said.iter().any(|w| l.contains(&w.as_str()));
     let base = low.rsplit('/').next().unwrap_or("");
@@ -289,7 +293,7 @@ fn group(src: &[Source], files: &[File]) -> Vec<Group> {
         let e = ext(base).unwrap_or("").to_ascii_lowercase();
         let depth = pack_depth(&src[f.src], one[f.src], &f.rel);
         let skip = inside[&(f.src, packs[i].as_str(), depth)];
-        let kind = kind_of(&f.rel, &e, depth, skip);
+        let kind = kind_of(&f.rel, &e, &packs[i], depth, skip);
         let (name, col) = stem(base);
         let pack = packs[i].clone();
         // the builds of one model sit in different folders; same-named sounds and pictures in two folders are two things
@@ -323,6 +327,11 @@ fn apart(g: &mut Group, files: &[File]) -> Vec<Group> {
     let Some((_, anchors)) = by_ext.into_iter().filter(|(_, v)| v.len() > 1 && v.iter().any(|x| x.1 != v[0].1)).max_by_key(|(e, v)| (v.len(), std::cmp::Reverse(rank(&format!(".{e}"))))) else { return vec![] };
     let mut anchors: Vec<&str> = anchors.into_iter().map(|x| x.0).collect();
     anchors.sort();
+    // a folder inside another (`FBX/` and `FBX/Vehicles/`, `Prefabs/` and `Prefabs/FixedScale/`) is another layer of one thing
+    let within = |a: &str, b: &str| a.is_empty() || b.strip_prefix(a).is_some_and(|r| r.starts_with('/'));
+    let all = anchors.clone();
+    anchors.retain(|a| !all.iter().any(|b| b != a && (within(a, b) || within(b, a))));
+    if anchors.len() < 2 { return vec![]; }
     let common = |a: &str, b: &str| a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count();
     let mut parts: Vec<Vec<usize>> = vec![vec![]; anchors.len()];
     for &i in &g.files {
@@ -1082,21 +1091,24 @@ mod tests {
             // meshes of effects, which measure as specks
             ("x/Models/FX/SM_LightRay 1.fbx", "vfx"), ("x/Models/FX_Ring_Mesh_01.fbx", "vfx"), ("x/Models/SM_Prop_Lamp_01_Particle.fbx", "vfx"), ("x/Models/SM_Prop_Lamp_01_Particles_02.glb", "vfx"),
             ("x/Models/SM_Prop_Fx_Box_01.fbx", "model"), ("x/Models/SM_Particle_Accelerator.fbx", "model")] {
-            assert_eq!(kind_of(p, p.rsplit('.').next().unwrap(), 0, 0), k, "{p}");
+            assert_eq!(kind_of(p, p.rsplit('.').next().unwrap(), "", 0, 0), k, "{p}");
         }
         // a folder says by any word of its name, for its own kind of file only; a scene's folder by its whole name
         for (p, k) in [("RPG Icons/a.png", "ui"), ("GUI Pack/a.png", "ui"), ("UI_Elements/a.png", "ui"), ("SpriteSheets/a.png", "ui"), ("Character Animations/a.fbx", "anim"),
             ("Motions/a.fbx", "anim"), ("Mocap/a.fbx", "anim"), ("Clips/a.fbx", "anim"), ("Particle Effects/a.prefab", "vfx"), ("Particle Effects/a.fbx", "vfx"),
             ("Demo Scenes/a.prefab", "model"), ("Demo/a.prefab", "scene"), ("RPG Icons/a.wav", "sound"), ("Character Animations/a.png", "texture"), ("Guitars/a.png", "texture"),
             ("Buildings/a.png", "texture"), ("Clipboard/a.fbx", "model")] {
-            assert_eq!(kind_of(p, p.rsplit('.').next().unwrap(), 0, 0), k, "{p}");
+            assert_eq!(kind_of(p, p.rsplit('.').next().unwrap(), "", 0, 0), k, "{p}");
         }
         // the pack's own folders and those all its files sit in are the pack's: only their whole name counts
-        assert_eq!(kind_of("Spell Effects/Models/Wand.fbx", "fbx", 0, 1), "model");
-        assert_eq!(kind_of("Assets/Some Maker/Icon Pack/Props/a.png", "png", 0, 3), "texture");
-        assert_eq!(kind_of("RPG Icons/a.png", "png", 0, 1), "ui", "the folder it sits in counts");
-        assert_eq!(kind_of("hud-pack/a.png", "png", 1, 1), "texture", "unless it is the pack's own");
-        assert_eq!(kind_of("ui/hud-pack/a.png", "png", 2, 2), "ui", "a folder of packs sorted by kind");
+        assert_eq!(kind_of("Spell Effects/Models/Wand.fbx", "fbx", "", 0, 1), "model");
+        assert_eq!(kind_of("Assets/Some Maker/Icon Pack/Props/a.png", "png", "", 0, 3), "texture");
+        assert_eq!(kind_of("RPG Icons/a.png", "png", "", 0, 1), "ui", "the folder it sits in counts");
+        assert_eq!(kind_of("hud-pack/a.png", "png", "hud-pack", 1, 1), "texture", "unless it is the pack's own");
+        assert_eq!(kind_of("ui/hud-pack/a.png", "png", "hud-pack", 2, 2), "ui", "a folder of packs sorted by kind");
+        assert_eq!(kind_of("fx-pack/Assets/Shared/Models/a.fbx", "fbx", "fx-pack", 1, 2), "model");
+        assert_eq!(kind_of("fx-pack/Assets/Shared/FxPack/Models/a.fbx", "fbx", "fx-pack", 1, 2), "model", "a product folder named as its pack");
+        assert_eq!(kind_of("fx-pack/Assets/Shared/FxPack/Smoke FX/a.fbx", "fbx", "fx-pack", 1, 2), "vfx");
     }
     /// What sort of thing a record is: its name, else a folder named in full, else what is measured of a character.
     #[test]

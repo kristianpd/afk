@@ -2762,6 +2762,9 @@ fn same_named_models_in_two_folders_of_a_pack_are_two_things() {
     b.put("lib/Furniture/Copies/B/Table.fbx", &cube(70.0));
     b.put("lib/Furniture/FBX/Lamp.fbx", &cube(150.0));
     b.put("lib/Furniture/OBJ/Lamp.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    // a folder inside another is another layer of one thing
+    b.put("lib/Furniture/FBX/Sofa.fbx", &cube(80.0));
+    b.put("lib/Furniture/FBX/Rigged/Sofa.fbx", &cube(81.0));
     b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
     b.ok(&["index"]);
     let rows = |n: &str| std::fs::read_to_string(b.dir.join("home/index.tsv")).unwrap().lines().filter(|l| l.split('\t').nth(2) == Some(n)).map(|l| { let c: Vec<&str> = l.split('\t').collect(); (c[0].to_string(), c[19].to_string()) }).collect::<Vec<_>>();
@@ -2769,7 +2772,7 @@ fn same_named_models_in_two_folders_of_a_pack_are_two_things() {
     chairs.sort_by(|a, b| a.1.cmp(&b.1));
     assert_eq!(chairs.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Furniture/Indoor/Chair.fbx|Furniture/Indoor/Chair.obj", "Furniture/Outdoor/Chair.fbx|Furniture/Outdoor/Chair_Collider.fbx|Furniture/Outdoor/LODs/Chair_LOD1.fbx"], "{chairs:?}");
     assert_ne!(chairs[0].0, chairs[1].0, "each its own id");
-    assert_eq!(rows("Table").len(), 1);
+    assert_eq!((rows("Table").len(), rows("Sofa").len()), (1, 1));
     assert_eq!(rows("Lamp").iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["Furniture/FBX/Lamp.fbx|Furniture/OBJ/Lamp.obj"]);
     // ids survive a second index
     b.ok(&["index"]);
