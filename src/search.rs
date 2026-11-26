@@ -206,8 +206,12 @@ impl Index {
         best.map(|b| String::from_utf8_lossy(self.term(b.2).0).into_owned())
     }
     /// The index words a question word can mean, each with how close it is.
-    fn meanings(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Vec<Mean> {
+    fn meanings(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Vec<Mean> { self.meanings_in(w, groups, plain).0 }
+    /// The same, and those of them that only end with it or have it in the middle (a clamp for a lamp).
+    fn meanings_in(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> (Vec<Mean>, HashSet<usize>) {
         let mut m = alike(self, w, groups, plain);
+        let known: HashSet<usize> = m.keys().copied().collect();
+        let mut inner: HashSet<usize> = HashSet::new();
         let mut put = |i: usize, v: f32, like: bool| { let e = m.entry(i).or_insert((0.0, true)); if v > e.0 { e.0 = v; } e.1 &= like; };
         if w.len() >= 4 {
             // one pass over the word list: endings, and then the middle of words
@@ -222,10 +226,11 @@ impl Index {
                 if start(a - 1) == pos { continue; }
                 // a guardtower is a tower; what only starts with it or has it in the middle may not be
                 let end = names.get(at) == Some(&b'\n');
+                if !known.contains(&(a - 1)) { inner.insert(a - 1); }
                 put(a - 1, if end { 0.65 } else { 0.35 }, !end);
             }
         }
-        m.into_iter().map(|(term, (close, like))| Mean { term, close, like }).collect()
+        (m.into_iter().map(|(term, (close, like))| Mean { term, close, like }).collect(), inner)
     }
 
     pub fn find(&self, question: &str, f: &Filter, want: usize) -> Answer {
@@ -267,13 +272,16 @@ impl Index {
         let mut named_in = vec![0u32; self.n];
         let mut from_file: HashMap<u32, u64> = HashMap::new();
         // a pair that names one thing ("guard tower" for guardtower) answers both of its words
+        // what has the question's last word (its head noun) in its own name or described words, not only inside a
+        // longer word, in a tag, folder, material or pack: only these move up by their look
+        let mut called: HashSet<u32> = HashSet::new();
         for (i, w) in q.iter().enumerate() {
-            let mut list = self.meanings(w, &groups, f.plain);
+            let (mut list, mut inner) = self.meanings_in(w, &groups, f.plain);
             // the same in what the describer wrote
             let mut told: Vec<Mean> = said.map(|s| alike(s, w, &groups, f.plain).into_iter().map(|(term, (close, like))| Mean { term, close, like }).collect()).unwrap_or_default();
             let direct: usize = list.iter().filter(|m| m.close == 1.0).map(|m| self.term(m.term).2).sum::<usize>() + said.map_or(0, |s| told.iter().filter(|m| m.close == 1.0).map(|m| s.count(m.term)).sum());
             for pair in [i.checked_sub(1).map(|p| format!("{}{w}", q[p])), q.get(i + 1).map(|n| format!("{w}{n}"))].into_iter().flatten() {
-                if let Some(t) = self.exact(&pair) { list.push(Mean { term: t, close: 1.0, like: false }); }
+                if let Some(t) = self.exact(&pair) { list.push(Mean { term: t, close: 1.0, like: false }); inner.remove(&t); }
                 if !f.plain { for s in groups.get(&pair).into_iter().flatten() { if let Some(t) = self.exact(s) { list.push(Mean { term: t, close: 0.8, like: true }); } } }
                 if let Some(t) = said.and_then(|s| s.find(&pair)) { told.push(Mean { term: t, close: 1.0, like: false }); }
             }
@@ -317,6 +325,7 @@ impl Index {
                         if !like { own[r as usize] |= bit | if bits & (NAME | FOLDER | TAG | SKIN | SORT) != 0 { HERE } else { 0 }; }
                         if bits & (NAME | FOLDER | TAG | SKIN | PART | SORT) != 0 { mine[r as usize] |= bit; }
                         if bits & (NAME | TAG | PART | SORT) != 0 { named_in[r as usize] |= bit; } else { from_file.entry(r).or_insert((i as u64) << 40 | (bits as u64) << 32 | term as u64); }
+                        if last && !like && bits & (NAME | SORT) != 0 && !inner.contains(&term) { called.insert(r); }
                     }
                     let c = &mut now[r as usize];
                     if *c == 0.0 { touched.push(r); }
@@ -336,6 +345,7 @@ impl Index {
                                 held[r as usize] |= bit;
                                 mine[r as usize] |= bit;
                                 if !like { own[r as usize] |= bit | HERE; }
+                                if last && !like { called.insert(r); }
                             }
                             let c = &mut now[r as usize];
                             if *c == 0.0 { touched.push(r); }
@@ -409,7 +419,7 @@ impl Index {
             for x in v.iter().filter(|x| whole(x.3)) { if let Some(t) = tiers.get(&x.3).filter(|t| **t < OTHER) { c[*t as usize] += 1; } }
             c
         });
-        if f.near.is_some() { self.by_look(&mut v, |x| x.0, |x| x.3, &tiers); }
+        if f.near.is_some() { self.by_look(&mut v, |x| x.0, |x| x.3, &tiers, |x| !called.contains(&x.3)); }
         let designs: usize = kinds.iter().map(|k| k.1).sum();
         let top = v.iter().map(|x| x.2).fold(0.0, f32::max);
         let verdict = if designs > 0 { "strong" } else if v.first().is_some_and(|x| held[x.3 as usize] & need == need) && top >= 0.5 { "near" } else if top >= 0.5 { "fair" } else { "none" };
@@ -445,8 +455,9 @@ impl Index {
         std::iter::once(col(3)).chain(col(16).split(|b| *b == b',')).filter_map(|p| near.get(std::str::from_utf8(p).ok()?).copied()).min().unwrap_or(OTHER)
     }
     /// Orders a ranked list by look within each of its steps: the rows of kinds with a look move up by their tier, the
-    /// others (sounds, animations) keep their places.
-    pub fn by_look<T: Copy>(&self, v: &mut [T], step: impl Fn(&T) -> u32, rec: impl Fn(&T) -> u32, tiers: &HashMap<u32, u8>) {
+    /// others (sounds, animations) keep their places. Rows that are `loose` matches go below the rest of their step, in
+    /// their own order: a clamp near a pack does not come before a lamp of another.
+    pub fn by_look<T: Copy>(&self, v: &mut [T], step: impl Fn(&T) -> u32, rec: impl Fn(&T) -> u32, tiers: &HashMap<u32, u8>, loose: impl Fn(&T) -> bool) {
         let styled = |r: u32| STYLED.contains(&KINDS[(self.row(r).bits & 15) as usize]);
         let mut i = 0;
         while i < v.len() {
@@ -454,7 +465,7 @@ impl Index {
             while j < v.len() && step(&v[j]) == step(&v[i]) { j += 1; }
             let slots: Vec<usize> = (i..j).filter(|k| styled(rec(&v[*k]))).collect();
             let mut moved: Vec<T> = slots.iter().map(|k| v[*k]).collect();
-            moved.sort_by_key(|x| tiers.get(&rec(x)).copied().unwrap_or(OTHER));
+            moved.sort_by_key(|x| if loose(x) { u8::MAX } else { tiers.get(&rec(x)).copied().unwrap_or(OTHER) });
             for (k, x) in slots.into_iter().zip(moved) { v[k] = x; }
             i = j;
         }
@@ -532,7 +543,7 @@ impl Index {
         v.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         if let Some(n) = f.near.as_ref() {
             let tiers: HashMap<u32, u8> = v.iter().map(|x| (x.0, self.tier(x.0, n))).collect();
-            self.by_look(&mut v, |_| 0, |x| x.0, &tiers);
+            self.by_look(&mut v, |_| 0, |x| x.0, &tiers, |_| false);
         }
         v.truncate(want);
         Some(v)

@@ -2199,3 +2199,34 @@ fn kinds_of_a_thing_answer_for_it_in_their_sort() {
     assert_eq!(found("boat"), vec!["SM_Veh_Dinghy_01".to_string()]);
     assert!(found("dinghy").contains(&"SM_Veh_Dinghy_01".into()));
 }
+/// An index of models by name, pack, triangles and style tags, each pack filled up to 40 with cubes so it has a style.
+fn named_library(b: &Box_, packs: &[(&str, u32, &str, &[&str])]) {
+    let head = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint\tparts\tbeside\tkin";
+    let mut t = format!("#{head}\n");
+    let mut id = 0x2000u32;
+    for (pack, tris, tags, names) in packs {
+        let fill: Vec<String> = (names.len()..40).map(|i| format!("Cube_{i:02}")).collect();
+        for name in names.iter().copied().chain(fill.iter().map(|s| s.as_str())) {
+            id += 1;
+            t.push_str(&format!("{id:08x}\tmodel\t{name}\t{pack}\t3.00\t3.00\t3.00\t{tris}\t\t\t\t\t\t\tfbx\t\t\tlib\t\tlib/{pack}/{name}.fbx\t{tags}\t\t\t\t\n"));
+        }
+    }
+    std::fs::create_dir_all(b.dir.join("home")).unwrap();
+    std::fs::write(b.dir.join("home/index.tsv"), t).unwrap();
+    b.ok(&["rebuild"]);
+}
+#[test]
+fn near_a_pack_only_what_is_named_for_the_thing_moves_up() {
+    let b = Box_::new("loose");
+    named_library(&b, &[
+        ("town", 300, "flat-coloured vivid", &["Street_Clamp_01", "Street_Sign_01"]),
+        ("shops", 310, "flat-coloured vivid", &["Streetlamp_01"]),
+        ("keep", 6000, "detailed muted dark", &["Street_Lamp_01"]),
+    ]);
+    let order = |o: &str| o.lines().skip(1).filter_map(|l| l.split_whitespace().nth(1)).map(String::from).collect::<Vec<_>>();
+    let plain = order(&b.ok(&["find", "street lamp", "-n", "3"]));
+    assert!(plain.contains(&"Street_Clamp_01".into()), "a clamp ends with lamp: {plain:?}");
+    // the town's clamp has lamp only inside a longer word: it stays below the lamps, of the look that go with it or not
+    let o = b.ok(&["find", "street lamp", "--near", "town", "-n", "3"]);
+    assert_eq!(order(&o), ["Streetlamp_01", "Street_Lamp_01", "Street_Clamp_01"], "{o}");
+}
