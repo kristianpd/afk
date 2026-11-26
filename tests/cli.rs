@@ -2151,3 +2151,11 @@ fn find_near_a_pack_puts_its_look_first() {
     let (c, o) = b.afk(&["find", "road", "--near", "twon"]);
     assert!(c == 2 && o.contains("--near twon: no pack is called that; closest: town"), "{o}");
 }
+#[test]
+fn a_hyphened_tag_is_one_word() {
+    let b = Box_::new("tagword");
+    styled_library(&b, &[("yard", 3, 300, "car-sized flat-coloured", "")], &[]);
+    let (c, o) = b.afk(&["find", "car"]);
+    assert_eq!(c, 1, "a car-sized cube is no car: {o}");
+    assert!(b.ok(&["find", "car-sized"]).starts_with("# car-sized: 2 match"), "{}", b.ok(&["find", "car-sized"]));
+}

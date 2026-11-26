@@ -801,7 +801,10 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
                 for w in file_words(t, &known) { if !words::SKIN_NOISE.contains(&w.as_str()) { add(&mut post, &w, n, SKIN); } }
             }
         }
-        for (said, bit) in [(&r.facts.tags, TAG), (&r.facts.parts, PART)] { for w in crate::util::words(said) { if !is_num(&w) && w.len() > 1 { add(&mut post, &singular(&w), n, bit); } } }
+        // a tag with a hyphen is one word: a car-sized driveway is no car
+        for t in r.facts.tags.split(' ').filter(|t| t.contains('-')) { add(&mut post, &singular(&crate::util::words(t).concat()), n, TAG); }
+        let plain_tags: String = r.facts.tags.split(' ').filter(|t| !t.contains('-')).collect::<Vec<_>>().join(" ");
+        for (said, bit) in [(&plain_tags, TAG), (&r.facts.parts, PART)] { for w in crate::util::words(said) { if !is_num(&w) && w.len() > 1 { add(&mut post, &singular(&w), n, bit); } } }
         for (k, _) in crate::kin::each(&r.kin) { if let Some(t) = crate::kin::term(k) { add(&mut post, &t, n, TAG); } }
         prints.extend(facts::unhex(&r.facts.print).unwrap_or([0; 32]));
         for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|s| !s.is_empty())) {
