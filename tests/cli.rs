@@ -743,6 +743,70 @@ fn a_unity_project_is_carried_to_godot() {
     }
     assert!(!b.dir.join("u/new").exists());
 }
+/// The same project with its prefab, a material and its scene saved as binary, by one version of the format.
+fn binary_project(version: u32) -> Vec<(&'static str, &'static str, Vec<u8>, &'static str)> {
+    use fixture::Y;
+    let at = |x: f32, y: f32, z: f32| Y::V(vec![("x", x), ("y", y), ("z", z)]);
+    let of = |go: i64| ("m_GameObject", Y::P(0, go));
+    let mut hut = vec![
+        (1, 1, Y::s("GameObject", vec![("m_Name", Y::T("Hut".into())), ("m_IsActive", Y::B(true))])),
+        (4, 2, Y::s("Transform", vec![of(1), ("m_LocalRotation", Y::V(vec![("x", 0.0), ("y", 0.0), ("z", 0.0), ("w", 1.0)])), ("m_LocalPosition", at(0.0, 0.0, 0.0)), ("m_LocalScale", at(1.0, 1.0, 1.0)), ("m_Father", Y::P(0, 0))])),
+        (33, 3, Y::s("MeshFilter", vec![of(1), ("m_Mesh", Y::P(1, 4300000))])),
+        (23, 4, Y::s("Renderer", vec![of(1), ("m_Enabled", Y::B(true)), ("m_Materials", Y::L(vec![Y::P(2, 2100000)]))])),
+        (65, 5, Y::s("BoxCollider", vec![of(1), ("m_IsTrigger", Y::B(false)), ("m_Size", at(1.0, 2.0, 3.0)), ("m_Center", at(4.0, 5.0, 6.0))])),
+        (114, 6, Y::s("MonoBehaviour", vec![of(1)])),
+    ];
+    // an older prefab notes itself
+    if version == 9 { hut.push((1001, 100100000, Y::s("Prefab", vec![("m_ParentPrefab", Y::P(0, 0)), ("m_IsPrefabParent", Y::B(true))]))); }
+    let red = Y::s("Material", vec![("m_Name", Y::T("Red".into())), ("m_SavedProperties", Y::s("UnityPropertySheet", vec![
+        ("m_Floats", Y::L(vec![Y::Pair(Box::new(Y::T("_Metallic".into())), Box::new(Y::F(0.0)))])),
+        ("m_Colors", Y::L(vec![Y::Pair(Box::new(Y::T("_Color".into())), Box::new(Y::V(vec![("r", 1.0), ("g", 0.0), ("b", 0.0), ("a", 1.0)])))])),
+    ]))]);
+    let set = |of: i64, key: &str, value: &str| Y::s("PropertyModification", vec![("target", Y::P(1, of)), ("propertyPath", Y::T(key.into())), ("value", Y::T(value.into())), ("objectReference", Y::P(0, 0))]);
+    let held = |changes: Vec<Y>| Y::s("Prefab", vec![("m_Modification", Y::s("PrefabModification", vec![("m_TransformParent", Y::P(0, 0)), ("m_Modifications", Y::L(changes))])), ("m_ParentPrefab", Y::P(1, 100100000)), ("m_IsPrefabParent", Y::B(false))]);
+    let yard = [(1001, 50, held(vec![set(2, "m_LocalPosition.x", "7"), set(1, "m_Name", "Hut by the gate")])), (1001, 60, held(vec![]))];
+    unity_project().into_iter().map(|(g, p, c, n)| {
+        let c = match p {
+            "Assets/Prefabs/Hut.prefab" => fixture::saved(version, &hut, &[(MODEL, 3), (PAINT, 2)]),
+            "Assets/Paint/Red.mat" => fixture::saved(version, &[(21, 2100000, red.clone())], &[]),
+            "Assets/Scenes/Yard.unity" => fixture::saved(version, &yard, &[(HUT, 2)]),
+            _ => c,
+        };
+        (g, p, c, n)
+    }).collect()
+}
+#[test]
+fn a_unity_project_saved_as_binary_is_read_as_one_in_text() {
+    // what is measured of the prefab and its material saved as text
+    let measured = |project: Vec<(&str, &str, Vec<u8>, &str)>| {
+        let b = Box_::new("binary");
+        for (g, p, c, n) in project { b.put(&format!("lib/models/kit/{p}"), &c); b.put(&format!("lib/models/kit/{p}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n{n}").as_bytes()); }
+        b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+        b.ok(&["index"]);
+        let facts = std::fs::read_to_string(b.dir.join("home/facts.tsv")).unwrap();
+        let of = |end: &str| { let c: Vec<&str> = facts.lines().find(|l| l.split('\t').next().unwrap().ends_with(end)).unwrap().split('\t').collect(); [&c[3..10], &c[12..16]].concat().join("|") };
+        (b, [of("Hut.prefab"), of("Red.mat"), of("Yard.unity")])
+    };
+    let (_, text) = measured(unity_project());
+    assert!(text[0].contains("1 box") && !text[0].starts_with("0.000"), "{text:?}");
+    for version in [9, 15, 17] {
+        let (b, binary) = measured(binary_project(version));
+        assert_eq!(binary, text, "version {version}");
+        // for Unity it is got with everything it names, byte for byte
+        let id = b.ok(&["find", "hut", "-k", "model"]).lines().nth(1).unwrap()[..8].to_string();
+        b.ok(&["get", &id, "u", "--for", "unity"]);
+        for f in ["Prefabs/Hut.prefab", "Models/Hut.fbx", "Paint/Red.mat"] {
+            let got = b.dir.join("game/u").join(f);
+            assert_eq!(std::fs::read(&got).unwrap_or_else(|e| panic!("version {version}: {got:?}: {e}")), std::fs::read(b.dir.join("lib/models/kit/Assets").join(f)).unwrap());
+        }
+        // and for Godot it comes out as the text one does
+        b.ok(&["get", &id, "g", "--for", "godot"]);
+        let hut = std::fs::read_to_string(b.dir.join("game/g/Prefabs/Hut.tscn")).unwrap();
+        assert!(hut.contains("res://Paint/Red.tres") && hut.contains("size = Vector3(1, 2, 3)"), "version {version}: {hut}");
+        b.ok(&["migrate", "../lib/models/kit", "../out", "--to", "godot"]);
+        carried(&b, "out");
+    }
+}
 fn package(all: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut tar = Vec::new();
     for (n, c) in all {

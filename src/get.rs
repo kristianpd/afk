@@ -1,5 +1,5 @@
 //! Copying an asset and what it needs into a game.
-use crate::facts::godot;
+use crate::facts::{binary, godot};
 use crate::index::{sources, Rec};
 use crate::search::Index;
 use std::collections::BTreeSet;
@@ -88,7 +88,7 @@ pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<
         for f in [p.clone(), meta(&p)] {
             if !text(&f) || std::fs::metadata(&f).is_ok_and(|m| m.len() > 64 << 20) { continue; }
             let t = std::fs::read(&f).unwrap_or_default();
-            let t = String::from_utf8_lossy(&t);
+            let t = binary::said(&t).unwrap_or_else(|_| String::from_utf8_lossy(&t));
             for l in t.lines().filter(|l| !l.starts_with("guid:")) {
                 for g in l.match_indices("guid").filter_map(|(i, _)| { let g: String = l[i + 4..].trim_start_matches(['"', '\\', ':', ' ']).chars().take_while(|c| c.is_ascii_hexdigit()).collect(); (g.len() == 32).then_some(g) }) {
                     // Unity's own start with zeros

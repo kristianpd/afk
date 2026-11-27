@@ -1,4 +1,5 @@
 //! Measured facts read straight from asset files. No engine is started and nothing in a file is run.
+pub mod binary;
 pub mod fbx;
 pub mod feel;
 pub mod flat;
@@ -54,15 +55,19 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 5, "jpg" | "jpeg" | "anim" => 1, "glb" | "gltf" | "obj" => 5, "fbx" => 8, "tscn" => 7, "prefab" => 6, "unity" => 2, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 4, "png" | "tga" => 5, "jpg" | "jpeg" => 1, "anim" => 2, "glb" | "gltf" | "obj" => 5, "fbx" => 8, "tscn" => 7, "prefab" => 7, "unity" => 3, _ => 0 } }
 /// Whether what an older reader measured must be measured again. A reader that learnt to say more of only some files
 /// leaves the others as they were: an FBX that draws nothing and has takes or is in text, a picture with import
-/// settings beside it (`meta`).
+/// settings beside it (`meta`), a Unity file saved as binary.
 pub fn stale(ext: &str, f: &Facts, meta: bool) -> bool {
     if f.ver >= ver(ext) { return false; }
     // FBX in its text form was not read before FBX 8
     let text = f.err.starts_with("text FBX");
+    // nor were Unity files saved as binary, before these
+    let binary = f.err.contains("saved as binary");
     match (ext, f.ver) {
+        ("prefab", 6) | ("unity", 2) | ("anim", 1) => binary,
+        ("mat", 3) => f.err == "not a Unity material",
         ("fbx", 7) => text,
         ("fbx", 6) => text || (f.tris == 0 && f.ms > 0 && f.print.is_empty() && f.err.is_empty()),
         ("png" | "tga", 4) | ("jpg" | "jpeg", 0) => meta,
@@ -191,7 +196,7 @@ fn shaped(path: &Path, f: Facts, s: &mut solid::Solid, pack: &str, c: &godot::Ca
 pub fn material(path: &Path) -> Result<mat::Mat, String> {
     let b = bytes(path)?;
     if b.len() > 64 << 20 { return Err("too large to be a material".into()); }
-    let t = String::from_utf8_lossy(&b);
+    let t = binary::said(&b)?;
     let m = if t.starts_with("[gd_resource") { mat::from_godot(&t).map_err(|k| format!("not a material: {k}"))? } else { mat::from_unity(&t)? };
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     Ok(mat::Mat { name: if m.name.is_empty() { stem } else { m.name.clone() }, ..m })
@@ -233,7 +238,7 @@ fn surface(path: &Path, pack: &str, c: &godot::Cache) -> Result<Facts, String> {
 /// The first picture a scene or prefab's materials wear, or that it names itself: what an effect that cannot be laid out looks like.
 pub fn worn_by(path: &Path, pack: &str, c: &godot::Cache) -> Option<std::sync::Arc<crate::art::Pic>> {
     let b = std::fs::metadata(path).ok().filter(|m| m.len() < 64 << 20).and_then(|_| std::fs::read(path).ok())?;
-    let t = String::from_utf8_lossy(&b);
+    let t = binary::said(&b).ok()?;
     let files: Vec<std::path::PathBuf> = if t.starts_with("[gd_") {
         t.lines().filter(|l| l.starts_with("[ext_resource")).filter_map(|l| l.split_once("path=\"res://")?.1.split('"').next()).filter(|r| !r.split('/').any(|x| x == ".."))
             .map(|r| godot::root(path, r, c).join(r)).collect()
@@ -428,7 +433,18 @@ mod tests {
         assert!(!stale("fbx", &Facts { ver: 8, ..text }, false), "one the new reader cannot read either is left");
         assert!(stale("glb", &Facts { ver: 4, ..Default::default() }, false) && !stale("anim", &Facts { ver: 1, ..Default::default() }, false));
     }
-    /// A Unity clip says how long it is, whether it loops and whether it moves a person; a binary one says it cannot be read.
+    /// What was left unread because it was saved as binary is read again; what was read is left.
+    #[test]
+    fn what_was_saved_as_binary_is_read_again() {
+        let said = |ver: u32, err: &str| Facts { ver, err: err.into(), ..Default::default() };
+        for (ext, ver, err) in [("prefab", 6, "saved as binary"), ("prefab", 6, "nothing in it can be seen: held prefabs: saved as binary"), ("unity", 2, "saved as binary"), ("anim", 1, "saved as binary (set Asset Serialization to Force Text in Unity)"), ("mat", 3, "not a Unity material")] {
+            assert!(stale(ext, &said(ver, err), false), "{ext}");
+            assert!(!stale(ext, &said(ver, ""), false), "{ext} that was read");
+            assert!(!stale(ext, &said(super::ver(ext), err), false), "{ext} the new reader cannot read either");
+            assert!(stale(ext, &said(ver - 1, ""), false), "{ext} older still");
+        }
+    }
+    /// A Unity clip says how long it is, whether it loops and whether it moves a person; a damaged binary one says it cannot be read.
     #[test]
     fn a_unity_clip_says_its_length_and_loop() {
         let d = crate::fixture::tmp("clip");
@@ -438,6 +454,12 @@ mod tests {
         assert_eq!((run.ms, run.tags.as_str(), run.err.as_str()), (800, "looping humanoid", ""));
         let door = clip("door-open.anim", "%YAML 1.1\n--- !u!74 &7400000\nAnimationClip:\n  m_EditorCurves:\n  - attribute: m_LocalRotation.y\n  m_AnimationClipSettings:\n    m_StopTime: 2\n    m_LoopTime: 0\n");
         assert_eq!((door.ms, door.tags.as_str()), (2000, ""));
+        // one saved as binary says the same
+        use crate::fixture::Y;
+        let saved = crate::fixture::saved(15, &[(74, 7400000, Y::s("AnimationClip", vec![("m_AnimationClipSettings", Y::s("AnimationClipSettings", vec![("m_StopTime", Y::F(1.5)), ("m_LoopTime", Y::B(true))]))]))], &[]);
+        std::fs::write(d.join("Saved.anim"), saved).unwrap();
+        let f = read(&d.join("Saved.anim"), "anim", "p", "anim", &godot::Cache::default());
+        assert_eq!((f.ms, f.tags.as_str(), f.err.as_str()), (1500, "looping", ""));
         let bin = clip("Binary Clip.anim", "\0\0\0\x14\0\0\0\x11UnityFS");
         assert!(bin.err.contains("binary") && bin.ms == 0, "{bin:?}");
         for bad in ["%YAML 1.1\n--- !u!74 &1\nAnimationClip:\n    m_StopTime: 1e999\n", "%YAML 1.1\n--- !u!74 &1\nAnimationClip:\n    m_StartTime: 5\n    m_StopTime: x\n", "%YAML", "--- !u!"] { let f = clip("bad.anim", bad); assert_eq!(f.ms, 0, "{bad}"); }

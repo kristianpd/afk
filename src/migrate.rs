@@ -5,7 +5,7 @@ use crate::facts::godot::{self, Cache};
 use crate::facts::mat::{self, fl};
 use crate::facts::thing::{Built, Is, Lamp, Mesh, Node, Shape};
 use crate::facts::unity::{self, Model, Note, Project};
-use crate::facts::{self, fbx, look, M};
+use crate::facts::{self, binary, fbx, look, M};
 use crate::exts;
 use crate::project::file;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -279,7 +279,7 @@ impl<'a> Carry<'a> {
         if self.unity && self.job.to == To::Godot {
             for f in files.iter().filter(|f| is(f, &["prefab", "unity"])) {
                 let Ok(t) = std::fs::read(self.base.join(f)) else { continue };
-                let t = String::from_utf8_lossy(&t);
+                let t = binary::said(&t).unwrap_or_else(|_| String::from_utf8_lossy(&t));
                 if !t.contains("--- !u!") { self.lost(format!(".{} saved as binary (set Asset Serialization to Force Text in Unity)", ext(f))); continue; }
                 for g in t.match_indices("guid: ").map(|x| &t[x.0 + 6..]).filter_map(|s| s.get(..32)) { if self.guid.get(g).is_some_and(|p| ext(p) == "fbx") { asked.insert(g.into()); } }
                 scenes.push(f.clone());
@@ -329,7 +329,8 @@ impl<'a> Carry<'a> {
             let full = self.base.join(&f);
             if matches!(ext(&f).as_str(), "prefab" | "unity" | "mat" | "asset") {
                 let Ok(b) = std::fs::read(&full) else { continue };
-                todo.extend(unity::guids_in(&String::from_utf8_lossy(&b)).filter_map(|g| self.guid.get(&g).cloned()));
+                let t = binary::said(&b).unwrap_or_else(|_| String::from_utf8_lossy(&b));
+                todo.extend(unity::guids_in(&t).filter_map(|g| self.guid.get(&g).cloned()));
             }
             if ext(&f) == "fbx" {
                 let note = Note::new(&self.meta(&f));

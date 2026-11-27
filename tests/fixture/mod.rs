@@ -206,3 +206,118 @@ pub fn tmp(name: &str) -> Tmp {
     let _ = std::fs::remove_dir_all(&d);
     Tmp(d)
 }
+
+/// A value in a file saved as binary, with the layout it is saved under.
+#[derive(Clone)]
+pub enum Y { I(i32), F(f32), B(bool), T(String), V(Vec<(&'static str, f32)>), P(i32, i64), Bytes(Vec<u8>), L(Vec<Y>), Pair(Box<Y>, Box<Y>), S(&'static str, Vec<(&'static str, Y)>) }
+impl Y { pub fn s(kind: &'static str, f: Vec<(&'static str, Y)>) -> Y { Y::S(kind, f) } }
+struct Part { kind: &'static str, name: &'static str, size: i32, flags: u32, kids: Vec<Part> }
+fn layout(v: &Y, name: &'static str, version: u32) -> Part {
+    let n = |kind, name, size, flags, kids| Part { kind, name, size, flags, kids };
+    let list = |name, item: Part| n("vector", name, -1, 0, vec![n("Array", "Array", -1, 0x4000, vec![n("int", "size", 4, 0, vec![]), item])]);
+    match v {
+        Y::I(_) => n("int", name, 4, 0, vec![]),
+        Y::F(_) => n("float", name, 4, 0, vec![]),
+        Y::B(_) => n("bool", name, 1, 0x4000, vec![]),
+        Y::T(_) => Part { kind: "string", ..list(name, n("char", "data", 1, 0, vec![])) },
+        Y::V(f) => n("Vector3f", name, 4 * f.len() as i32, 0, f.iter().map(|x| n("float", x.0, 4, 0, vec![])).collect()),
+        Y::P(..) => n("PPtr<Object>", name, -1, 0, vec![n("int", "m_FileID", 4, 0, vec![]), if version < 14 { n("int", "m_PathID", 4, 0, vec![]) } else { n("SInt64", "m_PathID", 8, 0, vec![]) }]),
+        Y::Bytes(_) => list(name, n("UInt8", "data", 1, 0, vec![])),
+        Y::L(l) => list(name, l.first().map_or_else(|| n("int", "data", 4, 0, vec![]), |x| layout(x, "data", version))),
+        Y::Pair(a, b) => n("pair", name, -1, 0, vec![layout(a, "first", version), layout(b, "second", version)]),
+        Y::S(kind, f) => n(kind, name, if f.is_empty() { 0 } else { -1 }, 0, f.iter().map(|(k, v)| layout(v, k, version)).collect()),
+    }
+}
+fn value(o: &mut Vec<u8>, v: &Y, version: u32) {
+    let align = |o: &mut Vec<u8>| while o.len() % 4 != 0 { o.push(0) };
+    let run = |o: &mut Vec<u8>, b: &[u8]| { o.extend((b.len() as u32).to_le_bytes()); o.extend(b); };
+    match v {
+        Y::I(x) => o.extend(x.to_le_bytes()),
+        Y::F(x) => o.extend(x.to_le_bytes()),
+        Y::B(x) => { o.push(*x as u8); align(o); }
+        Y::T(x) => { run(o, x.as_bytes()); align(o); }
+        Y::V(f) => for x in f { o.extend(x.1.to_le_bytes()) },
+        Y::P(f, id) => { o.extend(f.to_le_bytes()); if version < 14 { o.extend((*id as i32).to_le_bytes()) } else { o.extend(id.to_le_bytes()) } }
+        Y::Bytes(b) => { run(o, b); align(o); }
+        Y::L(l) => { o.extend((l.len() as u32).to_le_bytes()); for x in l { value(o, x, version) } align(o); }
+        Y::Pair(a, b) => { value(o, a, version); value(o, b, version) }
+        Y::S(_, f) => for (_, x) in f { value(o, x, version) },
+    }
+}
+fn word(o: &mut Vec<u8>, s: &str) { o.extend(s.as_bytes()); o.push(0); }
+fn tree(o: &mut Vec<u8>, p: &Part, version: u32) {
+    if version == 9 {
+        word(o, p.kind); word(o, p.name);
+        for x in [p.size, 0, 0, 1, p.flags as i32, p.kids.len() as i32] { o.extend(x.to_le_bytes()); }
+        for k in &p.kids { tree(o, k, version); }
+        return;
+    }
+    fn row(p: &Part, deep: u8, rows: &mut Vec<u8>, words: &mut Vec<u8>, n: &mut u32) {
+        *n += 1;
+        rows.extend([1, 0, deep, 0]);
+        // two of the names every file may use are pointed at, the rest are held
+        for s in [p.kind, p.name] { let at = match s { "Array" => 0x8000_0000u32 | 49, "m_Name" => 0x8000_0000 | 427, _ => { let at = words.len() as u32; word(words, s); at } }; rows.extend(at.to_le_bytes()); }
+        for x in [p.size, 0, p.flags as i32] { rows.extend(x.to_le_bytes()); }
+        for k in &p.kids { row(k, deep + 1, rows, words, n); }
+    }
+    let (mut rows, mut words, mut n) = (vec![], vec![], 0);
+    row(p, 0, &mut rows, &mut words, &mut n);
+    for x in [n, words.len() as u32] { o.extend(x.to_le_bytes()); }
+    o.extend(rows);
+    o.extend(words);
+}
+/// A Unity file saved as binary by format 9, 15 or 17: (class, number, value) for each object, and (guid, type) for each file it points at.
+pub fn saved(version: u32, objects: &[(i32, i64, Y)], files: &[(&str, i32)]) -> Vec<u8> {
+    let kind = |v: &Y| match v { Y::S(k, _) => *k, _ => "Base" };
+    // a type for each class, and one for what only stands for another
+    let key = |o: &(i32, i64, Y)| if kind(&o.2) == "EditorExtension" { (-1, kind(&o.2)) } else { (o.0, kind(&o.2)) };
+    let mut types: Vec<((i32, &str), i32, &Y)> = vec![];
+    for o in objects { if !types.iter().any(|t| t.0 == key(o)) { types.push((key(o), o.0, &o.2)); } }
+    let mut data = vec![];
+    let mut at = vec![];
+    for o in objects {
+        while data.len() % 8 != 0 { data.push(0); }
+        let mut one = vec![];
+        value(&mut one, &o.2, version);
+        at.push((data.len() as u32, one.len() as u32));
+        data.extend(one);
+    }
+    let mut o = vec![0u8; 20];
+    let num = |o: &mut Vec<u8>, x: i32| o.extend(x.to_le_bytes());
+    let align = |o: &mut Vec<u8>| while o.len() % 4 != 0 { o.push(0) };
+    word(&mut o, "5.0.0");
+    num(&mut o, -2);
+    if version >= 15 { o.push(1); }
+    num(&mut o, types.len() as i32);
+    for (k, class, v) in &types {
+        if version == 17 { num(&mut o, *class); o.extend([0, 0xff, 0xff]); if *class == 114 { o.extend([0; 16]); } o.extend([0; 16]); }
+        else { num(&mut o, k.0); if version == 15 { if k.0 < 0 { o.extend([0; 16]); } o.extend([0; 16]); } }
+        tree(&mut o, &layout(v, "Base", version), version);
+    }
+    if version < 14 { num(&mut o, 0); }
+    num(&mut o, objects.len() as i32);
+    for (x, at) in objects.iter().zip(&at) {
+        if version >= 14 { align(&mut o); o.extend(x.1.to_le_bytes()); } else { num(&mut o, x.1 as i32); }
+        num(&mut o, at.0 as i32);
+        num(&mut o, at.1 as i32);
+        num(&mut o, if version == 17 { types.iter().position(|t| t.0 == key(x)).unwrap() as i32 } else { key(x).0 });
+        if version < 17 { o.extend((x.0 as u16).to_le_bytes()); o.extend([0; 2]); if version == 15 { o.push(0); } }
+    }
+    if version >= 11 { num(&mut o, 0); }
+    num(&mut o, files.len() as i32);
+    for (g, t) in files {
+        o.push(0);
+        let g = g.as_bytes();
+        let d = |c: u8| (c as char).to_digit(16).unwrap() as u8;
+        o.extend(g.chunks(2).map(|c| d(c[0]) | d(c[1]) << 4));
+        num(&mut o, *t);
+        o.push(0);
+    }
+    o.push(0);
+    let meta = o.len() - 16;
+    while o.len() % 16 != 0 { o.push(0); }
+    let start = o.len();
+    o.extend(data);
+    for (i, x) in [meta as u32, o.len() as u32, version, start as u32].into_iter().enumerate() { o[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes()); }
+    o
+}

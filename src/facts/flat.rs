@@ -2,6 +2,7 @@
 //! rectangles, back to front, and a particle effect as a few soft billboards of its texture. Sprites and textures are
 //! found by guid through the project's `.meta` files, and read through the cache every other picture is read through.
 //! Text, masks beyond the simplest, motion and the rest of a particle's life are not drawn.
+use super::binary;
 use super::godot::Cache;
 use super::unity::{self, Doc, Project, Ref, Trs};
 use super::{look, mul, Facts, M};
@@ -138,7 +139,7 @@ fn tree(p: &Project, f: &Path, doing: &mut Vec<PathBuf>) -> Option<Arc<Tree>> {
     if let Some(t) = p.flats.lock().unwrap_or_else(|e| e.into_inner()).get(f) { return t.clone(); }
     if doing.len() > 30 || doing.iter().any(|d| d == f) { return None; }
     doing.push(f.into());
-    let t = std::fs::metadata(f).ok().filter(|m| m.len() < 64 << 20).and_then(|_| std::fs::read(f).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).filter(|t| t.contains("--- !u!")).map(|t| Arc::new(build(p, &unity::docs(&t), doing)));
+    let t = std::fs::metadata(f).ok().filter(|m| m.len() < 64 << 20).and_then(|_| std::fs::read(f).ok()).and_then(|b| binary::said(&b).ok().map(|t| t.into_owned())).filter(|t| t.contains("--- !u!")).map(|t| Arc::new(build(p, &unity::docs(&t), doing)));
     doing.pop();
     let mut m = p.flats.lock().unwrap_or_else(|e| e.into_inner());
     if m.len() > 2000 { m.clear(); }

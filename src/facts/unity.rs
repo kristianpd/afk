@@ -1,5 +1,5 @@
 //! Unity's prefabs, scenes and models, read as it would show them: each comes out as a `Thing`.
-use super::fbx;
+use super::{binary, fbx};
 use super::godot::Cache;
 use super::mat::{self, Mat};
 use super::solid::{Solid, Tri};
@@ -282,7 +282,8 @@ impl Project {
         kept(&self.loose, g, 60, || {
             let f = self.file(g).filter(|f| ending(f) == "asset")?;
             if std::fs::metadata(f).map_or(true, |m| m.len() > 256 << 20) { return None; }
-            let l: Vec<(i64, Mesh)> = docs(&std::fs::read_to_string(f).ok()?).iter().filter(|d| d.class == 43).filter_map(|d| Some((d.id, Mesh::read(d)?))).collect();
+            let b = std::fs::read(f).ok()?;
+            let l: Vec<(i64, Mesh)> = docs(&binary::said(&b).ok()?).iter().filter(|d| d.class == 43).filter_map(|d| Some((d.id, Mesh::read(d)?))).collect();
             (!l.is_empty()).then_some(l)
         })
     }
@@ -301,7 +302,7 @@ impl Project {
     fn fresh(&self, f: &Path, doing: &mut Vec<PathBuf>) -> Result<Read, String> {
         if std::fs::metadata(f).map_err(|e| e.to_string())?.len() > 1 << 29 { return Err("too large".into()); }
         let t = std::fs::read(f).map_err(|e| e.to_string())?;
-        let t = String::from_utf8_lossy(&t);
+        let t = binary::said(&t)?;
         if !t.contains("--- !u!") { return Err("saved as binary".into()); }
         let d = docs(&t);
         let mut r = Reader::new(self, &f.file_stem().unwrap_or_default().to_string_lossy(), &d);
@@ -736,13 +737,13 @@ impl Sum<'_> {
     }
     fn name(&mut self, n: &str) { if self.solid.nodes.len() < 400 { self.solid.nodes.push(n.into()); } }
 }
-/// A Unity animation clip saved as text: its length and whether it loops, told as an FBX take's are; it moves a person
-/// when it drives Unity's humanoid root (`RootT`, `RootQ`). One saved as binary cannot be read.
+/// A Unity animation clip: its length and whether it loops, told as an FBX take's are; it moves a person
+/// when it drives Unity's humanoid root (`RootT`, `RootQ`). One saved as binary is read as the text it stands for.
 pub fn clip(path: &Path) -> Result<Facts, String> {
     if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big a clip".into()); }
     let b = std::fs::read(path).map_err(|e| e.to_string())?;
-    if !b.starts_with(b"%YAML") && !b.starts_with(b"--- !u!") { return Err("saved as binary (set Asset Serialization to Force Text in Unity)".into()); }
-    let t = String::from_utf8_lossy(&b);
+    let t = binary::said(&b)?;
+    if !t.starts_with("%YAML") && !t.starts_with("--- !u!") { return Err("saved as binary (set Asset Serialization to Force Text in Unity)".into()); }
     let d = docs(&t).into_iter().find(|d| d.class == 74).ok_or("no animation clip in it")?;
     let secs = d.num("m_StopTime", 0.0) - d.num("m_StartTime", 0.0);
     let mut tags = vec![];
