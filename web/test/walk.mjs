@@ -1,0 +1,213 @@
+// Walks the pages in a headless Chrome against the fake (or a real server) and checks what a person would do.
+//   node web/test/walk.mjs http://127.0.0.1:8123/        (the pages served from web/, ?fake is added)
+//   node web/test/walk.mjs http://127.0.0.1:2350/ real   (a real afk serve; only reading steps, the session must exist)
+// Needs Google Chrome; talks to it over the DevTools protocol with Node's own WebSocket. Not part of the pages.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const base = process.argv[2] || 'http://127.0.0.1:8123/';
+const real = process.argv[3] === 'real';
+const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const profile = mkdtempSync(join(tmpdir(), 'afk-walk-'));
+const port = 9333 + Math.floor(Math.random() * 500);
+const proc = spawn(chrome, ['--headless=new', '--disable-gpu', `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`,
+  '--window-size=1280,1000', 'about:blank'], { stdio: 'ignore' });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let ws, seq = 0;
+const waiting = new Map();
+const problems = [];
+let failed = 0;
+
+async function connect() {
+  for (let i = 0; i < 50; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      const page = list.find((t) => t.type === 'page');
+      if (page) { ws = new WebSocket(page.webSocketDebuggerUrl); break; }
+    } catch { /* not up yet */ }
+    await sleep(100);
+  }
+  await new Promise((r) => ws.addEventListener('open', r));
+  ws.addEventListener('message', (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.id && waiting.has(msg.id)) { waiting.get(msg.id)(msg); waiting.delete(msg.id); }
+    if (msg.method === 'Runtime.exceptionThrown') problems.push('exception: ' + msg.params.exceptionDetails.exception?.description);
+    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') problems.push('console: ' + msg.params.args.map((a) => a.value || a.description).join(' '));
+    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') problems.push('log: ' + msg.params.entry.text);
+  });
+  await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
+}
+function send(method, params = {}) {
+  const id = ++seq;
+  ws.send(JSON.stringify({ id, method, params }));
+  return new Promise((r) => waiting.set(id, r));
+}
+async function js(expr) {
+  const r = await send('Runtime.evaluate', { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true });
+  if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || 'evaluate failed');
+  return r.result.result.value;
+}
+// In the page: $ finds, until() waits for a condition, click() presses, fill() types into a field.
+const HELP = `
+  const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
+  const until = async (f, ms = 3000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out: ' + f); };
+  const byText = (sel, text) => $$(sel).find(e => e.textContent.trim() === text);
+  const click = (el) => { if (!el) throw new Error('nothing to click'); el.click(); };
+  const fill = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+  const submit = (form) => form.requestSubmit();
+`;
+async function open(hash, query = '') {
+  await send('Page.navigate', { url: base + '?' + (real ? '' : 'fake') + query + '#' + hash });
+  await sleep(400);
+}
+async function step(name, body) {
+  const before = problems.length;
+  try {
+    const said = await js(HELP + body);
+    if (problems.length > before) throw new Error(problems.slice(before).join('; '));
+    console.log('ok   ' + name + (said ? ': ' + said : ''));
+  } catch (e) { failed++; console.log('FAIL ' + name + ': ' + e.message.split('\n')[0]); }
+}
+
+await connect();
+
+await open('find?q=tent,fire,backpack,pickup%20truck&near=props');
+await step('find answers a row a question', `
+  await until(() => $$('.group').length === 4);
+  return $$('.group h2').map(h => h.textContent).join(' | ');`);
+await step('every picture has a name for a screen reader', `
+  await until(() => $$('.card img').length);
+  const bad = $$('img').filter(i => !i.alt);
+  if (bad.length) throw new Error(bad.length + ' pictures without alt');
+  return $$('.card img').length + ' pictures';`);
+await step('choosing fills the bar and the address', `
+  click($$('.pick input')[0]); click($$('.pick input')[3]);
+  await until(() => $('#bar').textContent.includes('2 chosen'));
+  if (!/pick=[0-9a-f]{8},[0-9a-f]{8}/.test(location.hash)) throw new Error('address: ' + location.hash);
+  return location.hash;`);
+await step('to scale opens one sheet', `
+  click(byText('#bar button', 'To scale'));
+  const img = await until(() => $('dialog[open] .sheet img'));
+  if (!img.getAttribute('src').startsWith(${real ? "'/api/v1/sheet?'" : "'data:image/png'"})) throw new Error(img.src.slice(0, 40));
+  click(byText('dialog button', 'Close')); return 'ok';`);
+if (!real) {
+  await step('save as a set makes the set', `
+    click(byText('#bar button', 'Save as a set'));
+    fill(await until(() => $('#set-name')), 'walk-set');
+    submit($('dialog form'));
+    await until(() => location.hash === '#set/walk-set');
+    await until(() => $$('tbody tr').length === 2);
+    return $$('td.role').map(t => t.textContent).join(', ');`);
+  await step('a role left empty on purpose', `
+    click(await until(() => byText('button', 'Empty, on purpose')));
+    await until(() => $$('td').some(t => t.textContent.startsWith('None, on purpose')));
+    return 'ok';`);
+  await step('swap goes through find and back', `
+    click(await until(() => byText('a', 'Swap')));
+    await until(() => $('.note') && location.hash.includes('set=walk-set'));
+    const put = await until(() => $$('.card button').find(b => b.textContent.startsWith('Put in')));
+    click(put);
+    await until(() => location.hash === '#set/walk-set');
+    return 'ok';`);
+  await step('a set is deleted only after asking', `
+    click(await until(() => byText('button', 'Delete this set')));
+    click(await until(() => byText('dialog button', 'Delete the set')));
+    await until(() => location.hash === '#sets');
+    await until(() => $('h1') && $('h1').textContent === 'Sets');
+    if ($$('a').some(a => a.textContent === 'walk-set')) throw new Error('still listed');
+    return 'ok';`);
+}
+
+await open('find?q=label');
+await step('names are set as text, never as HTML', `
+  const a = await until(() => $$('.card .name').find(n => n.textContent.includes('<b>')));
+  if ($('main b')) throw new Error('a <b> element was made');
+  return a.textContent;`);
+
+await open('find?q=pickup%20truck');
+const thing = await js(HELP + `const a = await until(() => $('.card .name')); return a.getAttribute('href');`);
+await open(thing.slice(1));
+await step('one thing: facts, like, family', `
+  await until(() => $('dl.facts'));
+  await until(() => $$('.cards .card').length > 1);
+  return $('h1').textContent + ', ' + $$('dl.facts dt').length + ' facts, ' + $$('.cards .card').length + ' pictures';`);
+await step('drawn on light, kept in the address', `
+  click(byText('button', 'Light'));
+  await until(() => location.hash.includes('on=light'));
+  await until(() => byText('button', 'Light').getAttribute('aria-pressed') === 'true');
+  return location.hash;`);
+if (!real) {
+  await step('tags: add one, take it off', `
+    fill($('#tag'), 'hero prop'); submit($('#tag').form);
+    await until(() => $$('.tag').some(t => t.textContent.includes('hero prop')));
+    click($('[aria-label="Take off the tag hero prop"]'));
+    await until(() => !$$('.tag').some(t => t.textContent.includes('hero prop')));
+    return 'ok';`);
+  await step('the name is wrong, then taken back', `
+    click(byText('button', 'The name is wrong'));
+    fill(await until(() => $('#called')), 'getaway truck'); submit($('dialog form'));
+    await until(() => $('h1').textContent === 'getaway truck');
+    click(await until(() => byText('button', 'Take back the name')));
+    await until(() => $('h1').textContent !== 'getaway truck');
+    return 'ok';`);
+  await step('hide from every search and back', `
+    click(byText('button', 'Hide from every search'));
+    await until(() => $('.badge'));
+    click(await until(() => byText('button', 'Show in searches again')));
+    await until(() => !$('.badge'));
+    return 'ok';`);
+  await step('add to a set', `
+    submit(byText('strong', 'Add to a set').closest('form'));
+    await until(() => $('.note') && $('.note').textContent.startsWith('In '));
+    return $('.note').textContent;`);
+  await step('download for an engine', `
+    fill($('#engine'), 'unity');
+    await until(() => $('.cmd code').textContent.endsWith('--for unity'));
+    click(byText('button', 'Download'));
+    await until(() => $$('.say').some(s => s.textContent.startsWith('Saved ')));
+    return $('.cmd code').textContent;`);
+}
+
+await open('themes?q=roadside%20camp%20at%20night');
+await step('a theme answers with packs', `
+  await until(() => $$('article.pack').length);
+  if ($$('.look img').length !== 6 * $$('article.pack').length) throw new Error('not six pictures a pack');
+  return $$('article.pack h2').map(h => h.textContent).join(', ');`);
+await open('packs');
+await step('the list of packs', `await until(() => $$('tbody tr').length); return $$('tbody tr').length + ' packs';`);
+await step('one pack by folder', `
+  click($('tbody a')); await until(() => $$('.group').length);
+  return $('h1').textContent + ': ' + $$('.group').length + ' folders';`);
+await open('keys');
+await step('keys and the server', `await until(() => $('pre.log')); return $$('tbody tr').length + ' rows';`);
+
+if (!real) {
+  await open('find?q=tent', '&can=look');
+  await step('a key that may only look is offered only looking', `
+    await until(() => $$('.card').length);
+    click($('.pick input'));
+    await until(() => $('#bar').textContent.includes('chosen'));
+    if (byText('#bar button', 'Save as a set')) throw new Error('save offered');
+    if ($$('nav a').some(a => a.textContent === 'Keys')) throw new Error('keys offered');
+    location.hash = $('.card .name').getAttribute('href');
+    await until(() => $('dl.facts'));
+    for (const t of ['Download', 'The name is wrong', 'Hide from every search', 'Add to the set'])
+      if (byText('button', t)) throw new Error(t + ' offered');
+    if ($('#tag')) throw new Error('tagging offered');
+    return 'ok';`);
+  await open('find', '&out');
+  await step('sign in by pasting a token', `
+    fill(await until(() => $('#token')), 'not a token'); submit($('#token').form);
+    await until(() => $('.error'));
+    fill($('#token'), 'afk_walk_0123456789'); submit($('#token').form);
+    await until(() => $('#q'));
+    return 'ok';`);
+}
+
+console.log(problems.length ? 'problems seen: ' + problems.join(' | ') : 'no errors in the console');
+ws.close(); proc.kill();
+try { rmSync(profile, { recursive: true, force: true }); } catch { /* left for the system */ }
+process.exit(failed || problems.length ? 1 : 0);
