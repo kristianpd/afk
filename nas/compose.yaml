@@ -1,0 +1,29 @@
+# The stack that imports new packages on the machine that holds the library: see README.md beside this file.
+services:
+  import:
+    image: alpine:3.23
+    container_name: afk-import
+    init: true
+    restart: unless-stopped
+    # the user that owns packs/ and afk's home
+    user: "${AFK_USER:-1016:997}"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    environment:
+      LIBRARY: "${LIBRARY:-/Volume1/assets}"
+      AFK: "${AFK_ROOT:-/Volume1/@afk}/bin/afk"
+      AFK_HOME: "${AFK_ROOT:-/Volume1/@afk}/home"
+      HOME: "${AFK_ROOT:-/Volume1/@afk}/home"
+      EVERY: "${EVERY:-300}"
+      SETTLE: "${SETTLE:-60}"
+    volumes:
+      # Both keep their paths, so the index names the same files in and out of the container.
+      # Only packs/ of the library can be written: the downloads cannot.
+      - "${LIBRARY:-/Volume1/assets}:${LIBRARY:-/Volume1/assets}:ro"
+      - "${LIBRARY:-/Volume1/assets}/packs:${LIBRARY:-/Volume1/assets}/packs"
+      - "${AFK_ROOT:-/Volume1/@afk}/bin:${AFK_ROOT:-/Volume1/@afk}/bin:ro"
+      - "${AFK_ROOT:-/Volume1/@afk}/home:${AFK_ROOT:-/Volume1/@afk}/home"
+    command: ["/bin/sh", "${AFK_ROOT:-/Volume1/@afk}/bin/import.sh", "--watch"]

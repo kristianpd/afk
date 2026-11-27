@@ -2885,3 +2885,78 @@ fn without_the_second_source_as_it_was() {
     let o = pick(&[&w, "--for", "godot"]);
     assert!(at(&o, 0) == packs.join("Models/Tower_01.fbx").display().to_string() && !o.contains("(nothing"), "{o}");
 }
+/// A package of one picture, as `nas/import.sh` finds them: `lib/_originals/PACK/FILE`.
+#[cfg(unix)]
+fn original(b: &Box_, pack: &str, file: &str) -> PathBuf {
+    let g = "22222222222222222222222222222222";
+    let z = package(&[(format!("{g}/asset"), fixture::frame_png(8, 8, 2)), (format!("{g}/asset.meta"), format!("fileFormatVersion: 2\nguid: {g}\n").into_bytes()), (format!("{g}/pathname"), format!("Assets/Icons/ICON_{pack}.png\n00").into_bytes())]);
+    let rel = format!("lib/_originals/{pack}/{file}");
+    b.put(&rel, &z);
+    b.dir.join(rel)
+}
+#[cfg(unix)]
+fn importer(b: &Box_, settle: &str) -> Command {
+    let mut c = Command::new("sh");
+    c.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/nas/import.sh")).env("LIBRARY", b.dir.join("lib")).env("AFK_HOME", b.dir.join("home")).env("TMPDIR", b.tmp()).env("AFK", env!("CARGO_BIN_EXE_afk")).env("SETTLE", settle);
+    c
+}
+#[cfg(unix)]
+fn import(b: &Box_) -> (i32, String) {
+    let o = importer(b, "0").output().unwrap();
+    (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+}
+#[cfg(unix)]
+#[test]
+fn new_packages_are_unpacked_and_indexed_once() {
+    let b = Box_::new("import");
+    original(&b, "farm pack", "Farm Pack v1.unitypackage");
+    original(&b, "left", "Left.unitypackage");
+    b.put("home/import.skip", b"left\n");
+    let (c, o) = import(&b);
+    assert!(c == 0 && o.contains("unpacking ") && o.contains("indexed"), "{o}");
+    assert!(b.dir.join("lib/packs/farm pack/Assets/Icons/ICON_farm pack.png").is_file() && !b.dir.join("lib/packs/left").exists(), "{o}");
+    assert!(b.ok(&["find", "farm pack"]).contains("ICON_farm pack"));
+    // nothing new: nothing said, nothing done
+    let (c, o) = import(&b);
+    assert!(c == 0 && o.is_empty(), "{o}");
+    // a pack that is there is never replaced by another file, and that is said once
+    original(&b, "farm pack", "Farm Pack v2.unitypackage");
+    let (_, o) = import(&b);
+    assert!(o.contains("left alone") && !o.contains("unpacking"), "{o}");
+    assert_eq!(std::fs::read_to_string(b.dir.join("lib/packs/farm pack/.afk-package")).unwrap(), "Farm Pack v1.unitypackage\n");
+    let (_, o) = import(&b);
+    assert!(o.is_empty(), "{o}");
+    // a run that stopped before the index was made is finished by the next
+    std::fs::remove_file(b.dir.join("home/index.tsv")).unwrap();
+    b.put("home/import.dirty", b"");
+    let (c, o) = import(&b);
+    assert!(c == 0 && o.contains("indexed") && b.dir.join("home/index.tsv").is_file() && !b.dir.join("home/import.dirty").exists(), "{o}");
+}
+#[cfg(unix)]
+#[test]
+fn a_damaged_package_is_said_once_and_tried_again_when_it_changes() {
+    let b = Box_::new("damaged");
+    let p = original(&b, "barn", "Barn.unitypackage");
+    let whole = std::fs::read(&p).unwrap();
+    std::fs::write(&p, &whole[..whole.len() / 2]).unwrap();
+    let (c, o) = import(&b);
+    assert!(c != 0 && o.contains("failed: ") && !b.dir.join("lib/packs/barn").exists(), "{o}");
+    let (c, o) = import(&b);
+    assert!(c == 0 && o.is_empty(), "{o}");
+    std::fs::write(&p, &whole).unwrap();
+    let (c, o) = import(&b);
+    assert!(c == 0 && o.contains("unpacking ") && b.dir.join("lib/packs/barn/Assets/Icons/ICON_barn.png").is_file(), "{o}");
+}
+#[cfg(unix)]
+#[test]
+fn a_package_still_being_copied_is_left_for_later() {
+    use std::io::Write;
+    let b = Box_::new("arriving");
+    let p = original(&b, "mill", "Mill.unitypackage");
+    let run = importer(&b, "3").stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"more").unwrap();
+    let o = run.wait_with_output().unwrap();
+    let o = String::from_utf8_lossy(&o.stdout);
+    assert!(o.contains("still arriving") && !b.dir.join("lib/packs/mill").exists(), "{o}");
+}
