@@ -188,6 +188,8 @@ pub fn from_unity(text: &str) -> Result<Mat, String> {
     let mut lines = text.lines().peekable();
     // a newer pipeline keeps a second document beside the material; only the material counts
     let mut inside = false;
+    // Unity 5 before 5.6 names each entry under `first` and gives it under `second`
+    let (mut first, mut named) = (false, "");
     while let Some(l) = lines.next() {
         if l.starts_with("--- ") { inside = false; }
         if l.trim_end() == "Material:" { inside = true; }
@@ -201,6 +203,14 @@ pub fn from_unity(text: &str) -> Result<Mat, String> {
             "m_TexEnvs" | "m_Ints" | "m_Floats" | "m_Colors" => part = k,
             "m_Texture" => if let (Some(x), Some(g)) = (tex.last_mut(), guid(v)) { x.1 = g; },
             "m_Scale" | "m_Offset" => if let (Some(x), [a, b, ..]) = (tex.last_mut(), &nums(&unkey(v))[..]) { let o = if k == "m_Scale" { 0 } else { 2 }; x.2[o] = *a; x.2[o + 1] = *b; },
+            "first" | "- first" => first = true,
+            "name" if first => { (first, named) = (false, v); if part == "m_TexEnvs" { tex.push((v.into(), String::new(), [1.0, 1.0, 0.0, 0.0])); } }
+            "second" if !v.is_empty() => match (part, std::mem::take(&mut named)) {
+                (_, "") => {}
+                ("m_Floats" | "m_Ints", p) => if let Some(x) = nums(v).first() { fl.push((p.into(), *x)); },
+                ("m_Colors", p) => co.push((p.into(), nums(&unkey(v)))),
+                _ => {}
+            },
             _ => if let Some(p) = k.strip_prefix("- ") { match part {
                 "m_TexEnvs" => tex.push((p.into(), String::new(), [1.0, 1.0, 0.0, 0.0])),
                 "m_Floats" | "m_Ints" => if let Some(x) = nums(v).first() { fl.push((p.into(), *x)); },
@@ -454,6 +464,28 @@ mod tests {
         assert_eq!((again.base, again.base_tex, again.normal, again.uv, again.alpha, again.emit, again.power, again.bump, again.rough_tex), (m.base, m.base_tex, m.normal, m.uv, m.alpha, m.emit, m.power, m.bump, m.rough_tex));
         assert!(from_unity(&U.replace("{fileID: 46, guid: 0000000000000000f000000000000000, type: 0}", "{fileID: 4800000, guid: abcdefabcdefabcdefabcdefabcdefab, type: 3}")).unwrap().shader.is_some());
         assert!(from_unity("--- !u!1 &1\nGameObject:\n  m_Name: x\n").is_err());
+    }
+    #[test]
+    fn unity_s_older_layout_says_the_same() {
+        // as 5.0 to 5.3 wrote it, `data:` for each, and as 5.4 and 5.5 did, a list of pairs
+        for (item, first, second) in [("      data:\n", "        first:\n          name: ", "        second:"), ("", "    - first:\n        name: ", "      second:")] {
+            let (mut old, mut name) = (String::new(), None::<String>);
+            // the same material, each entry laid out the old way
+            for l in U.lines() {
+                if let Some(e) = l.strip_prefix("    - ") {
+                    let (k, v) = e.split_once(':').unwrap();
+                    name = Some(k.into());
+                    old += &format!("{item}{first}{k}\n{second}{v}\n");
+                } else if l.starts_with("        m_") && name.is_some() { old += &format!("  {l}\n"); } else { old += &format!("{l}\n"); }
+            }
+            assert!(old.contains("name: _MainTex") && !old.contains("- _MainTex"), "{old}");
+            let (new, was) = (from_unity(U).unwrap(), from_unity(&old).unwrap());
+            assert_eq!(was.json(), new.json(), "{old}");
+            assert_eq!((was.name.as_str(), was.base, was.uv, was.bump, was.alpha), ("Crate", [1.0, 0.5, 0.25, 1.0], new.uv, 0.7, Alpha::Cut(0.3)));
+        }
+        // a short number, as those wrote it
+        let short = "Material:\n  m_Name: Grey\n  m_SavedProperties:\n    m_Colors:\n      data:\n        first:\n          name: _Color\n        second: {r: .498039216, g: .498039216, b: .498039216, a: .286274523}\n";
+        assert!((from_unity(short).unwrap().base[0] - 0.498).abs() < 0.001);
     }
     #[test]
     fn gltf_colours_are_made_srgb() {

@@ -55,7 +55,7 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 4, "png" | "tga" => 5, "jpg" | "jpeg" => 1, "anim" => 2, "glb" | "gltf" | "obj" => 5, "fbx" => 9, "tscn" => 7, "prefab" => 9, "unity" => 3, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 5, "png" | "tga" => 5, "jpg" | "jpeg" => 1, "anim" => 2, "glb" | "gltf" | "obj" => 5, "fbx" => 9, "tscn" => 7, "prefab" => 9, "unity" => 3, _ => 0 } }
 /// Whether what an older reader measured must be measured again. A reader that learnt to say more of only some files
 /// leaves the others as they were: an FBX that draws nothing and has takes, is in text or is of version 6, a prefab
 /// whose meshes were not found, a picture with import
@@ -78,7 +78,6 @@ pub fn stale(ext: &str, f: &Facts, meta: bool) -> bool {
         ("prefab", 7) => screen || lost,
         ("prefab", 6) => binary || screen || lost,
         ("unity", 2) | ("anim", 1) => binary,
-        ("mat", 3) => f.err == "not a Unity material",
         ("fbx", 8) => six,
         ("fbx", 7) => text || six,
         ("fbx", 6) => text || six || (f.tris == 0 && f.ms > 0 && f.print.is_empty() && f.err.is_empty()),
@@ -460,7 +459,7 @@ mod tests {
     #[test]
     fn what_was_saved_as_binary_is_read_again() {
         let said = |ver: u32, err: &str| Facts { ver, err: err.into(), tris: if err.is_empty() { 4 } else { 0 }, ..Default::default() };
-        for (ext, ver, err) in [("prefab", 6, "saved as binary"), ("prefab", 6, "nothing in it can be seen: held prefabs: saved as binary"), ("unity", 2, "saved as binary"), ("anim", 1, "saved as binary (set Asset Serialization to Force Text in Unity)"), ("mat", 3, "not a Unity material")] {
+        for (ext, ver, err) in [("prefab", 6, "saved as binary"), ("prefab", 6, "nothing in it can be seen: held prefabs: saved as binary"), ("unity", 2, "saved as binary"), ("anim", 1, "saved as binary (set Asset Serialization to Force Text in Unity)")] {
             assert!(stale(ext, &said(ver, err), false), "{ext}");
             assert!(!stale(ext, &said(ver, ""), false), "{ext} that was read");
             assert!(!stale(ext, &said(super::ver(ext), err), false), "{ext} the new reader cannot read either");
@@ -475,6 +474,8 @@ mod tests {
             for f in [said(ver, "user interface", 0, ""), said(ver, "nothing in it can be seen: user interface", 0, ""), said(ver, "", 0, "")] { assert!(stale("prefab", &f, false), "{f:?}"); }
             for f in [said(ver, "", 4, ""), said(ver, "", 0, "interface red"), said(ver, "nothing in it can be seen", 0, ""), said(super::ver("prefab"), "user interface", 0, "")] { assert!(!stale("prefab", &f, false), "{f:?}"); }
         }
+        // an older reader took the colour and pictures of some materials for none, and what it said does not tell which
+        assert!([3, 4].iter().all(|v| stale("mat", &said(*v, "", 0, ""), false) && stale("mat", &said(*v, "not a Unity material", 0, ""), false)) && !stale("mat", &said(super::ver("mat"), "", 0, ""), false));
         // a scene file is not a prefab
         assert!(!stale("unity", &said(super::ver("unity"), "", 0, ""), false));
     }
