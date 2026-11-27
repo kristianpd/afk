@@ -408,7 +408,7 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
     if collide && a.on("limbs") { return Err("--collider fits one still body; afk collider ID --limbs fits shapes bone by bone".into()); }
     let want = wanted(a)?;
     let recs: Vec<Rec> = todo.iter().map(|t| t.0.clone()).collect();
-    let cache = textures(ix, &recs);
+    let cache = textures(ix, &recs, true);
     let mut job = convert::Job::new(to, dest, a.on("force"));
     let mut credits_of = Vec::new();
     for (r, ..) in todo {
@@ -578,8 +578,9 @@ fn heard(r: &Rec) -> Option<facts::sound::Pcm> { facts::sound::wav(&std::fs::rea
 fn told(r: &Rec, p: &art::Pic) -> String {
     if r.kind == "texture" { facts::look::look(p).text(&r.name) } else { art::sprite(p).map(|s| s.text(p)).unwrap_or("nothing drawn in it".into()) }
 }
-/// Where the textures of these assets' packs are.
-fn textures(ix: &Index, recs: &[Rec]) -> Cache {
+/// Where the textures of these assets' packs are: those afk can draw, or every picture where the files are `carried`
+/// to an engine, which reads kinds afk does not.
+fn textures(ix: &Index, recs: &[Rec], carried: bool) -> Cache {
     let mut c = Cache::default();
     let root: HashMap<String, PathBuf> = index::sources().into_iter().map(|s| (s.name, s.path)).collect();
     let packs: std::collections::BTreeSet<&str> = recs.iter().filter(|r| matches!(r.kind.as_str(), "model" | "material" | "anim")).map(|r| r.pack.as_str()).collect();
@@ -588,7 +589,8 @@ fn textures(ix: &Index, recs: &[Rec]) -> Cache {
             if !matches!(KINDS[(ix.row(n).bits & 15) as usize], "texture" | "ui") { continue; }
             let t = ix.rec(n);
             // its own source's pictures, which its models were measured and are drawn with
-            for f in t.paths.iter().filter(|p| !p.starts_with(':') && matches!(p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "png" | "tga")) { if let Some(b) = root.get(&t.src) { c.add(p, b.join(f)); } }
+            let wanted = |p: &str| { let e = exts::ending(p); matches!(e.as_str(), "png" | "tga") || carried && exts::of(&e).is_some_and(|x| x.class == "picture") };
+            for f in t.paths.iter().filter(|p| !p.starts_with(':') && wanted(p)) { if let Some(b) = root.get(&t.src) { c.add(p, b.join(f)); } }
         }
     }
     c
@@ -778,7 +780,7 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &st
     } else { None };
     let back = art::back(a.get("on").unwrap_or("auto"))?;
     let files = sheet_files(a, pages.len())?;
-    let c = textures(ix, recs);
+    let c = textures(ix, recs, false);
     let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
     // reading large pictures takes memory, so only a few at a time
     util::par(recs, util::threads().min(8), |r: &Rec| {
@@ -1709,8 +1711,8 @@ fn show(ix: &Index, r: &Rec, as_json: bool, to: Option<convert::To>, out: &mut S
         if let Some((e, p)) = &engine { j.pop(); j += &format!(",\"for\":{{\"engine\":{},\"path\":{}}}}}", json_str(e), p.as_deref().map(json_str).unwrap_or("null".into())); }
         if let Some(t) = ix.is_of(r) { j.pop(); j += &format!(",\"is\":{}{}}}", json_str(t.text), t.like.as_ref().map(|l| format!(",\"is_like\":{}", json_str(l))).unwrap_or_default()); }
         if matches!(r.kind.as_str(), "ui" | "texture") { if let Some(s) = picture(r).and_then(|p| art::load(&p).ok()).and_then(|p| art::sprite(&p)) { j.pop(); j += &format!(",\"sprite\":{{{}}}}}", s.json()); } }
-        if r.kind == "material" { if let Ok((m, _)) = material(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"material\":{}}}", m.json()); } }
-        if r.kind == "model" { if let Ok((s, _)) = solid(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"materials\":[{}]}}", s.mats.iter().map(|m| m.json()).collect::<Vec<_>>().join(",")); } }
+        if r.kind == "material" { if let Ok((m, _)) = material(r, &textures(ix, std::slice::from_ref(r), false)) { j.pop(); j += &format!(",\"material\":{}}}", m.json()); } }
+        if r.kind == "model" { if let Ok((s, _)) = solid(r, &textures(ix, std::slice::from_ref(r), false)) { j.pop(); j += &format!(",\"materials\":[{}]}}", s.mats.iter().map(|m| m.json()).collect::<Vec<_>>().join(",")); } }
         let _ = writeln!(out, "{j}");
         return;
     }
@@ -1740,7 +1742,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, to: Option<convert::To>, out: &mut S
         if let Some(Ok(p)) = picture(r).map(|p| art::load(&p)) { let _ = writeln!(out, "  {}", told(r, &p)); }
     }
     if matches!(r.kind.as_str(), "model" | "material") {
-        let c = textures(ix, std::slice::from_ref(r));
+        let c = textures(ix, std::slice::from_ref(r), false);
         if r.kind == "material" { if let Ok((m, _)) = material(r, &c) { let _ = writeln!(out, "  {}", felt(r, &m, &c)); if !m.left.is_empty() { let _ = writeln!(out, "  also says: {}", m.left.join(", ")); } } }
         else if let Ok((s, p)) = solid(r, &c) {
             if let Some(h) = facts::solid::shape(&s, &p) { let _ = writeln!(out, "  {}", h.text()); }

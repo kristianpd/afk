@@ -41,11 +41,15 @@ pub fn p(name: &'static str, v: Vec<V>) -> Nd {
     Nd("P", a, vec![])
 }
 /// A box of w x h x d file units (a centimetre each unless `unit` says otherwise) on a node that doubles the width, under one that turns it a quarter, so width and depth change places.
-pub fn cube(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool) -> Vec<u8> { boxed(w, h, d, unit, big, zip, &[]) }
+pub fn cube(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool) -> Vec<u8> { boxed(w, h, d, unit, big, zip, &[], None) }
 /// The box with materials, one after another on its six sides by halves: the first half of them the first.
 #[allow(dead_code)]
-pub fn worn(w: f64, h: f64, d: f64, mats: &[&'static str]) -> Vec<u8> { boxed(w, h, d, 1.0, true, true, mats) }
-fn boxed(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool, mats: &[&'static str]) -> Vec<u8> {
+pub fn worn(w: f64, h: f64, d: f64, mats: &[&'static str]) -> Vec<u8> { boxed(w, h, d, 1.0, true, true, mats, None) }
+/// The box in one material, `Skin`, whose colour is the picture of this name.
+#[allow(dead_code)]
+pub fn skinned(picture: &'static str) -> Vec<u8> { boxed(50.0, 90.0, 50.0, 1.0, true, true, &["Skin"], Some(picture)) }
+#[allow(clippy::too_many_arguments)]
+fn boxed(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool, mats: &[&'static str], picture: Option<&'static str>) -> Vec<u8> {
     let mut v = Vec::new();
     for i in 0..8 { v.extend([if i & 1 > 0 { w } else { 0.0 }, if i & 2 > 0 { h } else { 0.0 }, if i & 4 > 0 { d } else { 0.0 }]); }
     let mut ix = Vec::new();
@@ -61,7 +65,7 @@ fn boxed(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool, mats: &[&'stat
             Nd("Model", vec![V::L(2), V::S("Cube"), V::S("Mesh")], vec![Nd("Properties70", vec![], vec![p("Lcl Scaling", vec![V::D(2.0), V::D(1.0), V::D(1.0)])])]),
             Nd("Model", vec![V::L(6), V::S("Root"), V::S("Null")], vec![Nd("Properties70", vec![], vec![p("Lcl Scaling", vec![V::D(1.0), V::D(1.0), V::D(1.0)]), p("Lcl Rotation", vec![V::D(0.0), V::D(90.0), V::D(0.0)])])]),
             Nd("Model", vec![V::L(3), V::S("UCX_Cube"), V::S("Mesh")], vec![]),
-            Nd("Texture", vec![V::L(4)], vec![Nd("RelativeFilename", vec![V::S("..\\tex\\atlas.png")], vec![])]),
+            Nd("Texture", vec![V::L(4)], vec![Nd("RelativeFilename", vec![V::S(picture.unwrap_or("..\\tex\\atlas.png"))], vec![])]),
         ]),
         Nd("Connections", vec![], vec![
             Nd("C", vec![V::S("OO"), V::L(1), V::L(2)], vec![]),
@@ -73,6 +77,7 @@ fn boxed(w: f64, h: f64, d: f64, unit: f64, big: bool, zip: bool, mats: &[&'stat
         top[1].2.push(Nd("Material", vec![V::L(20 + k as i64), V::S(m), V::S("")], vec![]));
         top[2].2.push(Nd("C", vec![V::S("OO"), V::L(20 + k as i64), V::L(2)], vec![]));
     }
+    if picture.is_some() { top[2].2.push(Nd("C", vec![V::S("OP"), V::L(4), V::L(20), V::S("DiffuseColor")], vec![])); }
     file(&top, big, zip)
 }
 fn file(top: &[Nd], big: bool, zip: bool) -> Vec<u8> {

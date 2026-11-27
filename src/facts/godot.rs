@@ -48,10 +48,11 @@ impl Cache {
         self.meant.lock().unwrap_or_else(|e| e.into_inner()).insert(key, p.clone());
         p
     }
-    /// A picture a model may use. Of two with one name a PNG comes first, then the one with the shorter path.
+    /// A picture a model may use. Of two with one name a PNG comes first, then a TGA, then a JPEG, then any other,
+    /// and of one kind the one with the shorter path.
     pub fn add(&mut self, pack: &str, p: PathBuf) {
         let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()) else { return };
-        let rank = |p: &Path| (!p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")), p.as_os_str().len());
+        let rank = |p: &Path| (["png", "tga", "jpg", "jpeg"].iter().position(|e| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e))).unwrap_or(4), p.as_os_str().len());
         let m = self.textures.entry(pack.to_string()).or_default();
         if m.get(&stem).is_none_or(|o| rank(o) > rank(&p)) { m.insert(stem, p); }
     }

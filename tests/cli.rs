@@ -762,6 +762,34 @@ fn a_material_at_the_top_wearing_a_tiff_is_carried_to_godot_with_a_png() {
     assert!(o.contains("Torn.tif: a kind of picture Godot does not read, and no PNG could be made of this one"), "{o}");
     assert!(!b.dir.join("out/Torn.png").exists() && !b.dir.join("out/Torn.tif").exists());
 }
+#[test]
+fn a_model_gets_the_picture_it_names_from_anywhere_in_its_pack_whatever_kind_it_is() {
+    let b = Box_::new("skinned");
+    let tif = fixture::tiff(4, 2, |x, y| [x as u8 * 60, y as u8 * 200, 9, 255]);
+    for (pack, model, name, picture, held) in [("tif-pack", "Stump", "..\\work\\Bark.tif", "Textures/Summer/Bark.tif", tif.clone()), ("jpg-pack", "Boulder", "Moss.jpg", "Maps/Wet/Moss.jpg", vec![0xff, 0xd8, 0xff, 0xd9])] {
+        b.put(&format!("lib/{pack}/Models/Plants/{model}.fbx"), &fixture::skinned(name));
+        b.put(&format!("lib/{pack}/{picture}"), &held);
+    }
+    // of one name in two kinds, the one the engine reads as it is
+    b.put("lib/tif-pack/Textures/Raw/Twin.psd", b"8BPS");
+    b.put("lib/tif-pack/Textures/Summer/Done/Twin.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\x01\0");
+    b.put("lib/tif-pack/Models/Plants/Pot.fbx", &fixture::skinned("Twin.psd"));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let got = |model: &str| {
+        let dest = format!("got-{model}");
+        let o = b.ok(&["get", &b.id(model), &dest, "--for", "godot"]);
+        let d = b.dir.join("game").join(dest);
+        (o, std::fs::read_to_string(d.join("Materials/Skin.tres")).unwrap_or_default(), d)
+    };
+    let (o, mat, d) = got("Stump");
+    assert!(mat.contains("Textures/Bark.png"), "{mat}\n{o}");
+    assert!(std::fs::read(d.join("Textures/Bark.png")).unwrap().starts_with(b"\x89PNG"), "{o}");
+    let (o, mat, d) = got("Boulder");
+    assert!(mat.contains("Textures/Moss.jpg") && d.join("Textures/Moss.jpg").is_file(), "{mat}\n{o}");
+    let (o, mat, d) = got("Pot");
+    assert!(mat.contains("Textures/Twin.png") && d.join("Textures/Twin.png").is_file(), "{mat}\n{o}");
+}
 /// The same project with its prefab, a material and its scene saved as binary, by one version of the format.
 fn binary_project(version: u32) -> Vec<(&'static str, &'static str, Vec<u8>, &'static str)> {
     use fixture::Y;
