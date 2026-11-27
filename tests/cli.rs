@@ -2780,3 +2780,91 @@ fn same_named_models_in_two_folders_of_a_pack_are_two_things() {
     again.sort_by(|a, b| a.1.cmp(&b.1));
     assert_eq!(again, chairs);
 }
+
+/// A pack two sources hold: an engine package's copy (prefabs) and another engine's build of it (scenes).
+fn two_builds(b: &Box_) -> (String, String) {
+    let cube = fixture::cube(50.0, 200.0, 100.0, 1.0, true, true);
+    for (p, c) in [("Prefabs/Tower_01.prefab", &b"x"[..]), ("Models/Tower_01.fbx", &cube[..]), ("Prefabs/Wall_01.prefab", b"x")] { b.put(&format!("packs/fort/Assets/Vendor/Fort/{p}"), c); }
+    b.put("packs/fort/License.txt", b"CC0");
+    b.put("packs/camp/Assets/Vendor/Camp/Models/Tent_01.fbx", &fixture::cube(300.0, 200.0, 300.0, 1.0, true, true));
+    b.put("packs/fort/Assets/Vendor/Fort/Textures/Fort_Atlas.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\x01\0");
+    let scene = |n: &str| format!("[gd_scene format=3]\n\n[node name=\"{n}\" type=\"Node3D\"]\n");
+    for (p, c) in [("Prefabs/Tower_01.tscn", scene("Tower_01").into_bytes()), ("Models/Tower_01.fbx", cube.clone()), ("Prefabs/Gate_01.tscn", scene("Gate_01").into_bytes()), ("Models/Gate_01.fbx", cube.clone())] {
+        b.put(&format!("share/fort/Assets/Vendor/Fort/{p}"), &c);
+    }
+    b.put("share/fort/PACK.md", b"fort");
+    b.put("share/fort/Assets/Vendor/Fort/Textures/Fort_Atlas.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\x01\0");
+    b.ok(&["add", b.dir.join("packs").to_str().unwrap(), "--name", "packs"]);
+    b.ok(&["index"]);
+    let tower = b.id("tower");
+    let shown = b.ok(&["show", &tower]);
+    b.ok(&["add", b.dir.join("share/fort").to_str().unwrap(), "--name", "fort"]);
+    b.ok(&["index"]);
+    (tower, shown)
+}
+
+#[test]
+fn a_pack_two_sources_hold_is_one_pack() {
+    let b = Box_::new("twobuilds");
+    let (tower, was) = two_builds(&b);
+    let o = b.ok(&["find", "tower"]);
+    assert_eq!(o.lines().filter(|l| l.contains("Tower_01")).count(), 1, "one record: {o}");
+    assert_eq!(b.id("tower"), tower, "the first source's id");
+    let shown = b.ok(&["show", &tower]);
+    let share = b.dir.join("share/fort/Assets/Vendor/Fort");
+    assert!(shown.contains(&format!("  {}\n", share.join("Prefabs/Tower_01.tscn").display())) && shown.contains(&format!("  {}\n", share.join("Models/Tower_01.fbx").display())), "every build: {shown}");
+    let size = |s: &str| s.lines().next().unwrap().split("  ").nth(2).unwrap().to_string();
+    assert_eq!(size(&shown), size(&was), "its measures stay: {shown}{was}");
+    // a build that joins a measured thing is not measured again; a thing of its own is
+    let facts = std::fs::read_to_string(b.dir.join("home/facts.tsv")).unwrap();
+    let read = |f: &str| facts.lines().any(|l| l.starts_with(&format!("fort/Assets/Vendor/Fort/{f}\t")));
+    assert!(!read("Models/Tower_01.fbx") && read("Models/Gate_01.fbx"), "{facts}");
+    // a thing only the second source has is its own
+    let gate = b.id("gate");
+    assert!(b.ok(&["show", &gate]).contains(&share.join("Prefabs/Gate_01.tscn").display().to_string()));
+}
+
+#[test]
+fn pick_for_an_engine_prints_the_file_it_reads() {
+    let b = Box_::new("pickfor");
+    let (tower, _) = two_builds(&b);
+    let share = b.dir.join("share/fort/Assets/Vendor/Fort");
+    let gate = b.id("gate");
+    b.ok(&["sheet", &tower, &gate]);
+    let pick = |args: &[&str]| { let (c, o, e) = split(&b, &[&["pick"], args].concat(), &[]); assert_eq!(c, 0, "{e}"); o };
+    let at = |o: &str, n: usize| o.lines().nth(n).unwrap().split('\t').nth(4).unwrap().to_string();
+    let w = format!("tower={tower}");
+    let packs = b.dir.join("packs/fort/Assets/Vendor/Fort");
+    assert_eq!(at(&pick(&[&w]), 0), packs.join("Prefabs/Tower_01.prefab").display().to_string(), "without --for as before");
+    assert_eq!(at(&pick(&[&w, "--for", "godot"]), 0), share.join("Prefabs/Tower_01.tscn").display().to_string());
+    assert_eq!(at(&pick(&[&w, "--for", "unity"]), 0), packs.join("Prefabs/Tower_01.prefab").display().to_string());
+    assert!(at(&pick(&[&w, "--for", "unreal"]), 0).ends_with("/Models/Tower_01.fbx"));
+    assert_eq!(at(&pick(&[&format!("gate={gate}"), "--for", "godot"]), 0), share.join("Prefabs/Gate_01.tscn").display().to_string());
+    assert!(b.ok(&["show", &tower, "--for", "godot"]).contains(&format!("  for godot: {}\n", share.join("Prefabs/Tower_01.tscn").display())));
+    // a build of the second source is handed out from there
+    let dest = b.dir.join("game/got");
+    let o = b.ok(&["get", &tower, dest.to_str().unwrap(), "--as", "tscn"]);
+    assert!(o.lines().any(|l| l.starts_with("copied ") && l.ends_with("Tower_01.tscn")) && o.contains("credit"), "{o}");
+    // nothing the engine reads as it is: the best file, and what makes one
+    let wall = b.id("wall");
+    b.ok(&["sheet", &wall]);
+    let o = pick(&[&format!("wall={wall}"), "--for", "godot"]);
+    assert!(o.contains("Wall_01.prefab\t(nothing godot reads as it is: afk get ") && o.contains(&format!("afk get {wall} DEST --for godot makes one")), "{o}");
+    assert!(pick(&[&w, "--for", "godot", "--json"]).contains("Tower_01.tscn\",\"as_is\":true"));
+}
+
+#[test]
+fn without_the_second_source_as_it_was() {
+    let b = Box_::new("twogone");
+    let (tower, was) = two_builds(&b);
+    b.ok(&["sheet", &tower]);
+    let pick = |args: &[&str]| { let (c, o, e) = split(&b, &[&["pick"], args].concat(), &[]); assert_eq!(c, 0, "{e}"); o };
+    let at = |o: &str, n: usize| o.lines().nth(n).unwrap().split('\t').nth(4).unwrap().to_string();
+    let w = format!("tower={tower}");
+    let packs = b.dir.join("packs/fort/Assets/Vendor/Fort");
+    b.ok(&["remove", "fort"]);
+    b.ok(&["index"]);
+    assert_eq!(b.ok(&["show", &tower]), was);
+    let o = pick(&[&w, "--for", "godot"]);
+    assert!(at(&o, 0) == packs.join("Models/Tower_01.fbx").display().to_string() && !o.contains("(nothing"), "{o}");
+}

@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 pub struct Got { pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub missing: Vec<String>, pub rooted: bool, pub credit: String }
 
 pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) -> Result<Got, String> {
-    let src = sources().into_iter().find(|s| s.name == r.src).ok_or("its source folder is no longer listed")?;
     let has = |p: &str, e: &str| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e));
-    let main = match format {
+    let at = match format {
         Some(f) => r.paths.iter().find(|p| has(p, f)).ok_or(format!("no {f} build; it has: {}", r.builds))?,
-        None => &r.paths[0],
+        None => r.paths.first().ok_or("it has no files")?,
     };
+    // the build may be in another source of its pack
+    let (from, main) = r.at(at);
+    let src = sources().into_iter().find(|s| s.name == from).ok_or("its source folder is no longer listed")?;
     let mut want: BTreeSet<(PathBuf, PathBuf)> = BTreeSet::new(); // from, place under dest
     let mut missing = Vec::new();
     let full = src.path.join(main);
@@ -39,8 +41,8 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
         }
     } else {
         let ext = main.rsplit('.').next().unwrap_or("").to_string();
-        for p in r.paths.iter().filter(|p| *p == main || (has(p, &ext) && p.rsplit_once('/').map(|x| x.0) == main.rsplit_once('/').map(|x| x.0))) {
-            let f = src.path.join(p);
+        for p in r.paths.iter().filter(|p| *p == at || (has(p, &ext) && p.rsplit_once('/').map(|x| x.0) == at.rsplit_once('/').map(|x| x.0))) {
+            let f = src.path.join(r.at(p).1);
             want.insert((f.clone(), name(&f)));
         }
         if has(main, "gltf") {
@@ -49,7 +51,7 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
             if bin.is_file() { want.insert((bin.clone(), name(&bin))); }
         }
         for t in r.facts.textures.split(';').filter(|t| !t.is_empty() && !t.ends_with(".tres")) {
-            match texture(ix, &src.path, r, &full, t) {
+            match texture(ix, (from, &src.path), r, &full, t) {
                 Some(f) => { want.insert((f.clone(), name(&f))); }
                 None => missing.push(t.to_string()),
             }
@@ -115,7 +117,8 @@ pub fn pack_dir(root: &Path, rel: &str, pack: &str) -> PathBuf {
     root.to_path_buf()
 }
 /// A texture named in a model file: near the model, else in the same pack by name.
-fn texture(ix: &Index, root: &Path, r: &Rec, model: &Path, name: &str) -> Option<PathBuf> {
+/// `root`: the source the model is in, and its folder.
+fn texture(ix: &Index, root: (&str, &Path), r: &Rec, model: &Path, name: &str) -> Option<PathBuf> {
     let dir = model.parent()?;
     for d in [dir.join(name), dir.join("Textures").join(name), dir.parent()?.join("Textures").join(name), dir.parent()?.join(name)] {
         if d.is_file() { return Some(d); }
@@ -127,10 +130,10 @@ fn texture(ix: &Index, root: &Path, r: &Rec, model: &Path, name: &str) -> Option
     for n in p {
         if !matches!(ix.row(n).bits & 15, 3 | 4) { continue; }
         let t = ix.rec(n);
-        if t.src != r.src || !t.name.eq_ignore_ascii_case(stem) { continue; }
-        for f in &t.paths {
-            if f.rsplit('/').next().is_some_and(|b| b.eq_ignore_ascii_case(name)) { return Some(root.join(f)); }
-            other.get_or_insert(root.join(f));
+        if !t.name.eq_ignore_ascii_case(stem) { continue; }
+        for f in t.paths.iter().map(|p| t.at(p)).filter(|x| x.0 == root.0).map(|x| x.1) {
+            if f.rsplit('/').next().is_some_and(|b| b.eq_ignore_ascii_case(name)) { return Some(root.1.join(f)); }
+            other.get_or_insert(root.1.join(f));
         }
     }
     other

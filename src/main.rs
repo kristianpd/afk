@@ -92,6 +92,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       then: find the things the scene needs inside a look: afk find \"...\" --near PACK --sheet (-p PACK only to stay in it)
   afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)
   afk show ID|NAME...     everything known about an asset, with full paths   (--paths: number TAB id TAB the main file; -p PACK: that pack's copy of a file in several)
+      --for ENGINE   and the file that engine reads as it is (with --paths: instead of the main file)
   afk packs [WORDS]       the packs, what is in them, their labels
   afk packs PACK [WORDS]  one pack named in full: what it holds, one line a folder, variants together (-k works here; a long one ends with the --from that goes on);
                           goes with: the 8 packs nearest its look (measured at index time: the share of its models with each style tag,
@@ -123,6 +124,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk pick ROLE=ID ROLE=NAME ...   the last step: a line each (role, id, kind, pack, file a game imports) and one sheet of the set on stderr;
       refuses what has a picture and was not on a sheet in the last 2 hours (AFK_SEEN_HOURS), saying the afk sheet to run;
       -p PACK that pack's copy   -o FILE.png   --json   AFK_SEEN=FILE where the seen log is (else seen.tsv in AFK_HOME)
+      --for godot   the file that engine reads as it is, wherever the library keeps it: its own scene or prefab,
+          else a model file it reads; when there is none, the best file and that afk get ID DEST --for ENGINE makes one
   afk want \"TEXT\"         note something no pack has
   afk log                 what this game rejected and wanted
 
@@ -132,6 +135,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk describe help       the format and the loop, to hand to the model that describes
 
   afk add FOLDER [--name N] [--game]   search this folder too (--game: a project that uses assets)
+      a pack it holds that a folder added before holds too is one pack: its files are further builds of the things there
   afk add FILE.unitypackage...     unpack and search it: what it holds is shown as Unity would build it, and made another engine's
       when you get it   (--into DIR: where; its own folder otherwise  --force: again)
   afk remove NAME         stop searching a folder; its files are not touched
@@ -142,6 +146,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
 
 experimental:
   afk get ID... DEST --for unity|unreal|gltf   made ready for that engine, converted where it must be; never opened in it
+  afk pick|show ... --for unity|unreal   the file that engine reads as it is, as with godot
   afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
 ";
 
@@ -224,7 +229,8 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         "show" => {
             need(1, "show ID...")?;
             let ix = Index::open()?;
-            for (i, w) in a.words.iter().enumerate() { let r = asked(a, ix.rec(named(a, &ix, w)?)); if a.on("paths") { out.push_str(&path_line(i, &r)); } else { show(&ix, &r, a.on("json"), out); } }
+            let to = a.get("for").map(engine).transpose()?;
+            for (i, w) in a.words.iter().enumerate() { let r = asked(a, ix.rec(named(a, &ix, w)?)); if a.on("paths") { out.push_str(&path_line(i, &r, to)); } else { show(&ix, &r, a.on("json"), to, out); } }
         }
         "learn" => {
             need(1, "learn FILE.unitypackage... [-p PACK]")?;
@@ -398,7 +404,6 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
     let mut job = convert::Job::new(to, dest, a.on("force"));
     let mut credits_of = Vec::new();
     for (r, ..) in todo {
-        let root = index::sources().into_iter().find(|s| s.name == r.src).ok_or("its source folder is no longer listed")?.path;
         let has = |e: &str| r.paths.iter().find(|p| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e)));
         let e = |x: String| format!("{}: {x}", r.name);
         let pick = match (a.get("as"), r.kind.as_str()) {
@@ -413,7 +418,9 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
             }
             _ => None,
         };
-        let main = pick.unwrap_or(&r.paths[0]);
+        // the build may be in another source of its pack
+        let (held, main) = r.at(pick.or(r.paths.first()).ok_or_else(|| e("it has no files".into()))?);
+        let root = index::sources().into_iter().find(|s| s.name == held).ok_or("its source folder is no longer listed")?.path;
         let from = root.join(main);
         if !from.is_file() { return Err(format!("{} is gone; run afk index", from.display())); }
         credits_of.push(get::credit(r, &root, main));
@@ -526,7 +533,8 @@ fn textures(ix: &Index, recs: &[Rec]) -> Cache {
         for n in ix.in_pack(p) {
             if !matches!(KINDS[(ix.row(n).bits & 15) as usize], "texture" | "ui") { continue; }
             let t = ix.rec(n);
-            for f in t.paths.iter().filter(|p| matches!(p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "png" | "tga")) { if let Some(b) = root.get(&t.src) { c.add(p, b.join(f)); } }
+            // its own source's pictures, which its models were measured and are drawn with
+            for f in t.paths.iter().filter(|p| !p.starts_with(':') && matches!(p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "png" | "tga")) { if let Some(b) = root.get(&t.src) { c.add(p, b.join(f)); } }
         }
     }
     c
@@ -656,7 +664,39 @@ fn tile_size(r: &Rec) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Legend { No, Names, Full }
 /// One result as an agent takes it: number, id, the file a game imports.
-fn path_line(i: usize, r: &Rec) -> String { format!("{}\t{:08x}\t{}\n", i + 1, r.id, full(r).into_iter().next().unwrap_or_default()) }
+fn path_line(i: usize, r: &Rec, to: Option<convert::To>) -> String {
+    let (p, made) = for_engine(r, to);
+    format!("{}\t{:08x}\t{p}{}\n", i + 1, r.id, made.map(|m| format!("\t{m}")).unwrap_or_default())
+}
+/// The engine `--for` names, for pick and show.
+fn engine(s: &str) -> Result<convert::To, String> {
+    match convert::to(s)? { convert::To::Gltf => Err("--for godot, unity or unreal".into()), t => Ok(t) }
+}
+/// The file of it an engine reads as it is: that engine's own scene or prefab, then a model file it reads; for other
+/// kinds a file of the same sort it reads. None when the library holds no such file.
+fn read_by(r: &Rec, to: convert::To) -> Option<String> {
+    let all = full(r);
+    let row = |p: &String| exts::of(&exts::ending(p));
+    let reads = |p: &&String| row(p).is_some_and(|x| x.engines.contains(to.letter()));
+    let found = if matches!(r.kind.as_str(), "model" | "scene" | "anim" | "vfx") {
+        to.wants().iter().find_map(|w| all.iter().filter(reads).find(|p| exts::ending(p) == *w))
+            .or_else(|| all.iter().filter(reads).find(|p| row(p).is_some_and(|x| matches!(x.class, "model" | "scene" | "anim"))))
+    } else {
+        let class = all.first().and_then(row).map(|x| x.class);
+        all.iter().filter(reads).find(|p| row(p).map(|x| x.class) == class)
+    };
+    found.cloned()
+}
+/// The path handed out: without an engine its best file; with one the file that engine reads, else its best file and
+/// what makes one.
+fn for_engine(r: &Rec, to: Option<convert::To>) -> (String, Option<String>) {
+    let best = || full(r).into_iter().next().unwrap_or_default();
+    let Some(to) = to else { return (best(), None) };
+    match read_by(r, to) {
+        Some(p) => (p, None),
+        None => { let e = format!("{to:?}").to_lowercase(); (best(), Some(format!("(nothing {e} reads as it is: afk get {:08x} DEST --for {e} makes one)", r.id))) }
+    }
+}
 /// `groups`: the tile each question starts at, and the question.
 /// `say` leads the line that names the file.
 /// `lines`: what is said of each picture, besides where the sheets are.
@@ -837,13 +877,13 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
         eprintln!("look first: afk sheet {}", unseen.iter().map(|r| format!("{:08x}", r.id)).collect::<Vec<_>>().join(" "));
         return Ok(1);
     }
-    let path = |r: &Rec| full(r).into_iter().next().unwrap_or_default();
+    let to = a.get("for").map(engine).transpose()?;
     if a.on("json") {
-        let v: Vec<String> = picked.iter().map(|(role, r)| format!("{{\"role\":{},\"id\":\"{:08x}\",\"kind\":{},\"pack\":{},\"path\":{}}}", json_str(role), r.id, json_str(&r.kind), json_str(&r.pack), json_str(&path(r))))
+        let v: Vec<String> = picked.iter().map(|(role, r)| { let (p, made) = for_engine(r, to); format!("{{\"role\":{},\"id\":\"{:08x}\",\"kind\":{},\"pack\":{},\"path\":{}{}}}", json_str(role), r.id, json_str(&r.kind), json_str(&r.pack), json_str(&p), if to.is_some() { format!(",\"as_is\":{}", made.is_none()) } else { String::new() }) })
             .chain(nones.iter().map(|role| format!("{{\"role\":{},\"id\":null}}", json_str(role)))).collect();
         let _ = writeln!(out, "[{}]", v.join(","));
     } else {
-        for (role, r) in &picked { let _ = writeln!(out, "{role}\t{:08x}\t{}\t{}\t{}", r.id, r.kind, r.pack, path(r)); }
+        for (role, r) in &picked { let (p, made) = for_engine(r, to); let _ = writeln!(out, "{role}\t{:08x}\t{}\t{}\t{p}{}", r.id, r.kind, r.pack, made.map(|m| format!("\t{m}")).unwrap_or_default()); }
         for role in &nones { let _ = writeln!(out, "{role}\tnone"); }
     }
     if !a.on("json") {
@@ -1531,7 +1571,7 @@ fn folder_said(r: &Rec) -> Option<String> {
 }
 fn full(r: &Rec) -> Vec<String> {
     let root: HashMap<String, PathBuf> = index::sources().into_iter().map(|s| (s.name, s.path)).collect();
-    r.paths.iter().map(|p| root.get(&r.src).map(|b| b.join(p).display().to_string()).unwrap_or(p.clone())).collect()
+    r.paths.iter().map(|p| { let (s, rel) = r.at(p); root.get(s).map(|b| b.join(rel).display().to_string()).unwrap_or(p.clone()) }).collect()
 }
 fn json(r: &Rec, score: Option<f32>) -> String {
     let f = &r.facts;
@@ -1585,9 +1625,11 @@ fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
     if a.on("json") { out.clear(); let _ = writeln!(out, "{}", collider::json(&f)); } else { collider::text(&f, out); }
     Ok(())
 }
-fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
+fn show(ix: &Index, r: &Rec, as_json: bool, to: Option<convert::To>, out: &mut String) {
+    let engine = to.map(|t| (format!("{t:?}").to_lowercase(), read_by(r, t)));
     if as_json { 
         let mut j = json(r, None);
+        if let Some((e, p)) = &engine { j.pop(); j += &format!(",\"for\":{{\"engine\":{},\"path\":{}}}}}", json_str(e), p.as_deref().map(json_str).unwrap_or("null".into())); }
         if let Some(t) = ix.is_of(r) { j.pop(); j += &format!(",\"is\":{}{}}}", json_str(t.text), t.like.as_ref().map(|l| format!(",\"is_like\":{}", json_str(l))).unwrap_or_default()); }
         if matches!(r.kind.as_str(), "ui" | "texture") { if let Some(s) = picture(r).and_then(|p| art::load(&p).ok()).and_then(|p| art::sprite(&p)) { j.pop(); j += &format!(",\"sprite\":{{{}}}}}", s.json()); } }
         if r.kind == "material" { if let Ok((m, _)) = material(r, &textures(ix, std::slice::from_ref(r))) { j.pop(); j += &format!(",\"material\":{}}}", m.json()); } }
@@ -1607,6 +1649,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, out: &mut String) {
     if !r.also.is_empty() { let _ = writeln!(out, "  the same file is in: {}", r.also.replace(',', ", ")); }
     if !r.facts.textures.is_empty() { let _ = writeln!(out, "  textures: {}", r.facts.textures.replace(';', ", ")); }
     for p in full(r) { let _ = writeln!(out, "  {p}"); }
+    if let Some((e, p)) = &engine { let _ = writeln!(out, "  for {e}: {}", p.clone().unwrap_or_else(|| format!("nothing it reads as it is; afk get {:08x} DEST --for {e} makes one", r.id))); }
     if !r.facts.tags.is_empty() { let _ = writeln!(out, "  tags: {}", r.facts.tags); }
     if !r.facts.parts.is_empty() { let _ = writeln!(out, "  parts: {}", r.facts.parts.replace(';', ", ")); }
     if !r.beside.is_empty() {

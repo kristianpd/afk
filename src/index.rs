@@ -198,6 +198,9 @@ impl Rec {
             paths: c[19].split('|').map(|s| s.into()).collect(), beside: c.get(23).unwrap_or(&"").to_string(), kin: c.get(24).unwrap_or(&"").to_string() })
     }
     pub fn has(&self, flag: &str) -> bool { self.flags.split(' ').any(|f| f == flag) }
+    /// The source a path of it is in and the path inside that source. A path in another source that holds its pack
+    /// (a further build of it) is written `:SOURCE/PATH`; the rest are inside its own source.
+    pub fn at<'a>(&'a self, p: &'a str) -> (&'a str, &'a str) { p.strip_prefix(':').and_then(|q| q.split_once('/')).unwrap_or((self.src.as_str(), p)) }
     /// The folders its first file sits in inside its pack, from the outermost.
     pub fn folders(&self) -> Vec<String> {
         let Some(p) = self.paths.first() else { return vec![] };
@@ -285,6 +288,9 @@ fn group(src: &[Source], files: &[File]) -> Vec<Group> {
     let mut of_pack: HashMap<(usize, &str, usize), Vec<&str>> = HashMap::new();
     for (i, f) in files.iter().enumerate() { of_pack.entry((f.src, packs[i].as_str(), pack_depth(&src[f.src], one[f.src], &f.rel))).or_default().push(&f.rel); }
     let inside: HashMap<(usize, &str, usize), usize> = of_pack.iter().map(|(k, v)| (*k, k.2 + if v.len() > 1 { shared(v, k.2) } else { 0 })).collect();
+    // a pack two library sources hold is one pack: things are keyed by the first source that holds it
+    let mut owner: HashMap<&str, usize> = HashMap::new();
+    for (i, f) in files.iter().enumerate() { if !src[f.src].game { owner.entry(packs[i].as_str()).or_insert(f.src); } }
     let mut by: HashMap<String, usize> = HashMap::new();
     let mut out: Vec<Group> = Vec::new();
     let mut cols = Vec::new();
@@ -297,8 +303,10 @@ fn group(src: &[Source], files: &[File]) -> Vec<Group> {
         let (name, col) = stem(base);
         let pack = packs[i].clone();
         // the builds of one model sit in different folders; same-named sounds and pictures in two folders are two things
-        let place = if matches!(kind, "model" | "vfx") { "" } else { dir };
-        let key = format!("{}\0{}\0{}\0{}\0{}", src[f.src].name, pack, kind, place, bare(&name));
+        // (their folders inside the pack, which two sources of one pack may keep under different folders)
+        let place = if matches!(kind, "model" | "vfx") { String::new() } else { dir.split('/').skip(skip).collect::<Vec<_>>().join("/") };
+        let held = if src[f.src].game { f.src } else { owner.get(pack.as_str()).copied().unwrap_or(f.src) };
+        let key = format!("{}\0{}\0{}\0{}\0{}", src[held].name, pack, kind, place, bare(&name));
         if col && kind == "model" { cols.push((key, i)); continue; }
         let g = *by.entry(key).or_insert_with(|| {
             out.push(Group { src: f.src, kind, pack, name, files: vec![], col: false, place: String::new(), depth, inside: skip });
@@ -306,9 +314,10 @@ fn group(src: &[Source], files: &[File]) -> Vec<Group> {
         });
         out[g].files.push(i);
     }
-    for (k, i) in cols { if let Some(g) = by.get(&k) { out[*g].col = true; out[*g].files.push(i); } }
+    for (k, i) in cols { if let Some(g) = by.get(&k) { if files[i].src == out[*g].src { out[*g].col = true; } out[*g].files.push(i); } }
     let mut split = Vec::new();
-    for g in out.iter_mut().filter(|g| matches!(g.kind, "model" | "vfx")) { split.extend(apart(g, files)); }
+    let skips: Vec<usize> = files.iter().enumerate().map(|(i, f)| inside[&(f.src, packs[i].as_str(), pack_depth(&src[f.src], one[f.src], &f.rel))]).collect();
+    for g in out.iter_mut().filter(|g| matches!(g.kind, "model" | "vfx")) { split.extend(apart(g, files, &skips)); }
     out.extend(split);
     out
 }
@@ -316,11 +325,14 @@ fn group(src: &[Source], files: &[File]) -> Vec<Group> {
 /// are one file twice, as large as each other). Each folder of the format found in the most folders keeps one; the
 /// other files join the one whose folder they share the most of. The one that holds the file it was named by keeps
 /// the id it had; each other is told apart by its folder. Its level-of-detail and collision files are not counted.
-fn apart(g: &mut Group, files: &[File]) -> Vec<Group> {
+/// Only the files of the group's own source are split; those of another source of the pack join the part whose folders
+/// inside the pack (after `skips[file]` of them) they share the most of, else the one that keeps the id.
+fn apart(g: &mut Group, files: &[File], skips: &[usize]) -> Vec<Group> {
     let dir = |i: usize| files[i].rel.rsplit_once('/').map_or("", |x| x.0);
     let plain = |i: usize| { let b = files[i].rel.rsplit('/').next().unwrap_or(""); let s = b.rsplit_once('.').map_or(b, |x| x.0); !stem(b).1 && fbx::lod(s).is_none() };
+    let own = |i: &usize| files[*i].src == g.src;
     let mut by_ext: BTreeMap<String, Vec<(&str, u64)>> = BTreeMap::new();
-    for &i in g.files.iter().filter(|i| plain(**i)) {
+    for &i in g.files.iter().filter(|i| own(i) && plain(**i)) {
         let v = by_ext.entry(ext(&files[i].rel).unwrap_or("").to_ascii_lowercase()).or_default();
         if !v.iter().any(|x| x.0 == dir(i)) { v.push((dir(i), files[i].size)); }
     }
@@ -334,20 +346,29 @@ fn apart(g: &mut Group, files: &[File]) -> Vec<Group> {
     if anchors.len() < 2 { return vec![]; }
     let common = |a: &str, b: &str| a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count();
     let mut parts: Vec<Vec<usize>> = vec![vec![]; anchors.len()];
+    let mut others = Vec::new();
     for &i in &g.files {
+        if !own(&i) { others.push(i); continue; }
         let d = dir(i);
         let k = anchors.iter().position(|a| *a == d).unwrap_or_else(|| (0..anchors.len()).max_by_key(|k| (common(anchors[*k], d), std::cmp::Reverse(*k))).unwrap_or(0));
         parts[k].push(i);
     }
     // the record keeps the id of the build that speaks for the whole
-    let first = g.files.iter().copied().min_by_key(|i| (rank(&files[*i].rel), files[*i].rel.len())).unwrap_or(0);
+    let first = g.files.iter().copied().filter(own).min_by_key(|i| (rank(&files[*i].rel), files[*i].rel.len())).unwrap_or(0);
     let keep = parts.iter().position(|p| p.contains(&first)).unwrap_or(0);
+    let inner = |d: &str, skip: usize| d.split('/').skip(skip).collect::<Vec<_>>().join("/");
+    let held: Vec<String> = anchors.iter().map(|a| inner(a, g.inside)).collect();
+    for i in others {
+        let d = inner(dir(i), skips[i]);
+        let k = (0..held.len()).max_by_key(|k| (common(&held[*k], &d), *k == keep, std::cmp::Reverse(*k))).unwrap_or(keep);
+        parts[k].push(i);
+    }
     let mut out = Vec::new();
     for (k, p) in parts.into_iter().enumerate() {
         if p.is_empty() { continue; }
-        let col = p.iter().any(|i| stem(files[*i].rel.rsplit('/').next().unwrap_or("")).1);
+        let col = p.iter().filter(|i| own(i)).any(|i| stem(files[*i].rel.rsplit('/').next().unwrap_or("")).1);
         if k == keep { g.files = p; g.col = col; continue; }
-        let name = p.iter().filter(|i| plain(**i)).map(|i| stem(files[*i].rel.rsplit('/').next().unwrap_or("")).0).next().unwrap_or_else(|| g.name.clone());
+        let name = p.iter().filter(|i| own(i) && plain(**i)).map(|i| stem(files[*i].rel.rsplit('/').next().unwrap_or("")).0).next().unwrap_or_else(|| g.name.clone());
         out.push(Group { src: g.src, kind: g.kind, pack: g.pack.clone(), name, files: p, col, place: anchors[k].to_string(), depth: g.depth, inside: g.inside });
     }
     out
@@ -370,7 +391,10 @@ pub fn run(read_facts: bool) -> Result<(), String> {
     let mut known = load_facts(&fpath);
     let key = |f: &File| format!("{}/{}", src[f.src].name, f.rel);
     let t1 = Instant::now();
-    let was = known_sums(&src, &files);
+    // a file another source's build of the same thing stands for: not compared, and measured only where that one is not
+    let mut joins = vec![false; files.len()];
+    for g in &groups { for i in &g.files { joins[*i] = files[*i].src != g.src; } }
+    let was = known_sums(&src, &files, &joins);
     let n = write(&src, &files, &groups, &known, &was)?;
     eprintln!("{n} assets can be searched by name ({:.1}s)", t1.elapsed().as_secs_f32());
     if !read_facts { return Ok(()); }
@@ -378,7 +402,9 @@ pub fn run(read_facts: bool) -> Result<(), String> {
     let mut todo: Vec<usize> = Vec::new();
     for g in &groups {
         let measured = g.files.iter().any(|i| matches!(ext(&files[*i].rel), Some("fbx" | "glb" | "gltf" | "tscn" | "prefab")));
+        let said = g.files.iter().any(|i| !joins[*i] && known.get(&key(&files[*i])).is_some_and(|k| k.2.err.is_empty()));
         for i in &g.files {
+            if joins[*i] && said { continue; }
             let f = &files[*i];
             let e = ext(&f.rel).unwrap_or("").to_ascii_lowercase();
             if !facts::can_read(&e) || (e == "obj" && measured) { continue; }
@@ -398,7 +424,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         for g in &groups { for i in &g.files { pack[*i] = &g.pack; what[*i] = g.kind; } }
         for (i, f) in files.iter().enumerate() {
             let Some(e) = ext(&f.rel) else { continue };
-            if !matches!(e.to_ascii_lowercase().as_str(), "png" | "tga") { continue; }
+            if joins[i] || !matches!(e.to_ascii_lowercase().as_str(), "png" | "tga") { continue; }
             cache.add(pack[i], src[f.src].path.join(&f.rel));
         }
         let (mut buf, mut done, mut last) = (String::new(), 0usize, Instant::now());
@@ -420,7 +446,7 @@ pub fn run(read_facts: bool) -> Result<(), String> {
         let _ = log.write_all(buf.as_bytes());
         eprintln!("\r{done} files measured in {:.1}s", t2.elapsed().as_secs_f32());
     }
-    let sums = sums(&src, &files, was.clone())?;
+    let sums = sums(&src, &files, &joins, was.clone())?;
     if !todo.is_empty() || sums != was { write(&src, &files, &groups, &known, &sums)?; }
     // drop lines for files that are gone, and older lines for files that changed
     let live: HashSet<String> = files.iter().map(key).collect();
@@ -433,28 +459,29 @@ pub fn run(read_facts: bool) -> Result<(), String> {
 
 type Sums = Vec<String>;
 fn coloured(tags: &str) -> bool { tags.split(' ').any(|t| facts::look::COLOURS.contains(&t)) }
-fn known_sums(src: &[Source], files: &[File]) -> Sums {
+fn known_sums(src: &[Source], files: &[File], joins: &[bool]) -> Sums {
     let old = std::fs::read_to_string(home().join("sums.tsv")).unwrap_or_default();
     let mut known: HashMap<&str, (u64, u64, &str)> = HashMap::new();
     for l in old.lines() {
         let c: Vec<&str> = l.split('\t').collect();
         if let [k, s, m, h] = c[..] { if let (Ok(s), Ok(m)) = (s.parse(), m.parse()) { known.insert(k, (s, m, h)); } }
     }
-    let of = alike(files);
+    let of = alike(files, joins);
     files.iter().zip(of).map(|(f, many)| match known.get(format!("{}/{}", src[f.src].name, f.rel).as_str()) { Some(k) if many && k.0 == f.size && k.1 == f.mtime => k.2.into(), _ => String::new() }).collect()
 }
 /// Which files are as large as another of their kind. One that is not cannot be a copy, and is not read.
-fn alike(files: &[File]) -> Vec<bool> {
+/// A file in `joins` is neither.
+fn alike(files: &[File], joins: &[bool]) -> Vec<bool> {
     let of = |f: &File| (ext(&f.rel).unwrap_or("").to_ascii_lowercase(), f.size);
     let mut many: HashMap<(String, u64), u32> = HashMap::new();
-    for f in files { *many.entry(of(f)).or_default() += 1; }
-    files.iter().map(|f| f.size > 0 && many[&of(f)] > 1).collect()
+    for (f, _) in files.iter().zip(joins).filter(|x| !*x.1) { *many.entry(of(f)).or_default() += 1; }
+    files.iter().zip(joins).map(|(f, j)| !*j && f.size > 0 && many[&of(f)] > 1).collect()
 }
 /// The sums of files that could be copies of one another.
-fn sums(src: &[Source], files: &[File], mut out: Sums) -> Result<Sums, String> {
+fn sums(src: &[Source], files: &[File], joins: &[bool], mut out: Sums) -> Result<Sums, String> {
     let path = home().join("sums.tsv");
     let key = |f: &File| format!("{}/{}", src[f.src].name, f.rel);
-    let of = alike(files);
+    let of = alike(files, joins);
     let todo: Vec<usize> = (0..files.len()).filter(|i| of[*i] && out[*i].is_empty()).collect();
     if todo.is_empty() { return Ok(out); }
     let t = Instant::now();
@@ -506,7 +533,7 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
     }
     let told: Vec<Told> = groups.iter().map(|g| {
         let mut t = Told::default();
-        for i in &g.files { let f = &files[*i]; t.file(ext(&f.rel).unwrap_or(""), f.size, &sums[*i], known.get(&format!("{}/{}", src[f.src].name, f.rel)).map(|k| &k.2)); }
+        for i in g.files.iter().filter(|i| files[**i].src == g.src) { let f = &files[*i]; t.file(ext(&f.rel).unwrap_or(""), f.size, &sums[*i], known.get(&format!("{}/{}", src[f.src].name, f.rel)).map(|k| &k.2)); }
         t
     }).collect();
     let (in_game, taken) = games(src, groups, &told);
@@ -516,8 +543,12 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
     for (i, g) in groups.iter().enumerate() {
         // a game's copy of a library asset is a mark on that asset, not a second result
         if taken[i] { continue; }
-        let mut paths: Vec<&File> = g.files.iter().map(|f| &files[*f]).collect();
+        // its own source's files speak for it; another source's of the same pack are further builds of it
+        let (mut paths, mut joined): (Vec<&File>, Vec<&File>) = g.files.iter().map(|f| &files[*f]).partition(|f| f.src == g.src);
         paths.sort_by_key(|f| (rank(&f.rel), f.rel.len()));
+        joined.sort_by_key(|f| (rank(&f.rel), f.rel.len()));
+        let at = |f: &File, of: &str| if src[f.src].name == of { f.rel.clone() } else { format!(":{}/{}", src[f.src].name, f.rel) };
+        if paths.is_empty() { continue; }
         // an engine keeps skeletons, shapes and more in the same kind of file as materials
         if g.kind == "material" && paths.iter().all(|f| known.get(&format!("{}/{}", src[f.src].name, f.rel)).is_some_and(|k| k.2.err.starts_with("not a material"))) { continue; }
         // the same file shipped in several packs is listed once
@@ -541,15 +572,18 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
             let r: &mut Rec = &mut recs[k];
             if !r.also.split(',').any(|p| p == g.pack) { r.also = if r.also.is_empty() { g.pack.clone() } else { format!("{},{}", r.also, g.pack) }; }
             // its own files too, so it can be handed out from the pack it was asked under (after the first pack's, which name it)
-            if r.src == src[g.src].name { for f in &paths { if !r.paths.contains(&f.rel) { r.paths.push(f.rel.clone()); } } }
+            if r.src == src[g.src].name { for f in paths.iter().chain(&joined) { let p = at(f, &r.src); if !r.paths.contains(&p) { r.paths.push(p); } } }
             for m in mine { if !r.games.split(',').any(|x| x == *m) { r.games = if r.games.is_empty() { m.to_string() } else { format!("{},{m}", r.games) }; } }
             continue;
         }
         same.entry(dup).or_default().push((recs.len(), i));
         let mut facts = Facts::default();
         let mut errs = 0;
-        for f in &paths {
-            let Some((_, _, k)) = known.get(&format!("{}/{}", src[f.src].name, f.rel)) else { continue };
+        // another source's builds are read only when its own say nothing
+        let read = |f: &&File| known.get(&format!("{}/{}", src[f.src].name, f.rel)).map(|k| &k.2);
+        let said = paths.iter().filter_map(read).any(|k| k.err.is_empty());
+        for f in paths.iter().chain(joined.iter().filter(|_| !said)) {
+            let Some(k) = read(f) else { continue };
             if !k.err.is_empty() { errs += 1; }
             if facts.size == [0.0; 3] { facts.size = k.size; }
             if facts.tris == 0 { facts.tris = k.tris; }
@@ -568,7 +602,7 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
         if g.col && facts.colliders.is_empty() { facts.colliders = "separate".into(); }
         let by_name: HashSet<u32> = paths.iter().filter_map(|f| fbx::lod(f.rel.rsplit('/').next()?.rsplit_once('.')?.0)).collect();
         facts.lods = facts.lods.max(by_name.len() as u32);
-        let mut builds: Vec<&str> = paths.iter().filter_map(|f| ext(&f.rel)).collect();
+        let mut builds: Vec<&str> = paths.iter().chain(&joined).filter_map(|f| ext(&f.rel)).collect();
         builds.dedup();
         builds.sort();
         builds.dedup();
@@ -595,7 +629,7 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
         let dirs: Vec<&str> = first.rsplit_once('/').map_or(vec![], |x| x.0.split('/').collect());
         folders.push(dirs[g.inside.min(dirs.len().saturating_sub(1)).max(g.depth).min(dirs.len())..].join("/"));
         recs.push(Rec { id, kind: kind.into(), name: g.name.clone(), pack: g.pack.clone(), facts, flags: flags.join(" "), builds: builds.join(" "),
-            variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().map(|f| f.rel.clone()).collect(), beside: String::new(), kin: String::new() });
+            variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().chain(&joined).map(|f| at(f, &src[g.src].name)).collect(), beside: String::new(), kin: String::new() });
     }
     scales(&mut recs);
     for r in recs.iter_mut() { let w = sized(r); if !w.is_empty() { if !r.facts.tags.is_empty() { r.facts.tags.push(' '); } r.facts.tags += &w.join(" "); } }

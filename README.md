@@ -106,7 +106,7 @@ mkdir -p ~/.claude/skills && cp -r skill/afk ~/.claude/skills/afk
    (`-p PACK` only to stay strictly inside one).
 3. **Cut by size.** Compare each line's metres with the real thing; `-s 1..4` keeps only that longest side.
 4. **Look at the sheet** and choose by number. Never pick what has not been seen.
-5. **Answer with `afk pick ROLE=ID...`**: real paths and one sheet of the set; swap the odd one out and pick again.
+5. **Answer with `afk pick ROLE=ID... --for ENGINE`**: real paths of the files that engine reads and one sheet of the set; swap the odd one out and pick again.
 6. **Copy them in** with `afk get ID... DEST --for ENGINE`.
 
 **Sheets.** Pictures are numbered, with the name under each and the longest side above. One sheet of up to
@@ -194,14 +194,14 @@ mattered little; afk took fewer calls than file tools.
 
 | Command | What it does |
 |---|---|
-| `afk add FOLDER [--game]` | search a folder too (`--game`: a project that uses assets); also takes `.unitypackage` files |
+| `afk add FOLDER [--game]` | search a folder too (`--game`: a project that uses assets); also takes `.unitypackage` files. A pack two folders hold (one engine's package and another's build of it) is one pack: the folder added first speaks for each thing, the other's files are further builds of it |
 | `afk index [--names]` | read what changed; `--names` skips measuring |
 | `afk theme "pirate tavern"` | start a scene here: the packs that hold a theme (each word counts, fully by name or labels, less by how many of their things have it, more when few packs answer it), what each has and holds, the 4 packs that go with each, what sounds, UI and animations elsewhere have the words, and one sheet a row a pack of their look; `-n`, `-k KIND`, `--no-sheet` |
 | `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles (printed), `-p PACK`, `--near PACK` (that pack's things first, then the packs that go with it, then the packs of its style; only things named for what was asked move up, and the rest is marked `(other style)`; also on `sheet` and `like`), `-c` collider (printed), `--with broken` (printed), `-n`, `--sheet`, `--to-scale`, `--json` |
 | `afk score GOLD.tsv [--accept]` | a search benchmark: queries with the right answers, hit@5, recall@10 and MRR; against the kept base it says better or worse and exits 1 if it fell |
 | `afk like ID` | what looks, sounds or is shaped most like it |
-| `afk show ID...` | everything known, with full paths; `--paths` one line each |
-| `afk pick ROLE=ID...` | the answer: role, id, kind, pack and real path of each, one sheet of the set; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
+| `afk show ID...` | everything known, with full paths; `--paths` one line each; `--for ENGINE` adds the file that engine reads |
+| `afk pick ROLE=ID...` | the answer: role, id, kind, pack and real path of each, one sheet of the set; `--for godot\|unity\|unreal` prints the file that engine reads as it is (its own scene or prefab, else a model file it reads), wherever the library keeps it, or says that `afk get ID DEST --for ENGINE` makes one; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
 | `afk packs [WORDS]` / `afk packs PACK` | the packs; what one named in full holds, variants folded, and the 8 packs nearest its look (`goes with:`) |
 | `afk sheet ID\|"QUESTION"...` | numbered pictures: `--on dark\|light\|check`, `--cell`, `--variants`, `--to-scale`, `-p PACK` |
 | `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for godot` (other engines experimental); `--real-size` scales a model several times off its real thing (a cow saved half a metre long) in its import settings |

@@ -34,12 +34,11 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    line says `(small for a cow: x5 to fit)`: that model is only authored small, so keep it and `get --real-size`.
 5. **Choose on the picture, from 4-6 candidates a role.** A name shows neither style nor truth (a "Bar" may be a
    cable). Never pick what you have not seen. `afk like ID`: more in the same look; `afk packs PACK WORDS`: what it holds.
-6. **Answer with `afk pick ROLE=ID ROLE=ID ...`** (`wall=d7037c0e`): role, id, kind, pack and the real path of
-   each, and one sheet of the set side by side: look at it, swap the odd one out (colour, detail, scale) and pick
+6. **Answer with `afk pick ROLE=ID ROLE=ID ... --for ENGINE`** (`wall=d7037c0e`): role, id, kind, pack and the real
+   path of each (`--for`: the file that engine reads), and one sheet of the set side by side: look at it, swap the odd one out (colour, detail, scale) and pick
    again. `odd one out:` names a piece from another pack than the rest when theirs has its own of that name: look at
    theirs and swap unless yours is plainly better. `nothing picked for:` names what a scene needs that the set lacks (animation for a character, with the library's
-   best walk-and-idle pack; sound; music): find them, or answer `ROLE=none` on purpose. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy. `ROLE=none`
-   when nothing fits, rather than forcing a weak pick.
+   best walk-and-idle pack; sound; music): find them, or answer `ROLE=none` on purpose. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy.
 7. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs.
 
 A line says what choosing needs; `afk show ID` all of it. `-t`, `-c`, `--with broken|open|lit|...` filter and print
