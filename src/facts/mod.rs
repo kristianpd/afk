@@ -55,26 +55,33 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 4, "png" | "tga" => 5, "jpg" | "jpeg" => 1, "anim" => 2, "glb" | "gltf" | "obj" => 5, "fbx" => 8, "tscn" => 7, "prefab" => 8, "unity" => 3, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 4, "png" | "tga" => 5, "jpg" | "jpeg" => 1, "anim" => 2, "glb" | "gltf" | "obj" => 5, "fbx" => 9, "tscn" => 7, "prefab" => 9, "unity" => 3, _ => 0 } }
 /// Whether what an older reader measured must be measured again. A reader that learnt to say more of only some files
-/// leaves the others as they were: an FBX that draws nothing and has takes or is in text, a picture with import
+/// leaves the others as they were: an FBX that draws nothing and has takes, is in text or is of version 6, a prefab
+/// whose meshes were not found, a picture with import
 /// settings beside it (`meta`), a Unity file saved as binary, a prefab that may be a screen piece (nothing drawn of it,
 /// or read only as a scene).
 pub fn stale(ext: &str, f: &Facts, meta: bool) -> bool {
     if f.ver >= ver(ext) { return false; }
     // FBX in its text form was not read before FBX 8
     let text = f.err.starts_with("text FBX");
+    // nor files of version 6, binary ones of which seemed to hold no mesh, nor the meshes prefabs took from them
+    let six = f.err == "no mesh in file" || f.err.starts_with("text FBX 6");
+    let lost = f.err.contains("not found in their model") || f.err.contains("mesh was not found");
     // nor were Unity files saved as binary, before these
     let binary = f.err.contains("saved as binary");
     // nor was a screen piece with nothing to draw, or one a demo folder holds, said to be one
     let screen = f.err.contains("user interface") || f.err.is_empty() && f.tags.is_empty() && f.tris == 0 && f.size == [0.0; 3];
     match (ext, f.ver) {
-        ("prefab", 7) => screen,
-        ("prefab", 6) => binary || screen,
+        // one with shapes to collide with and nothing drawn may have taken its mesh from such a file too
+        ("prefab", 8) => lost || screen && !f.colliders.is_empty(),
+        ("prefab", 7) => screen || lost,
+        ("prefab", 6) => binary || screen || lost,
         ("unity", 2) | ("anim", 1) => binary,
         ("mat", 3) => f.err == "not a Unity material",
-        ("fbx", 7) => text,
-        ("fbx", 6) => text || (f.tris == 0 && f.ms > 0 && f.print.is_empty() && f.err.is_empty()),
+        ("fbx", 8) => six,
+        ("fbx", 7) => text || six,
+        ("fbx", 6) => text || six || (f.tris == 0 && f.ms > 0 && f.print.is_empty() && f.err.is_empty()),
         ("png" | "tga", 4) | ("jpg" | "jpeg", 0) => meta,
         _ => true,
     }
@@ -438,6 +445,15 @@ mod tests {
         let text = Facts { ver: 7, err: "text FBX, not measured".into(), ..Default::default() };
         assert!(stale("fbx", &text, false) && stale("fbx", &Facts { ver: 6, ..text.clone() }, false) && !stale("fbx", &Facts { ver: 7, tris: 4, ..Default::default() }, false));
         assert!(!stale("fbx", &Facts { ver: 8, ..text }, false), "one the new reader cannot read either is left");
+        let said = |ver: u32, err: &str| Facts { ver, err: err.into(), ..Default::default() };
+        assert!([6, 7, 8].iter().all(|v| stale("fbx", &said(*v, "no mesh in file"), false) && stale("fbx", &said(*v, "text FBX 6, not measured"), false)));
+        assert!(!stale("fbx", &said(9, "no mesh in file"), false) && !stale("fbx", &Facts { ver: 8, tris: 4, ..Default::default() }, false));
+        for e in ["nothing in it can be seen: meshes not found in their model", "nothing in it can be seen: mesh colliders whose mesh was not found"] {
+            assert!([6, 7, 8].iter().all(|v| stale("prefab", &said(*v, e), false)) && !stale("prefab", &said(9, e), false));
+        }
+        assert!(!stale("prefab", &Facts { ver: 8, tris: 4, ..Default::default() }, false));
+        let shapes = Facts { ver: 8, colliders: "1 convex".into(), ..Default::default() };
+        assert!(stale("prefab", &shapes, false) && !stale("prefab", &Facts { tris: 4, ..shapes.clone() }, false) && !stale("prefab", &Facts { ver: 8, ..Default::default() }, false));
         assert!(stale("glb", &Facts { ver: 4, ..Default::default() }, false) && !stale("anim", &Facts { ver: 1, ..Default::default() }, false));
     }
     /// What was left unread because it was saved as binary is read again; what was read is left.

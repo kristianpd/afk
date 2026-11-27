@@ -1,4 +1,4 @@
-//! The text form of an FBX file, from version 7, read into the same nodes as the binary form.
+//! The text form of an FBX file, read into the same nodes as the binary form.
 use super::{N, P};
 
 struct T<'a> { b: &'a [u8], at: usize }
@@ -99,13 +99,6 @@ impl<'a> T<'a> {
 pub(super) fn top(b: &[u8]) -> Result<Vec<N<'_>>, &'static str> {
     let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
     if !b.trim_ascii_start().starts_with(b";") { return Err("not an FBX file"); }
-    // version 6 holds its meshes and connections another way
-    let head = &b[..b.len().min(4096)];
-    let version = head.windows(11).position(|w| w == b"FBXVersion:").and_then(|i| {
-        let rest = head[i + 11..].trim_ascii_start();
-        std::str::from_utf8(&rest[..rest.iter().take_while(|c| c.is_ascii_digit()).count()]).ok()?.parse::<u32>().ok()
-    });
-    if version.is_some_and(|v| v < 7000) { return Err("text FBX 6, not measured"); }
     let mut t = T { b, at: 0 };
     let mut out = Vec::new();
     loop {

@@ -1,13 +1,14 @@
-//! FBX, binary and text: size, triangles, collision meshes, LODs, materials and their textures, animation length.
+//! FBX, binary and text, from version 6: size, triangles, collision meshes, LODs, materials and their textures, animation length.
 use super::mat::{Alpha, Mat, Slot};
 use super::solid::{Solid, Tri};
 use super::motion::{self, Motion, Take};
 use super::{counted, mul, Bounds, Facts, ID, M};
 use std::collections::{BTreeSet, HashMap, HashSet};
+mod old;
 mod text;
 
-/// A value of a node. `A` is a binary file's array, `T` a text file's.
-enum P<'a> { I(i64), F(f64), S(&'a [u8]), A { t: u8, n: usize, enc: u32, data: &'a [u8] }, T { n: usize, text: &'a [u8] } }
+/// A value of a node. `A` is a binary file's array, `T` a text file's, `V` a version 6 list gathered into one.
+enum P<'a> { I(i64), F(f64), S(&'a [u8]), A { t: u8, n: usize, enc: u32, data: &'a [u8] }, T { n: usize, text: &'a [u8] }, V(Vec<f64>) }
 impl P<'_> {
     fn f(&self) -> Option<f64> { match self { P::I(i) => Some(*i as f64), P::F(f) => Some(*f), _ => None } }
     fn i(&self) -> Option<i64> { match self { P::I(i) => Some(*i), _ => None } }
@@ -74,6 +75,7 @@ fn raw(p: &P) -> Option<(u8, std::borrow::Cow<'static, [u8]>)> {
 }
 fn floats(p: &P) -> Option<Vec<f64>> {
     if let P::T { n, text } = p { return text::numbers(*n, text); }
+    if let P::V(v) = p { return Some(v.clone()); }
     let (t, b) = raw(p)?;
     Some(match t {
         b'd' => b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect(),
@@ -83,6 +85,7 @@ fn floats(p: &P) -> Option<Vec<f64>> {
 }
 fn ints(p: &P) -> Option<Vec<i32>> {
     if let P::T { n, text } = p { return text::numbers(*n, text); }
+    if let P::V(v) = p { return Some(v.iter().map(|x| *x as i32).collect()); }
     let (t, b) = raw(p)?;
     if t != b'i' { return None; }
     Some(b.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect())
@@ -152,12 +155,12 @@ struct Bone { model: i64, ix: Vec<i32>, w: Vec<f64> }
 
 /// The nodes at the top of a file, binary or text, as far as it can be read.
 fn nodes(b: &[u8]) -> Result<Vec<N<'_>>, &'static str> {
-    if !b.starts_with(b"Kaydara FBX Binary") { return text::top(b); }
+    if !b.starts_with(b"Kaydara FBX Binary") { return text::top(b).map(old::lift); }
     if b.len() < 64 { return Err("damaged FBX"); }
     let ver = u32::from_le_bytes(b[23..27].try_into().unwrap());
     let r = R { b, big: ver >= 7500 };
     let mut p = 27;
-    Ok(std::iter::from_fn(|| r.node(&mut p, 0).flatten()).collect())
+    Ok(old::lift(std::iter::from_fn(|| r.node(&mut p, 0).flatten()).collect()))
 }
 
 fn scene(b: &[u8]) -> Result<Scene, &'static str> {
@@ -647,7 +650,7 @@ mod tests {
                 P::A { t: b'i', .. } => list(ints(p).unwrap()),
                 P::A { t: b'l', .. } => list(longs(p).unwrap()),
                 P::A { .. } => list(floats(p).unwrap()),
-                P::T { .. } => unreachable!(),
+                P::T { .. } | P::V(_) => unreachable!(),
             }).collect();
             *o += &format!("{name}: {}", values.join(", "));
             if !n.k.is_empty() {
@@ -687,8 +690,43 @@ mod tests {
         assert_eq!(m, (vec![("Wall {a, b: c}".to_string(), vec![[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.5, 3.0]]])], 1.0));
         let short = t.replace("*9 {", "*12 {");
         assert!(mesh(short.as_bytes()).is_err(), "an array with fewer numbers than it says is not used");
-        assert_eq!(mesh(b"; FBX 6.1.0 project file\nFBXHeaderExtension:  {\n\tFBXVersion: 6100\n}\n").err(), Some("text FBX 6, not measured"));
         assert_eq!(mesh(b"PK\x03\x04").err(), Some("not an FBX file"));
+    }
+    /// A version 6 file as its writers lay it out: the mesh inside the model, objects by name, lists over lines. `class`
+    /// writes a name the way a text file does or a binary one.
+    fn six(class: impl Fn(&str, &str) -> String) -> String {
+        let (wall, red, pic, bone, skin, bend) = (class("Model", "Wall"), class("Material", "Red"), class("Texture", "Pic"), class("Model", "Bone"), class("Deformer", "Skin"), class("SubDeformer", "Bend"));
+        let scene = class("Model", "Scene");
+        format!(concat!("; FBX 6.1.0 project file\nFBXHeaderExtension:  {{\n\tFBXVersion: 6100\n}}\nObjects:  {{\n",
+            "\tModel: \"{wall}\", \"Mesh\" {{\n\t\tProperties60:  {{\n\t\t\tProperty: \"Lcl Scaling\", \"Lcl Scaling\", \"A+\",2,2,2\n\t\t}}\n",
+            "\t\tVertices: 0.0,0,0,1,0.0,0,\n\t\t  0,3,0,1,3,0\n\t\tPolygonVertexIndex: 0,1,3\n\t\t  ,-3\n",
+            "\t\tLayerElementUV: 0 {{\n\t\t\tMappingInformationType: \"ByPolygonVertex\"\n\t\t\tUV: 0,0,1,0,1,1,0,1\n\t\t\tUVIndex: 0,1,2,3\n\t\t}}\n",
+            "\t\tLayerElementMaterial: 0 {{\n\t\t\tMaterials: 0\n\t\t}}\n\t}}\n",
+            "\tModel: \"{bone}\", \"Limb\" {{\n\t}}\n",
+            "\tMaterial: \"{red}\", \"\" {{\n\t\tProperties60:  {{\n\t\t\tProperty: \"DiffuseColor\", \"ColorRGB\", \"\",1,0,0\n\t\t}}\n\t}}\n",
+            "\tTexture: \"{pic}\", \"TextureVideoClip\" {{\n\t\tRelativeFilename: \"maps\\atlas.png\"\n\t}}\n",
+            "\tDeformer: \"{skin}\", \"Skin\" {{\n\t}}\n\tDeformer: \"{bend}\", \"Cluster\" {{\n\t\tIndexes: 0,1,2,3\n\t\tWeights: 1,1,1,1\n\t}}\n",
+            "\tGlobalSettings:  {{\n\t\tProperties60:  {{\n\t\t\tProperty: \"UnitScaleFactor\", \"double\", \"\",100\n\t\t}}\n\t}}\n}}\n",
+            "Connections:  {{\n\tConnect: \"OO\", \"{wall}\", \"{scene}\"\n\tConnect: \"OO\", \"{red}\", \"{wall}\"\n\tConnect: \"OO\", \"{pic}\", \"{wall}\"\n",
+            "\tConnect: \"OO\", \"{skin}\", \"{wall}\"\n\tConnect: \"OO\", \"{bend}\", \"{skin}\"\n\tConnect: \"OO\", \"{bone}\", \"{bend}\"\n}}\n"),
+            wall = wall, red = red, pic = pic, bone = bone, skin = skin, bend = bend, scene = scene)
+    }
+    #[test]
+    fn a_version_6_file_is_measured() {
+        // text writes `Class::name`; a binary file's name comes first, its class after a zero byte
+        for t in [six(|c, n| format!("{c}::{n}")), six(|c, n| format!("{n}\u{0}\u{1}{c}"))] {
+            let (parts, unit) = mesh(t.as_bytes()).unwrap();
+            // one metre by three, drawn at twice the size, as two triangles of the bone that moves them
+            assert_eq!((unit, parts.len(), parts[0].0.as_str(), parts[0].1.len()), (1.0, 1, "Bone", 2));
+            let (f, s, _) = all(t.as_bytes()).unwrap();
+            assert_eq!((f.tris, f.size.map(|x| x.round()), f.textures.as_str(), s.rigged), (2, [2.0, 6.0, 0.0], "atlas.png", true));
+            assert_eq!((s.mats[0].name.as_str(), s.mats[0].base_tex.as_deref()), ("Red", Some("atlas.png")));
+            assert_eq!(s.joints, ["Bone"]);
+            assert!(s.tris.iter().any(|t| t.uv.contains(&[1.0, 0.0])), "{:?}", s.tris.iter().map(|t| t.uv).collect::<Vec<_>>());
+        }
+        // cut short anywhere, it is an error or less of a mesh, never a panic
+        let t = six(|c, n| format!("{c}::{n}"));
+        for at in 0..t.len() { let _ = all(&t.as_bytes()[..at]); }
     }
     #[test]
     fn lod_names() {
