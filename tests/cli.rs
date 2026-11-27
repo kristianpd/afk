@@ -2786,6 +2786,10 @@ fn two_builds(b: &Box_) -> (String, String) {
     let cube = fixture::cube(50.0, 200.0, 100.0, 1.0, true, true);
     for (p, c) in [("Prefabs/Tower_01.prefab", &b"x"[..]), ("Models/Tower_01.fbx", &cube[..]), ("Prefabs/Wall_01.prefab", b"x")] { b.put(&format!("packs/fort/Assets/Vendor/Fort/{p}"), c); }
     b.put("packs/fort/License.txt", b"CC0");
+    // the first is a package afk unpacked: its working copy
+    b.put("packs/fort/.afk-package", b"");
+    for p in ["Prefabs/Crate_01.prefab", "Models/Crate_01.fbx"] { b.put(&format!("packs/fort/Assets/Vendor/Fort/{p}"), if p.ends_with("fbx") { &cube[..] } else { b"x" }); }
+    b.put("share/fort/Assets/Vendor/Fort/Models/Crate_01.fbx", &cube);
     // the package holds a pack it needs too, so its own folders are fewer than the other build's
     b.put("packs/fort/Assets/Vendor/Base/Models/Rock_01.fbx", &fixture::cube(80.0, 60.0, 90.0, 1.0, true, true));
     b.put("packs/camp/Assets/Vendor/Camp/Models/Tent_01.fbx", &fixture::cube(300.0, 200.0, 300.0, 1.0, true, true));
@@ -2844,7 +2848,14 @@ fn pick_for_an_engine_prints_the_file_it_reads() {
     assert_eq!(at(&pick(&[&w]), 0), packs.join("Prefabs/Tower_01.prefab").display().to_string(), "without --for as before");
     assert_eq!(at(&pick(&[&w, "--for", "godot"]), 0), share.join("Prefabs/Tower_01.tscn").display().to_string());
     assert_eq!(at(&pick(&[&w, "--for", "unity"]), 0), packs.join("Prefabs/Tower_01.prefab").display().to_string());
-    assert!(at(&pick(&[&w, "--for", "unreal"]), 0).ends_with("/Models/Tower_01.fbx"));
+    assert_eq!(at(&pick(&[&w, "--for", "unreal"]), 0), share.join("Models/Tower_01.fbx").display().to_string(), "the library's copy before afk's");
+    // a model file both hold: the library's for the engine that reads it as it is, afk's prefab for the one whose it is
+    let crate_ = b.id("crate");
+    b.ok(&["sheet", &crate_]);
+    let c = format!("crate={crate_}");
+    assert_eq!(at(&pick(&[&c, "--for", "godot"]), 0), share.join("Models/Crate_01.fbx").display().to_string());
+    assert_eq!(at(&pick(&[&c, "--for", "unity"]), 0), packs.join("Prefabs/Crate_01.prefab").display().to_string());
+    assert_eq!(at(&pick(&[&c]), 0), packs.join("Prefabs/Crate_01.prefab").display().to_string(), "without --for as before");
     assert_eq!(at(&pick(&[&format!("gate={gate}"), "--for", "godot"]), 0), share.join("Prefabs/Gate_01.tscn").display().to_string());
     assert!(b.ok(&["show", &tower, "--for", "godot"]).contains(&format!("  for godot: {}\n", share.join("Prefabs/Tower_01.tscn").display())));
     // a build of the second source is handed out from there

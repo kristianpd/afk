@@ -673,19 +673,33 @@ fn engine(s: &str) -> Result<convert::To, String> {
     match convert::to(s)? { convert::To::Gltf => Err("--for godot, unity or unreal".into()), t => Ok(t) }
 }
 /// The file of it an engine reads as it is: that engine's own scene or prefab, then a model file it reads; for other
-/// kinds a file of the same sort it reads. None when the library holds no such file.
+/// kinds a file of the same sort it reads. Of those that rank the same, the library's own copy before one inside a
+/// package afk unpacked (its working copy). None when the library holds no such file.
 fn read_by(r: &Rec, to: convert::To) -> Option<String> {
     let all = full(r);
-    let row = |p: &String| exts::of(&exts::ending(p));
-    let reads = |p: &&String| row(p).is_some_and(|x| x.engines.contains(to.letter()));
-    let found = if matches!(r.kind.as_str(), "model" | "scene" | "anim" | "vfx") {
-        to.wants().iter().find_map(|w| all.iter().filter(reads).find(|p| exts::ending(p) == *w))
-            .or_else(|| all.iter().filter(reads).find(|p| row(p).is_some_and(|x| matches!(x.class, "model" | "scene" | "anim"))))
-    } else {
-        let class = all.first().and_then(row).map(|x| x.class);
-        all.iter().filter(reads).find(|p| row(p).map(|x| x.class) == class)
-    };
-    found.cloned()
+    let row = |p: &str| exts::of(&exts::ending(p));
+    let model = matches!(r.kind.as_str(), "model" | "scene" | "anim" | "vfx");
+    let class = all.first().and_then(|p| row(p)).map(|x| x.class);
+    let roots: HashMap<String, PathBuf> = index::sources().into_iter().map(|s| (s.name, s.path)).collect();
+    let mut best: Option<((u8, bool, usize), &String)> = None;
+    for (rel, p) in r.paths.iter().zip(&all) {
+        let Some(x) = row(p).filter(|x| x.engines.contains(to.letter())) else { continue };
+        let e = exts::ending(p);
+        let order = to.wants().iter().position(|w| *w == e).unwrap_or(usize::MAX);
+        let tier = if !model { if Some(x.class) == class { 0 } else { continue } }
+            else if matches!(e.as_str(), "tscn" | "prefab" | "unity" | "uasset") { 0 }
+            else if matches!(x.class, "model" | "scene" | "anim") { 1 } else { continue };
+        let key = (tier, roots.get(r.at(rel).0).is_some_and(|root| unpacked(root, &r.pack)), order);
+        if best.as_ref().is_none_or(|b| key < b.0) { best = Some((key, p)); }
+    }
+    best.map(|b| b.1.clone())
+}
+/// Whether a pack of a source is a package afk unpacked itself (its folder carries afk's mark): asked once a run.
+fn unpacked(root: &Path, pack: &str) -> bool {
+    static SEEN: std::sync::Mutex<Option<HashMap<(PathBuf, String), bool>>> = std::sync::Mutex::new(None);
+    let mut m = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    *m.get_or_insert_with(HashMap::new).entry((root.to_path_buf(), pack.to_string()))
+        .or_insert_with(|| root.join(facts::godot::PACKAGE).is_file() || root.join(pack).join(facts::godot::PACKAGE).is_file())
 }
 /// The path handed out: without an engine its best file; with one the file that engine reads, else its best file and
 /// what makes one.
