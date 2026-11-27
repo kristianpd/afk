@@ -8,3 +8,14 @@
 - `cargo test` before every commit. Break the code to see a new test fail.
 - A search stays under 50 ms at two million assets (`afk rebuild` makes index.bin from a made-up index.tsv).
 - Output is for agents: short lines, ids that survive a re-index, a plain "no good match".
+
+# How we work
+
+- One worktree per change, under `.claude/worktrees/NAME`, on a named branch cut from `origin/main`. Push before the session ends.
+- Test with `env -u AFK_WORDS cargo test --release` (a describer's words in the environment change some answers). Undo a break-check by editing it back, never with `git checkout` or a stash.
+- Commits carry no attribution lines. The repo stays private.
+- Shipping a change: `git merge --ff-only` into `main`, push, `cargo install --path .`, copy `skill/afk/SKILL.md` to `~/.claude/skills/afk/SKILL.md`, `afk index`, then remove the worktree and branch.
+- The library is the asset share (`/Volumes/assets`). Vendor downloads (`.zip`, `.unitypackage`, Unreal packs) are never changed or removed; everything else on it may be rebuilt or replaced. The index lives on the machine that searches (`~/.afk`), not on the share: every search reads `index.bin`.
+- A change to ranking is checked against the find trial before it merges, and its score is said in the commit.
+- Python that reads library files runs with `python3 -I`.
+- No paid describing or labelling without the owner's yes, and never a describe pass over the whole library.
