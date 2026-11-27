@@ -21,13 +21,13 @@ export class ApiError extends Error {
 export async function call(method, path, body) {
   const url = BASE + path;
   let status, data;
+  const headers = {};
+  if (method !== 'GET') headers['X-Afk'] = '1';
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (FAKE) {
     await ready();
-    ({ status, data } = await fake.handle(method, url, body));
+    ({ status, data } = await fake.handle(method, url, body, headers));
   } else {
-    const headers = {};
-    if (method !== 'GET') headers['X-Afk'] = '1';
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
     const res = await fetch(url, {
       method, headers, credentials: 'same-origin',
       body: body === undefined ? undefined : JSON.stringify(body),

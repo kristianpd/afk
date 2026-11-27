@@ -34,7 +34,8 @@ export function link(route, params) {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(params || {})) if (v !== '' && v !== null && v !== undefined) p.set(k, v);
   const s = p.toString().replace(/%2C/g, ',');
-  return '#' + route + (s ? '?' + s : '');
+  const path = route.split('/').map((part, i) => (i ? encodeURIComponent(part) : part)).join('/');
+  return '#' + path + (s ? '?' + s : '');
 }
 export function go(route, params, replace) {
   const to = link(route, params);

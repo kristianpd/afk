@@ -16,7 +16,9 @@ function parse() {
   const path = at < 0 ? raw : raw.slice(0, at);
   const params = new URLSearchParams(at < 0 ? '' : raw.slice(at + 1));
   const [route, ...rest] = path.split('/');
-  return { route: route || 'find', arg: rest.map(decodeURIComponent).join('/'), params };
+  let arg = '';
+  try { arg = rest.map(decodeURIComponent).join('/'); } catch { arg = '\u0000'; }
+  return { route: route || 'find', arg, params };
 }
 
 function nav(route) {
@@ -63,14 +65,19 @@ function signIn(why) {
 }
 
 let last = '';
+let turn = 0;
 async function render() {
+  const mine = ++turn;
+  const current = () => mine === turn;
   await ready();
   if (!me.who) {
     try { Object.assign(me, await call('GET', '/me')); }
     catch (e) {
+      if (!current()) return;
       if (e instanceof ApiError && e.status === 401) return signIn();
       nav(''); clear(main, h('h1', {}, 'afk'), errorBox(e)); return;
     }
+    if (!current()) return;
   }
   const { route, arg, params } = parse();
   const screen = screens[route];
@@ -78,15 +85,28 @@ async function render() {
   const key = route + '/' + arg;
   const moved = key !== last;
   last = key;
-  if (!screen) { clear(main, h('h1', {}, 'Nothing here'), h('a', { href: link('find') }, 'Find something')); return; }
+  // Each screen draws into its own view and foot bar, so a late answer for an address left behind lands nowhere.
+  const focused = document.activeElement && document.activeElement.id;
+  const view = h('div', { class: 'view' });
+  const foot = h('div', { class: 'foot' });
+  main.replaceChildren(view);
+  bar.replaceChildren(foot);
+  if (!screen) { clear(view, h('h1', {}, 'Nothing here'), h('a', { href: link('find') }, 'Find something')); return; }
   try {
-    await screen({ main, bar, arg, params, render });
+    await screen({ main: view, bar: foot, arg, params, render, current });
   } catch (e) {
+    if (!current()) return;
     if (e instanceof ApiError && e.status === 401) { me.who = ''; return signIn('The session ended. Sign in again.'); }
-    bar.replaceChildren();
-    clear(main, errorBox(e));
+    foot.replaceChildren();
+    clear(view, errorBox(e));
   }
-  if (moved) { window.scrollTo(0, 0); }
+  if (!current()) return;
+  if (moved) {
+    window.scrollTo(0, 0);
+    if (!main.contains(document.activeElement)) main.focus({ preventScroll: true });
+  } else if (focused && document.getElementById(focused)) {
+    document.getElementById(focused).focus({ preventScroll: true });
+  }
 }
 
 addEventListener('hashchange', render);

@@ -88,6 +88,12 @@ await step('choosing fills the bar and the address', `
   await until(() => $('#bar').textContent.includes('2 chosen'));
   if (!/pick=[0-9a-f]{8},[0-9a-f]{8}/.test(location.hash)) throw new Error('address: ' + location.hash);
   return location.hash;`);
+await step('a filter keeps the keyboard where it was', `
+  const chip = $('#kind-model'); chip.focus(); click(chip);
+  await until(() => location.hash.includes('kind=model') && $$('.group').length && $('#kind-model').getAttribute('aria-pressed') === 'true');
+  await until(() => document.activeElement && document.activeElement.id === 'kind-model');
+  click($('#kind-model')); await until(() => !location.hash.includes('kind=model') && $$('.group').length === 4);
+  return 'ok';`);
 await step('to scale opens one sheet', `
   click(byText('#bar button', 'To scale'));
   const img = await until(() => $('dialog[open] .sheet img'));
@@ -102,7 +108,7 @@ if (!real) {
     await until(() => $$('tbody tr').length === 2);
     return $$('td.role').map(t => t.textContent).join(', ');`);
   await step('a role left empty on purpose', `
-    click(await until(() => byText('button', 'Empty, on purpose')));
+    click(await until(() => byText('button', 'Leave empty')));
     await until(() => $$('td').some(t => t.textContent.startsWith('None, on purpose')));
     return 'ok';`);
   await step('swap goes through find and back', `
@@ -138,6 +144,11 @@ await step('drawn on light, kept in the address', `
   click(byText('button', 'Light'));
   await until(() => location.hash.includes('on=light'));
   await until(() => byText('button', 'Light').getAttribute('aria-pressed') === 'true');
+  return location.hash;`);
+await step('beside a person keeps the light', `
+  click(byText('button', 'Beside a person'));
+  await until(() => location.hash.includes('person=0'));
+  if (!location.hash.includes('on=light')) throw new Error(location.hash);
   return location.hash;`);
 if (!real) {
   await step('tags: add one, take it off', `

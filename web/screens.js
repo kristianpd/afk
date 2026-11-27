@@ -8,6 +8,7 @@ const NAME = /^[A-Za-z0-9_-]{1,60}$/;
 let packList = null;      // every pack, for "keep to the look of"
 let lastFind = '';        // the address of the last search, for "Back to"
 let engine = 'godot';     // the engine chosen last, kept for the page's life
+let onEngine = () => {};  // shows the engine in the agent's command on screen
 
 async function allPacks() {
   if (!packList) packList = (await call('GET', '/packs')).packs.map((p) => p.pack).sort();
@@ -35,7 +36,7 @@ export async function find({ main, bar, params }) {
   const pick = (params.get('pick') || '').split(',').filter(Boolean);
   const forSet = params.get('set') || '';
   const forRole = params.get('role') || '';
-  const redo = (changes) => go('find', { ...all, ...changes });
+  const redo = (changes) => go('find', { ...Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')), ...changes });
   title(words ? 'Find: ' + words : 'Find');
   lastFind = location.hash;
 
@@ -46,7 +47,7 @@ export async function find({ main, bar, params }) {
     h('div', { class: 'row' }, input, h('button', { class: 'main big', type: 'submit' }, 'Find')));
 
   const kindRow = h('div', { class: 'row', role: 'group', 'aria-label': 'Kinds' }, KINDS.map(([k, l]) =>
-    h('button', { type: 'button', class: 'chip', 'aria-pressed': kinds.includes(k) ? 'true' : 'false', onclick: () => {
+    h('button', { type: 'button', id: 'kind-' + k, class: 'chip', 'aria-pressed': kinds.includes(k) ? 'true' : 'false', onclick: () => {
       const next = kinds.includes(k) ? kinds.filter((x) => x !== k) : [...kinds, k];
       redo({ kind: next.join(',') });
     } }, l)));
@@ -61,7 +62,7 @@ export async function find({ main, bar, params }) {
   [...new Set([...STATES, all.with].filter(Boolean))].map((s) => h('option', { value: s, selected: s === all.with }, 'In a state: ' + s)));
   const filters = h('div', { class: 'row' },
     select('size', 'size', SIZES, all.size || ''), select('tris', 'tris', TRIS, all.tris || ''), state, near,
-    all.pack ? h('button', { type: 'button', class: 'on', onclick: () => redo({ pack: '' }) },
+    all.pack ? h('button', { type: 'button', id: 'only-pack', class: 'on', onclick: () => redo({ pack: '' }) },
       'Only inside ' + all.pack, h('span', { 'aria-hidden': 'true' }, ' ✕'), h('span', { class: 'sr' }, ': show every pack')) : null);
   allPacks().then((list) => { for (const p of list) near.append(h('option', { value: p, selected: p === all.near }, 'Keep to the look of: ' + p)); })
     .catch(() => {});
@@ -74,7 +75,7 @@ export async function find({ main, bar, params }) {
 
   // What is chosen lives in the address (pick=id,id) without making a step for Back.
   const chosen = new Map(pick.map((id) => [id, { id, name: id, question: '' }]));
-  const keep = () => go('find', { ...all, pick: [...chosen.keys()].join(',') }, true);
+  const keep = () => { go('find', { ...all, pick: [...chosen.keys()].join(',') }, true); lastFind = location.hash; };
   const drawBar = () => footBar(bar, chosen, () => { chosen.clear(); keep(); drawBar(); for (const b of results.querySelectorAll('.pick input')) { b.checked = false; b.closest('.card').classList.remove('chosen'); } });
 
   if (!words) { drawBar(); results.append(h('p', { class: 'say' }, 'Ask for several things at once: each question between commas gets its own row of pictures.')); return; }
@@ -107,10 +108,11 @@ export async function find({ main, bar, params }) {
 
 function footBar(bar, chosen, unchoose) {
   if (!chosen.size) { bar.replaceChildren(); return; }
-  const ids = [...chosen.keys()];
+  const ids = [...chosen.keys()].slice(0, 36);
   clear(bar,
     h('span', { style: null }, h('strong', {}, chosen.size + ' chosen')),
     h('span', { class: 'names' }, [...chosen.values()].map((c) => c.name).join(' · ')),
+    chosen.size > 36 ? h('span', { class: 'names' }, 'A sheet shows the first 36.') : null,
     h('button', { type: 'button', onclick: () => sheetDialog('Side by side', '/sheet?ids=' + ids.join(',') + '&on=dark') }, 'Side by side'),
     h('button', { type: 'button', onclick: () => sheetDialog('To one scale, beside a person', '/sheet?ids=' + ids.join(',') + '&on=dark&to_scale=1') }, 'To scale'),
     can('note') ? h('button', { type: 'button', class: 'main', onclick: () => saveAsSet(chosen) }, 'Save as a set') : null,
@@ -133,11 +135,18 @@ function saveAsSet(chosen) {
       status.replaceChildren();
       const set = name.value.trim();
       if (!NAME.test(set)) { status.append(errorBox('A set’s name is letters, digits, - and _, at most 60.')); return; }
+      const roles = rows.map((r) => r.input.value.trim());
+      if (roles.some((x) => !x)) { status.append(errorBox('Every thing needs a role.')); return; }
+      if (new Set(roles).size !== roles.length) { status.append(errorBox('Two things have the same role; a role holds one thing.')); return; }
+      let done = 0;
       try {
-        for (const r of rows) await call('PUT', '/sets/' + q(set) + '/roles/' + q(r.input.value.trim()), { id: r.c.id });
+        for (const r of rows) { await call('PUT', '/sets/' + q(set) + '/roles/' + q(r.input.value.trim()), { id: r.c.id }); done++; }
         document.getElementById('dialog').close();
         go('set/' + set);
-      } catch (err) { status.append(errorBox(err)); }
+      } catch (err) {
+        status.append(errorBox(err));
+        if (done) status.append(h('p', { class: 'say' }, done + ' of ' + rows.length + ' were saved in ', h('a', { href: link('set/' + set) }, set), '.'));
+      }
     } },
     h('label', { for: 'set-name' }, 'Name of the set (letters, digits, - and _)'), name,
     h('p', { class: 'say' }, 'Each thing fills a role. A set of that name already there gains these roles.'),
@@ -156,12 +165,13 @@ export async function thing({ main, arg, params }) {
   const person = model && all.person !== '0';
   title(t.called || t.name);
 
-  const redo = (changes) => go('thing/' + t.id, { ...all, ...changes }, true) || draw();
+  const now = () => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || ''));
+  const redo = (changes) => go('thing/' + t.id, { ...now(), ...changes }, true) || draw();
   const stage = h('div', { class: 'stage' });
   const draw = () => {
-    const now = Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || ''));
-    const bg = ['dark', 'light', 'check'].includes(now.on) ? now.on : 'dark';
-    const withPerson = model && now.person !== '0';
+    const here = now();
+    const bg = ['dark', 'light', 'check'].includes(here.on) ? here.on : 'dark';
+    const withPerson = model && here.person !== '0';
     stage.style.background = bg === 'light' ? '#eef1f4' : bg === 'check' ? '#ffffff' : '';
     clear(stage, h('img', { src: src('/things/' + t.id + '/picture?side=640&on=' + bg + (withPerson ? '&person=1' : '')),
       alt: label(t) + (withPerson ? ', beside a person 1.8 metres tall' : '') }),
@@ -197,6 +207,7 @@ export async function thing({ main, arg, params }) {
     .then((list) => clear(family, list.map((f) => card(f, { small: true })))).catch(() => {});
 
   function drawSide() {
+    const focused = document.activeElement && side.contains(document.activeElement) ? document.activeElement.id : '';
     const facts = [];
     const fact = (k, v) => { if (v !== '' && v !== null && v !== undefined && !(Array.isArray(v) && !v.length)) facts.push(h('dt', {}, k), h('dd', {}, v)); };
     fact('Size', metres(t.size) ? h('span', { class: 'mono' }, metres(t.size)) : '');
@@ -233,19 +244,21 @@ export async function thing({ main, arg, params }) {
       can('note') ? addToSet(t) : null,
       can('get') ? downloadBox({ ids: [t.id] }, t.name) : null,
       can('note') ? h('div', { class: 'row' },
-        h('button', { type: 'button', onclick: () => nameDialog(t, act) }, t.called ? 'Change what it is called' : 'The name is wrong'),
-        t.called ? h('button', { type: 'button', onclick: () => act(() => call('PUT', '/things/' + t.id + '/called', { name: '' }).then(() => call('GET', '/things/' + t.id))) }, 'Take back the name') : null,
-        h('button', { type: 'button', onclick: () => act(() => call('PUT', '/things/' + t.id + '/hidden', { hidden: !t.hidden }).then(() => call('GET', '/things/' + t.id))) },
+        h('button', { type: 'button', id: 'btn-called', onclick: () => nameDialog(t, act) }, t.called ? 'Change what it is called' : 'The name is wrong'),
+        t.called ? h('button', { type: 'button', id: 'btn-uncall', onclick: () => act(() => call('PUT', '/things/' + t.id + '/called', { name: '' }).then(() => call('GET', '/things/' + t.id))) }, 'Take back the name') : null,
+        h('button', { type: 'button', id: 'btn-hide', onclick: () => act(() => call('PUT', '/things/' + t.id + '/hidden', { hidden: !t.hidden }).then(() => call('GET', '/things/' + t.id))) },
           t.hidden ? 'Show in searches again' : 'Hide from every search')) : null,
       status,
       agentBox('afk get ' + t.id + ' DEST', 'afk show ' + t.id));
+    const back = focused && document.getElementById(focused);
+    if (back) back.focus(); else if (focused) { const tag = document.getElementById('tag'); if (tag) tag.focus(); }
   }
 }
 
 function agentBox(getCmd, otherCmd) {
   const withEngine = () => getCmd + (engine ? ' --for ' + engine : '');
   const box = cmdBox('For an agent', can('get') ? withEngine() : otherCmd);
-  document.addEventListener('afk-engine', () => { box.code.textContent = can('get') ? withEngine() : otherCmd; });
+  onEngine = () => { box.code.textContent = can('get') ? withEngine() : otherCmd; };
   return box.el;
 }
 
@@ -254,7 +267,7 @@ function downloadBox(body, name) {
   return h('div', { class: 'col' },
     h('div', { class: 'row' },
       h('label', { class: 'sr', for: 'engine' }, 'Engine'),
-      engineSelect('engine', engine, (v) => { engine = v; document.dispatchEvent(new Event('afk-engine')); }),
+      engineSelect('engine', engine, (v) => { engine = v; onEngine(); }),
       h('button', { type: 'button', class: 'main', onclick: () => download({ ...body, ...(engine ? { for: engine } : {}) }, name, status) }, 'Download')),
     status);
 }
@@ -264,18 +277,18 @@ function tagsBox(t, act) {
   if (!can('note')) return mine.length ? h('div', { class: 'col' }, h('strong', {}, 'Tags people gave it'),
     h('div', { class: 'row' }, mine.map((m) => h('span', { class: 'tag plain' }, m)))) : null;
   const put = (tags) => act(() => call('PUT', '/things/' + t.id + '/tags', { tags }));
-  const input = h('input', { id: 'tag', type: 'text', maxlength: 40, placeholder: 'add a tag', autocomplete: 'off', style: 'width: 150px' });
+  const input = h('input', { id: 'tag', type: 'text', maxlength: 40, disabled: mine.length >= 20, placeholder: 'add a tag', autocomplete: 'off', style: 'width: 150px' });
   return h('div', { class: 'col' },
     h('strong', {}, 'Your tags'),
     h('form', { class: 'row', onsubmit: (e) => {
       e.preventDefault();
       const v = input.value.trim();
-      if (v && !mine.includes(v)) put([...mine, v]);
+      if (v && !mine.includes(v) && mine.length < 20) put([...mine, v]);
     } },
     mine.map((m) => h('span', { class: 'tag' }, m,
-      h('button', { type: 'button', 'aria-label': 'Take off the tag ' + m, onclick: () => put(mine.filter((x) => x !== m)) }, '✕'))),
+      h('button', { type: 'button', id: 'untag-' + mine.indexOf(m), 'aria-label': 'Take off the tag ' + m, onclick: () => put(mine.filter((x) => x !== m)) }, '✕'))),
     h('label', { class: 'sr', for: 'tag' }, 'Add a tag'), input,
-    mine.length >= 20 ? h('span', { class: 'say' }, 'A thing holds at most 20 tags.') : h('button', { type: 'submit' }, 'Add')),
+    mine.length >= 20 ? h('span', { class: 'say' }, 'A thing holds at most 20 tags.') : h('button', { type: 'submit', id: 'tag-add' }, 'Add')),
     h('span', { class: 'say' }, 'Your tags are searched like names, for you and for agents.'));
 }
 
@@ -360,7 +373,7 @@ export async function set({ main, arg, params }) {
       const acts = can('note') ? [
         t ? h('a', { href: finder(r, { near: usual }), class: 'button' }, 'Swap') : null,
         !t && !r.none ? h('a', { href: finder(r, { near: usual }), class: 'button' }, 'Find one') : null,
-        !r.none ? h('button', { type: 'button', onclick: reload(() => call('PUT', role(r.role), { none: true })) }, t ? 'Empty, on purpose' : 'None, on purpose') : null,
+        !r.none ? h('button', { type: 'button', onclick: reload(() => call('PUT', role(r.role), { none: true })) }, 'Leave empty') : null,
         r.none ? h('button', { type: 'button', onclick: reload(() => call('PUT', role(r.role), {})) }, 'Fill it after all') : null,
         h('button', { type: 'button', class: 'danger', 'aria-label': 'Take the role ' + r.role + ' out of the set',
           onclick: reload(() => call('DELETE', role(r.role))) }, 'Take out'),
@@ -388,7 +401,7 @@ export async function set({ main, arg, params }) {
       s.lacking.length ? h('p', { class: 'note' }, 'Still lacking: ' + s.lacking.join(', ') + '.') : null,
       status,
       h('div', { class: 'split' },
-        h('div', { class: 'col', style: 'flex: 999 1 560px; min-width: 0; gap: 12px' },
+        h('div', { class: 'col', style: 'flex: 1 1 100%; min-width: 0; gap: 12px' },
           s.roles.length ? h('div', { class: 'table' }, h('table', { style: 'min-width: 900px' },
             h('caption', { class: 'sr' }, 'The roles of ' + s.name),
             h('thead', {}, h('tr', {}, ['Role', 'Thing', 'Pack', 'Size', 'Chosen by', ''].map((x) => h('th', { scope: 'col' }, x)))),
@@ -406,7 +419,7 @@ export async function set({ main, arg, params }) {
                 catch (e) { document.getElementById('dialog').append(errorBox(e)); }
               } }, 'Delete the set')));
           } }, 'Delete this set')) : null),
-        filled ? h('div', { class: 'col', style: 'flex: 1 1 380px; min-width: 0; gap: 10px' },
+        filled ? h('div', { class: 'col', style: 'flex: 1 1 100%; min-width: 0; gap: 10px; max-width: 900px' },
           h('div', { class: 'row' }, h('h2', { class: 'grow' }, scale ? 'The set, to one scale' : 'The set, side by side'),
             h('button', { type: 'button', onclick: () => go('set/' + s.name, { scale: scale ? '0' : '' }) }, scale ? 'Side by side' : 'To one scale')),
           h('a', { href: '#', class: 'sheet', onclick: (e) => { e.preventDefault(); sheetDialog(s.name, sheetPath); } },
@@ -506,8 +519,8 @@ export async function keys({ main }) {
           h('p', {}, 'Whatever uses this token is refused from now on. The browser you use now is refused too if you signed in with it.'),
           h('div', { class: 'row', style: 'margin-top: 12px' }, h('button', { type: 'button', class: 'danger', onclick: async () => {
             document.getElementById('dialog').close();
-            try { await call('DELETE', '/tokens/' + q(t.name)); keys({ main }); }
-            catch (e) { status.append(errorBox(e)); }
+            try { await call('DELETE', '/tokens/' + q(t.name)); await keys({ main }); }
+            catch (e) { if (e.status === 401) location.reload(); else status.append(errorBox(e)); }
           } }, 'Take it back'))) }, 'Take back'))))))),
     status,
     h('h2', {}, 'The server'),

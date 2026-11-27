@@ -435,7 +435,8 @@ function media(url, type) {
   return { status: 200, data: new Blob([a], { type }) };
 }
 
-export async function handle(method, url, body) {
+export async function handle(method, url, body, headers = {}) {
+  if (String(method).toUpperCase() !== 'GET' && headers['X-Afk'] !== '1') return err(403, 'a change by cookie must carry X-Afk: 1');
   try { return route(String(method).toUpperCase(), url, body); }
   catch (e) { return e instanceof Bad ? err(400, e.message) : err(500, String((e && e.message) || e)); }
 }
