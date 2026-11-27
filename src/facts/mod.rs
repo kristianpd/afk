@@ -54,15 +54,17 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 5, "jpg" | "jpeg" | "anim" => 1, "glb" | "gltf" | "obj" => 5, "fbx" => 7, "tscn" => 7, "prefab" => 5, "unity" => 2, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 3, "png" | "tga" => 5, "jpg" | "jpeg" | "anim" => 1, "glb" | "gltf" | "obj" => 5, "fbx" => 8, "tscn" => 7, "prefab" => 6, "unity" => 2, _ => 0 } }
 /// Whether what an older reader measured must be measured again. A reader that learnt to say more of only some files
-/// leaves the others as they were: an FBX that draws nothing and has takes, a prefab nothing in which could be seen,
-/// a picture with import settings beside it (`meta`).
+/// leaves the others as they were: an FBX that draws nothing and has takes or is in text, a picture with import
+/// settings beside it (`meta`).
 pub fn stale(ext: &str, f: &Facts, meta: bool) -> bool {
     if f.ver >= ver(ext) { return false; }
+    // FBX in its text form was not read before FBX 8
+    let text = f.err.starts_with("text FBX");
     match (ext, f.ver) {
-        ("fbx", 6) => f.tris == 0 && f.ms > 0 && f.print.is_empty() && f.err.is_empty(),
-        ("prefab", 4) => f.err.starts_with("nothing in it can be seen"),
+        ("fbx", 7) => text,
+        ("fbx", 6) => text || (f.tris == 0 && f.ms > 0 && f.print.is_empty() && f.err.is_empty()),
         ("png" | "tga", 4) | ("jpg" | "jpeg", 0) => meta,
         _ => true,
     }
@@ -414,7 +416,11 @@ mod tests {
         assert!(stale("fbx", &Facts { ms: 2000, ver: 6, ..Default::default() }, false));
         assert!(!stale("fbx", &Facts { ms: 2000, tris: 4, ver: 6, ..Default::default() }, false));
         assert!(stale("png", &Facts { ver: 4, ..Default::default() }, true) && !stale("png", &Facts { ver: 4, ..Default::default() }, false));
-        assert!(stale("prefab", &Facts { ver: 4, err: "nothing in it can be seen: particle systems".into(), ..Default::default() }, false) && !stale("prefab", &Facts { ver: 4, ..Default::default() }, false));
+        // a prefab may hold a mesh of a text FBX, found or not, so all are measured again
+        assert!(stale("prefab", &Facts { ver: 5, ..Default::default() }, false));
+        let text = Facts { ver: 7, err: "text FBX, not measured".into(), ..Default::default() };
+        assert!(stale("fbx", &text, false) && stale("fbx", &Facts { ver: 6, ..text.clone() }, false) && !stale("fbx", &Facts { ver: 7, tris: 4, ..Default::default() }, false));
+        assert!(!stale("fbx", &Facts { ver: 8, ..text }, false), "one the new reader cannot read either is left");
         assert!(stale("glb", &Facts { ver: 4, ..Default::default() }, false) && !stale("anim", &Facts { ver: 1, ..Default::default() }, false));
     }
     /// A Unity clip says how long it is, whether it loops and whether it moves a person; a binary one says it cannot be read.

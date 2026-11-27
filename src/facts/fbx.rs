@@ -1,11 +1,13 @@
-//! Binary FBX: size, triangles, collision meshes, LODs, materials and their textures, animation length.
+//! FBX, binary and text: size, triangles, collision meshes, LODs, materials and their textures, animation length.
 use super::mat::{Alpha, Mat, Slot};
 use super::solid::{Solid, Tri};
 use super::motion::{self, Motion, Take};
 use super::{counted, mul, Bounds, Facts, ID, M};
 use std::collections::{BTreeSet, HashMap, HashSet};
+mod text;
 
-enum P<'a> { I(i64), F(f64), S(&'a [u8]), A { t: u8, n: usize, enc: u32, data: &'a [u8] } }
+/// A value of a node. `A` is a binary file's array, `T` a text file's.
+enum P<'a> { I(i64), F(f64), S(&'a [u8]), A { t: u8, n: usize, enc: u32, data: &'a [u8] }, T { n: usize, text: &'a [u8] } }
 impl P<'_> {
     fn f(&self) -> Option<f64> { match self { P::I(i) => Some(*i as f64), P::F(f) => Some(*f), _ => None } }
     fn i(&self) -> Option<i64> { match self { P::I(i) => Some(*i), _ => None } }
@@ -71,6 +73,7 @@ fn raw(p: &P) -> Option<(u8, std::borrow::Cow<'static, [u8]>)> {
     Some((*t, v.into()))
 }
 fn floats(p: &P) -> Option<Vec<f64>> {
+    if let P::T { n, text } = p { return text::numbers(*n, text); }
     let (t, b) = raw(p)?;
     Some(match t {
         b'd' => b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect(),
@@ -79,11 +82,13 @@ fn floats(p: &P) -> Option<Vec<f64>> {
     })
 }
 fn ints(p: &P) -> Option<Vec<i32>> {
+    if let P::T { n, text } = p { return text::numbers(*n, text); }
     let (t, b) = raw(p)?;
     if t != b'i' { return None; }
     Some(b.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect())
 }
 fn longs(p: &P) -> Option<Vec<i64>> {
+    if let P::T { n, text } = p { return text::numbers(*n, text); }
     let (t, b) = raw(p)?;
     if t != b'l' { return None; }
     Some(b.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect())
@@ -145,13 +150,18 @@ type Curve = Vec<(f64, f64)>;
 /// A bone, and how much it moves each point.
 struct Bone { model: i64, ix: Vec<i32>, w: Vec<f64> }
 
-fn scene(b: &[u8]) -> Result<Scene, &'static str> {
-    if !b.starts_with(b"Kaydara FBX Binary") || b.len() < 64 { return Err("text FBX, not measured"); }
+/// The nodes at the top of a file, binary or text, as far as it can be read.
+fn nodes(b: &[u8]) -> Result<Vec<N<'_>>, &'static str> {
+    if !b.starts_with(b"Kaydara FBX Binary") { return text::top(b); }
+    if b.len() < 64 { return Err("damaged FBX"); }
     let ver = u32::from_le_bytes(b[23..27].try_into().unwrap());
     let r = R { b, big: ver >= 7500 };
     let mut p = 27;
-    let mut top: HashMap<&[u8], N> = HashMap::new();
-    while let Some(Some(n)) = r.node(&mut p, 0) { top.insert(n.name, n); }
+    Ok(std::iter::from_fn(|| r.node(&mut p, 0).flatten()).collect())
+}
+
+fn scene(b: &[u8]) -> Result<Scene, &'static str> {
+    let top: HashMap<&[u8], N> = nodes(b)?.into_iter().map(|n| (n.name, n)).collect();
     let objects = top.get(&b"Objects"[..]).ok_or("no objects in file")?;
     let gs = top.get(&b"GlobalSettings"[..]).map(|n| p70(&n.k)).unwrap_or_default();
     let first = |k: &str, d: f64| gs.get(k.as_bytes()).and_then(|v| v.first().copied()).unwrap_or(d);
@@ -607,6 +617,68 @@ mod tests {
         for n in 0..b.len() { let _ = read(&b[..n]); }
         for n in 27..b.len() { for x in [0, 0x7f, 0xff] { let mut c = b.clone(); c[n] = x; let _ = read(&c); } }
         assert!(read(b"; FBX 7.4 text").is_err());
+        let t = spelled(&b);
+        for n in 0..t.len() { let _ = read(&t[..n]); }
+        for n in 0..t.len() { for x in [0, b'"', b'{', b'}', b'*', b':', b',', 0xff] { let mut c = t.clone(); c[n] = x; let _ = read(&c); } }
+        let deep = ["; FBX 7.4\n", &"a: {\n".repeat(100_000)].concat();
+        assert!(read(deep.as_bytes()).is_err());
+        assert!(read(b"; FBX 7.4\nObjects: {\n Geometry: 1, \"Geometry::\", \"Mesh\" {\n  Vertices: *99999999999999999 {\n   a: 1,2,3\n  }\n }\n}\n").is_err());
+    }
+    /// A binary file written out as text, the way the usual writer does: lines ending in two bytes, long arrays broken past a comma.
+    fn spelled(b: &[u8]) -> Vec<u8> {
+        fn list<T: ToString>(v: Vec<T>) -> String { format!("*{} {{\r\n\ta: {}\r\n}} ", v.len(), v.chunks(5).map(|c| c.iter().map(T::to_string).collect::<Vec<_>>().join(",")).collect::<Vec<_>>().join(",\r\n")) }
+        fn put(o: &mut String, n: &N, class: &str) {
+            let name = String::from_utf8_lossy(n.name);
+            let values: Vec<String> = n.p.iter().enumerate().map(|(i, p)| match p {
+                P::I(x) => x.to_string(),
+                P::F(x) => x.to_string(),
+                P::S(s) if i == 1 && !class.is_empty() => format!("\"{class}::{}\"", String::from_utf8_lossy(s)),
+                P::S(s) => format!("\"{}\"", String::from_utf8_lossy(s)),
+                P::A { t: b'i', .. } => list(ints(p).unwrap()),
+                P::A { t: b'l', .. } => list(longs(p).unwrap()),
+                P::A { .. } => list(floats(p).unwrap()),
+                P::T { .. } => unreachable!(),
+            }).collect();
+            *o += &format!("{name}: {}", values.join(", "));
+            if !n.k.is_empty() {
+                *o += " {\r\n";
+                for k in &n.k { put(o, k, if n.name == b"Objects" { std::str::from_utf8(k.name).unwrap() } else { "" }); }
+                *o += "}";
+            }
+            *o += "\r\n";
+        }
+        let mut o = "; FBX 7.4.0 project file\r\n; ----\r\n\r\n".to_string();
+        for n in nodes(b).unwrap() { put(&mut o, &n, ""); }
+        o.into_bytes()
+    }
+    #[test]
+    fn text_says_what_binary_says() {
+        for b in [fixture::cube(100.0, 200.0, 300.0, 1.0, true, true), fixture::worn(1.0, 2.0, 3.0, &["Wood", "Iron"]), fixture::pivoted(), fixture::man(), fixture::take(true), fixture::take(false)] {
+            let t = spelled(&b);
+            let told = |b: &[u8]| all(b).map(|(f, s, unit)| (format!("{f:?}"), s.tris.iter().map(|t| (t.p, t.uv, t.mat)).collect::<Vec<_>>(), s.mats.iter().map(|m| m.name.clone()).collect::<Vec<_>>(), s.nodes, s.joints, s.rigged, unit));
+            assert_eq!(told(&t), told(&b));
+            assert_eq!(mesh(&t), mesh(&b));
+            let held = |b: &[u8]| pieces(b).map(|x| x.0.into_iter().map(|p| (p.at(), p.mesh, p.mats, p.tris, p.faces, p.place, p.pivoted)).collect::<Vec<_>>());
+            assert_eq!(held(&t), held(&b));
+            assert_eq!(take(&t).map(|t| (t.joints, t.frames)).ok(), take(&b).map(|t| (t.joints, t.frames)).ok());
+        }
+    }
+    #[test]
+    fn a_text_file_as_it_is_written() {
+        // a mark at the start, comments, arrays of two lines, a word with no quotes, an empty value and a value over lines
+        let t = concat!("\u{feff}; FBX 7.3.0 project file\r\n; ----\r\n\r\nFBXHeaderExtension:  {\r\n\tFBXVersion: 7300\r\n}\r\n",
+            "GlobalSettings:  {\r\n\tProperties70:  {\r\n\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",100\r\n\t}\r\n}\r\n",
+            "; Object properties\r\nObjects:  {\r\n\tGeometry: 5258072265343969762, \"Geometry::\", \"Mesh\" {\r\n",
+            "\t\tVertices: *9 {\r\n\t\t\ta: 0,0,0,2,0,0,\r\n0,1.5E-000,3\r\n\t\t} \r\n\t\tPolygonVertexIndex: *3 {\r\n\t\t\ta: 0,1,-3\r\n\t\t}\r\n",
+            "\t\tEdges: *0 {\r\n\t\t}\r\n\t}\r\n\tModel: 7, \"Model::Wall {a, b: c}\", \"Mesh\" {\r\n\t\tShading: T\r\n\t\tCulling: \"CullingOff\"\r\n\t}\r\n",
+            "\tVideo: 8, \"Video::v\", \"Clip\" {\r\n\t\tContent: ,\r\n\"abc=\"\r\n, \"def=\"\r\n\t}\r\n}\r\n",
+            "Connections:  {\r\n\t\r\n\t;Geometry::, Model::Wall\r\n\tC: \"OO\",5258072265343969762,7\r\n}\r\n");
+        let m = mesh(t.as_bytes()).unwrap();
+        assert_eq!(m, [("Wall {a, b: c}".to_string(), vec![[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.5, 3.0]]])]);
+        let short = t.replace("*9 {", "*12 {");
+        assert!(mesh(short.as_bytes()).is_err(), "an array with fewer numbers than it says is not used");
+        assert_eq!(mesh(b"; FBX 6.1.0 project file\nFBXHeaderExtension:  {\n\tFBXVersion: 6100\n}\n").err(), Some("text FBX 6, not measured"));
+        assert_eq!(mesh(b"PK\x03\x04").err(), Some("not an FBX file"));
     }
     #[test]
     fn lod_names() {
