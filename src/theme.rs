@@ -87,8 +87,8 @@ pub fn named_by_packs(ix: &Index, q: &str) -> bool {
     ws.iter().all(|w| { let h = ix.held_by(w, &groups, false); table.iter().any(|p| p.contains(w) || h.words.iter().any(|m| p.contains(m))) })
 }
 
-pub fn run(a: &Args, out: &mut String) -> Result<i32, String> {
-    let ix = Index::open()?;
+pub fn run(a: &Args, cx: &crate::ctx::Ctx, out: &mut String) -> Result<i32, String> {
+    let ix = cx.index()?;
     let want: usize = a.get("n").map(|s| s.parse().ok().filter(|n| *n > 0).ok_or(format!("-n {s}: a number from 1"))).transpose()?.unwrap_or(5);
     let kind = crate::kind(a)?;
     let counted: Vec<&str> = match &kind { Some(k) => KINDS.iter().copied().filter(|x| x == k).collect(), None => LOOK.to_vec() };
@@ -205,7 +205,7 @@ pub fn run(a: &Args, out: &mut String) -> Result<i32, String> {
         groups_at.push((recs.len(), label));
         recs.extend(v.into_iter().map(|r| ix.rec(r)));
     }
-    crate::draw(a, &ix, &recs, &groups_at, "sheet:", crate::Legend::No, Some(ROW), out)?;
+    crate::draw(a, cx, &ix, &recs, &groups_at, "sheet:", crate::Legend::No, Some(ROW), out)?;
     Ok(0)
 }
 

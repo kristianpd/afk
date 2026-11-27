@@ -13,8 +13,8 @@ pub fn find() -> Option<PathBuf> {
     cwd.ancestors().map(|a| a.join(".afk")).find(|p| p.is_dir() && *p != h)
 }
 /// The project's folder, made at the root of the repository (or here) the first time something is noted.
-pub fn ensure() -> Result<PathBuf, String> {
-    if let Some(p) = find() { return Ok(p); }
+pub fn ensure(cx: &crate::ctx::Ctx) -> Result<PathBuf, String> {
+    if let Some(p) = &cx.project { return Ok(p.clone()); }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let root = cwd.ancestors().find(|a| a.join(".git").exists()).unwrap_or(&cwd);
     let p = root.join(".afk");
@@ -22,8 +22,8 @@ pub fn ensure() -> Result<PathBuf, String> {
     std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
     Ok(p)
 }
-pub fn note(verb: &str, id: &str, name: &str, why: &str, text: &str, more: &[&str]) -> Result<PathBuf, String> {
-    let p = ensure()?.join("log.tsv");
+pub fn note(cx: &crate::ctx::Ctx, verb: &str, id: &str, name: &str, why: &str, text: &str, more: &[&str]) -> Result<PathBuf, String> {
+    let p = ensure(cx)?.join("log.tsv");
     let c = |s: &str| s.replace(['\t', '\n', '\r'], " ");
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| e.to_string())?;

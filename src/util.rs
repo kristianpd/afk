@@ -348,3 +348,11 @@ mod tests {
         assert_eq!(sum, 499500);
     }
 }
+
+/// `n` random bytes from the system (`/dev/urandom`), as hex.
+pub fn random_hex(n: usize) -> Result<String, String> {
+    use std::io::Read;
+    let mut b = vec![0u8; n];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| format!("random bytes: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}

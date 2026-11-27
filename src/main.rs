@@ -2,6 +2,7 @@
 mod art;
 mod collider;
 mod convert;
+mod ctx;
 mod describe;
 mod migrate;
 mod photo;
@@ -31,6 +32,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use util::{home, json_str, singular};
+use ctx::Ctx;
 
 const HELP: &str = "afk, the asset finder kit: game assets in the folders you have, by name and by what is measured
 
@@ -183,8 +185,10 @@ fn main() {
     let mut v: Vec<String> = std::env::args().skip(1).collect();
     let cmd = if v.is_empty() { "help".into() } else { v.remove(0) };
     let mut out = String::new();
-    let r = Args::parse(v).and_then(|a| if a.on("help") { out.push_str(HELP); Ok(0) } else { run(&cmd, &a, &mut out) });
+    let cx = Ctx::local();
+    let r = Args::parse(v).and_then(|a| if a.on("help") { out.push_str(HELP); Ok(0) } else { run(&cmd, &a, &cx, &mut out) });
     use std::io::Write;
+    eprint!("{}", cx.err.take());
     let _ = std::io::stdout().write_all(out.as_bytes());
     match r {
         Ok(c) => std::process::exit(c),
@@ -192,12 +196,12 @@ fn main() {
     }
 }
 
-fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
+fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
     let need = |n: usize, what: &str| if a.words.len() < n { Err(format!("usage: afk {what}")) } else { Ok(()) };
     // paths are handed out for what was looked at
     if a.on("paths") && cmd != "show" { return Err("--paths is for afk show; afk pick ROLE=ID gives the paths of what a sheet showed".into()); }
     match cmd {
-        "describe" => return describe_cmd(a, out),
+        "describe" => return describe_cmd(a, cx, out),
         "help" | "--help" | "-h" => out.push_str(if a.words.first().is_some_and(|w| w == "all") { REST } else { HELP }),
         "version" | "--version" | "-V" => { let _ = writeln!(out, "afk {}", env!("CARGO_PKG_VERSION")); }
         "add" => { need(1, "add FOLDER|FILE.unitypackage... [--name N] [--game]")?; add(a, out)?; }
@@ -214,8 +218,8 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         "index" => index::run(!a.on("names"))?,
         "like" => {
             need(1, "like ID|NAME")?;
-            let ix = Index::open()?;
-            let f = filter(a, &ix)?;
+            let ix = cx.index()?;
+            let f = filter(a, cx, &ix)?;
             let n: usize = a.get("n").map(|s| s.parse().map_err(|_| format!("-n {s}: a number"))).transpose()?.unwrap_or(8);
             let r = named(a, &ix, &a.words[0])?;
             let _ = writeln!(out, "# like {}", line(&ix.rec(r), brief(a)));
@@ -227,13 +231,13 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
                 if let Some(t) = ix.is(o) { let _ = writeln!(out, "  {}: {}", t.head(), t.text); }
             }
         }
-        "score" => { need(1, "score GOLD.tsv [--accept]")?; return score(a, out); }
-        "find" => { if !a.on("kind") { need(1, "find \"what you need\"")?; } return find(a, out); }
+        "score" => { need(1, "score GOLD.tsv [--accept]")?; return score(a, cx, out); }
+        "find" => { if !a.on("kind") { need(1, "find \"what you need\"")?; } return find(a, cx, out); }
         "show" => {
             need(1, "show ID...")?;
-            let ix = Index::open()?;
+            let ix = cx.index()?;
             let to = a.get("for").map(engine).transpose()?;
-            for (i, w) in a.words.iter().enumerate() { let r = asked(a, ix.rec(named(a, &ix, w)?)); if a.on("paths") { out.push_str(&path_line(i, &r, to)); } else { show(&ix, &r, a.on("json"), to, out); } }
+            for (i, w) in a.words.iter().enumerate() { let r = asked(a, ix.rec(named(a, &ix, w)?)); if a.on("paths") { out.push_str(&path_line(i, &r, to, cx)); } else { show(&ix, &r, a.on("json"), to, cx, out); } }
         }
         "learn" => {
             need(1, "learn FILE.unitypackage... [-p PACK]")?;
@@ -245,21 +249,21 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
                 match learn::learn(p, &pack) {
                     Ok(0) => { let _ = writeln!(out, "{pack}: nothing in it says what its models wear"); }
                     Ok(n) => { let _ = writeln!(out, "{pack}: what {n} models wear"); }
-                    Err(e) => { eprintln!("afk: {e}"); bad += 1; }
+                    Err(e) => { cx.say(&format!("afk: {e}\n")); bad += 1; }
                 }
             }
             let _ = writeln!(out, "afk index measures them again");
             if bad > 0 { return Ok(2); }
         }
         "migrate" => { need(2, "migrate PROJECT|FILE.unitypackage DEST --to ENGINE")?; carry(a, out)?; }
-        "collider" => { need(1, "collider ID|FILE")?; fit_collider(a, out)?; }
-        "sheet" => { if !a.on("pack") { need(1, "sheet ID|\"QUESTION\"... [-o FILE.png]")?; } sheet(a, out)?; }
-        "pick" => return pick_words(a, out),
-        "packs" => packs(a, out)?,
-        "theme" => { need(1, "theme \"WORDS\"... [-n 5] [-k KIND] [--no-sheet]")?; return theme::run(a, out); }
+        "collider" => { need(1, "collider ID|FILE")?; fit_collider(a, cx, out)?; }
+        "sheet" => { if !a.on("pack") { need(1, "sheet ID|\"QUESTION\"... [-o FILE.png]")?; } sheet(a, cx, out)?; }
+        "pick" => return pick_words(a, cx, out),
+        "packs" => packs(a, cx, out)?,
+        "theme" => { need(1, "theme \"WORDS\"... [-n 5] [-k KIND] [--no-sheet]")?; return theme::run(a, cx, out); }
         "get" => {
             need(2, "get ID... DEST")?;
-            let ix = Index::open()?;
+            let ix = cx.index()?;
             let (dest, ids) = a.words.split_last().ok_or("where to?")?;
             let dest = Path::new(dest);
             let all = side(a)?;
@@ -278,32 +282,32 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
         }
         "reject" | "unreject" => {
             need(1, "reject ID --why thing|look|size|broken|need [--note TEXT]")?;
-            let ix = Index::open()?;
+            let ix = cx.index()?;
             let r = ix.rec(one(&ix, &a.words[0])?);
             let why = a.get("why").unwrap_or("");
             if cmd == "reject" && !project::REASONS.contains(&why) { return Err(format!("say why: --why {}", project::REASONS.join("|"))); }
-            let p = project::note(cmd, &format!("{:08x}", r.id), &r.name, why, a.get("note").unwrap_or(""), &[])?;
+            let p = project::note(cx, cmd, &format!("{:08x}", r.id), &r.name, why, a.get("note").unwrap_or(""), &[])?;
             let _ = writeln!(out, "{cmd}ed {} in {}", r.name, p.display());
         }
         "want" => {
             need(1, "want \"TEXT\"")?;
-            let p = project::note("want", "", "", "", &a.words.join(" "), &[])?;
+            let p = project::note(cx, "want", "", "", "", &a.words.join(" "), &[])?;
             let _ = writeln!(out, "noted in {}", p.display());
         }
-        "log" => if let Some(p) = project::find() { out.push_str(&std::fs::read_to_string(p.join("log.tsv")).unwrap_or_default()); },
+        "log" => if let Some(p) = &cx.project { out.push_str(&std::fs::read_to_string(p.join("log.tsv")).unwrap_or_default()); },
         "label" => {
             need(2, "label PACK WORDS")?;
             let mut l = index::labels();
             l.insert(a.words[0].clone(), a.words[1..].join(" ").replace(['\t', '\n'], " "));
             let t: String = l.iter().map(|(a, b)| format!("{a}\t{b}\n")).collect();
-            util::write_atomic(&home().join("labels.tsv"), t.as_bytes()).map_err(|e| e.to_string())?;
+            util::write_atomic(&cx.home.join("labels.tsv"), t.as_bytes()).map_err(|e| e.to_string())?;
             // the index takes the words at once, from what it already knows
-            if home().join("index.tsv").is_file() { rebuild()?; }
+            if cx.home.join("index.tsv").is_file() { rebuild()?; }
             let _ = writeln!(out, "{}: {}", a.words[0], a.words[1..].join(" "));
         }
         // rebuild index.bin from an index.tsv (used to test very large libraries without very large libraries)
         "rebuild" => { let _ = writeln!(out, "{} assets", rebuild()?); }
-        "where" => { let _ = writeln!(out, "{}", home().join("index.tsv").display()); }
+        "where" => { let _ = writeln!(out, "{}", cx.home.join("index.tsv").display()); }
         _ => return Err(format!("no command {cmd}; see afk help")),
     }
     Ok(0)
@@ -665,28 +669,25 @@ fn tile(r: &Rec, c: &Cache, side: usize, ppm: Option<f32>) -> Result<(art::Pic, 
 }
 /// Where a sheet goes: `-o`, else a new file in afk's own folder in the temp folder that nothing else has.
 /// `k` sheets: `-o FILE.png` gives FILE-1.png, FILE-2.png...
-fn sheet_files(a: &Args, k: usize) -> Result<Vec<PathBuf>, String> {
+fn sheet_files(a: &Args, cx: &Ctx, k: usize) -> Result<Vec<PathBuf>, String> {
     if let Some(o) = a.get("out") {
         let p = std::path::absolute(o).map_err(|e| format!("{o}: {e}"))?;
         if k == 1 { return Ok(vec![p]); }
         let (stem, ext) = (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or("png".into()));
         return Ok((1..=k).map(|i| p.with_file_name(format!("{stem}-{i}.{ext}"))).collect());
     }
-    let dir = std::env::temp_dir().join("afk-sheets");
-    let dir = std::path::absolute(&dir).unwrap_or(dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    sweep(&dir, std::time::SystemTime::now());
-    (0..k).map(|_| fresh(&dir)).collect()
+    let dir = &cx.sheets;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", cx.sheet_said(dir)))?;
+    sweep(dir, std::time::SystemTime::now(), cx.keep_secs);
+    (0..k).map(|_| if cx.sheet_url.is_some() { fresh_random(dir) } else { fresh(dir) }).collect()
 }
-/// Sheets kept this long in afk's own folder; older ones it made itself are deleted when a new one is made.
-const SHEET_HOURS: u64 = 24;
-/// Deletes afk's own sheets in `dir` older than a day. Never fails: a sheet left behind does no harm.
-fn sweep(dir: &Path, now: std::time::SystemTime) {
+/// Deletes afk's own sheets in `dir` older than `keep` seconds (a day on the command line). Never fails: a sheet left behind does no harm.
+fn sweep(dir: &Path, now: std::time::SystemTime, keep: u64) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if !(name.starts_with("afk-sheet-") && name.ends_with(".png")) { continue; }
-        let old = e.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).is_some_and(|d| d.as_secs() >= SHEET_HOURS * 3600);
+        let old = e.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).is_some_and(|d| d.as_secs() >= keep);
         if old { let _ = std::fs::remove_file(e.path()); }
     }
 }
@@ -701,6 +702,18 @@ fn fresh(dir: &Path) -> Result<PathBuf, String> {
         }
     }
     Err(format!("{}: no free name for a sheet; -o FILE.png", dir.display()))
+}
+/// A sheet's file named by random bytes, for sheets handed out by address.
+fn fresh_random(dir: &Path) -> Result<PathBuf, String> {
+    for _ in 0..8 {
+        let f = dir.join(format!("afk-sheet-{}.png", util::random_hex(16)?));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&f) {
+            Ok(_) => return Ok(f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("a sheet: {e}")),
+        }
+    }
+    Err("no free name for a sheet".into())
 }
 /// What a tile says it is called: the name, without the prefix every model of some packs has.
 fn short(r: &Rec) -> String {
@@ -720,9 +733,9 @@ fn tile_size(r: &Rec) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Legend { No, Names, Full }
 /// One result as an agent takes it: number, id, the file a game imports.
-fn path_line(i: usize, r: &Rec, to: Option<convert::To>) -> String {
+fn path_line(i: usize, r: &Rec, to: Option<convert::To>, cx: &Ctx) -> String {
     let (p, made) = for_engine(r, to);
-    format!("{}\t{:08x}\t{p}{}\n", i + 1, r.id, made.map(|m| format!("\t{m}")).unwrap_or_default())
+    format!("{}\t{:08x}\t{}{}\n", i + 1, r.id, cx.shown(&p), made.map(|m| format!("\t{m}")).unwrap_or_default())
 }
 /// The engine `--for` names, for pick and show.
 fn engine(s: &str) -> Result<convert::To, String> {
@@ -771,7 +784,7 @@ fn for_engine(r: &Rec, to: Option<convert::To>) -> (String, Option<String>) {
 /// `say` leads the line that names the file.
 /// `lines`: what is said of each picture, besides where the sheets are.
 /// `cols`: rows of exactly that many, on one sheet.
-fn draw(a: &Args, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &str, lines: Legend, cols: Option<usize>, out: &mut String) -> Result<(), String> {
+fn draw(a: &Args, cx: &Ctx, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &str, lines: Legend, cols: Option<usize>, out: &mut String) -> Result<(), String> {
     let (cell, pages) = match cols { Some(k) => art::rows(recs.len(), groups, cell(a)?, k), None => art::plan(recs.len(), groups, cell(a)?) };
     // to scale: one size of metre for every model, big enough for the largest and for a person
     let ppm = if a.on("to-scale") {
@@ -779,7 +792,7 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &st
         facts::solid::scale_for(&sizes, cell * 2)
     } else { None };
     let back = art::back(a.get("on").unwrap_or("auto"))?;
-    let files = sheet_files(a, pages.len())?;
+    let files = sheet_files(a, cx, pages.len())?;
     let c = textures(ix, recs, false);
     let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
     // reading large pictures takes memory, so only a few at a time
@@ -804,45 +817,46 @@ fn draw(a: &Args, ix: &Index, recs: &[Rec], groups: &[(usize, String)], say: &st
         for p in &pages { if let Some(t) = (p.start..p.end).find(|i| recs[*i].kind == "model" && tiles[*i].pic.is_some()) { if let Some(pic) = tiles[t].pic.as_mut() { facts::solid::person(pic, k); } } }
     }
     // every one is on a sheet, and each sheet says which numbers it holds
-    seen_log(recs);
+    seen_log(cx, recs);
     // where the sheets are leads the output, so a reader that keeps only the first lines still has it
     let mut head = String::new();
     for (p, file) in pages.iter().zip(&files) {
-        std::fs::write(file, art::encode(&art::sheet(&tiles[p.start..p.end], &p.groups, cell, p.cols, p.start + 1, &back))).map_err(|e| format!("{}: {e}", file.display()))?;
-        if pages.len() > 1 { let _ = writeln!(head, "{say} {}  {}-{}", file.display(), p.start + 1, p.end); } else { let _ = writeln!(head, "{say} {}", file.display()); }
+        std::fs::write(file, art::encode(&art::sheet(&tiles[p.start..p.end], &p.groups, cell, p.cols, p.start + 1, &back))).map_err(|e| format!("{}: {e}", cx.sheet_said(file)))?;
+        cx.drew.borrow_mut().push(file.clone());
+        if pages.len() > 1 { let _ = writeln!(head, "{say} {}  {}-{}", cx.sheet_said(file), p.start + 1, p.end); } else { let _ = writeln!(head, "{say} {}", cx.sheet_said(file)); }
     }
     if pages.len() > 1 { let _ = writeln!(head, "{} pictures on {} sheets", recs.len(), pages.len()); }
     out.insert_str(0, &head);
     Ok(())
 }
-fn seen_file() -> PathBuf { std::env::var_os("AFK_SEEN").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join("seen.tsv")) }
 fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 /// What a sheet drew, one line each, so `pick` can tell what was looked at. Never fails a sheet.
-fn seen_log(recs: &[Rec]) {
+fn seen_log(cx: &Ctx, recs: &[Rec]) {
     let t = now_secs();
     let buf: String = recs.iter().map(|r| format!("{t}\t{:08x}\t{}\n", r.id, r.pack.replace(['\t', '\n'], " "))).collect();
-    let f = seen_file();
+    let f = &cx.seen;
+    if let Some(d) = f.parent().filter(|d| !d.as_os_str().is_empty()) { let _ = std::fs::create_dir_all(d); }
     let _ = (|| -> std::io::Result<()> {
         use std::io::Write;
-        std::fs::OpenOptions::new().create(true).append(true).open(&f)?.write_all(buf.as_bytes())?;
+        std::fs::OpenOptions::new().create(true).append(true).open(f)?.write_all(buf.as_bytes())?;
         // past 40k lines (about a megabyte) keep the last 20k
-        if std::fs::metadata(&f)?.len() > 1_000_000 {
-            let text = std::fs::read_to_string(&f)?;
+        if std::fs::metadata(f)?.len() > 1_000_000 {
+            let text = std::fs::read_to_string(f)?;
             let n = text.lines().count();
             if n > 40_000 {
                 let keep: String = text.lines().skip(n - 20_000).map(|l| format!("{l}\n")).collect();
-                util::write_atomic(&f, keep.as_bytes())?;
+                util::write_atomic(f, keep.as_bytes())?;
             }
         }
         Ok(())
     })();
 }
 /// The last time each id was drawn within the window, and the pack it showed then.
-fn seen_recent() -> HashMap<String, (u64, String)> {
-    let hours: f64 = std::env::var("AFK_SEEN_HOURS").ok().and_then(|h| h.parse().ok()).unwrap_or(2.0);
+fn seen_recent(cx: &Ctx) -> HashMap<String, (u64, String)> {
+    let hours = cx.seen_hours;
     let now = now_secs();
     let mut m: HashMap<String, (u64, String)> = HashMap::new();
-    for l in std::fs::read_to_string(seen_file()).unwrap_or_default().lines() {
+    for l in std::fs::read_to_string(&cx.seen).unwrap_or_default().lines() {
         let mut c = l.splitn(3, '\t');
         let (Some(t), Some(id), Some(pack)) = (c.next().and_then(|t| t.parse::<u64>().ok()), c.next(), c.next()) else { continue };
         if (now.saturating_sub(t) as f64) >= hours * 3600.0 { continue; }
@@ -920,9 +934,9 @@ fn locomotion(ix: &Index) -> Option<String> {
     }
     count.into_iter().filter(|x| x.1.iter().all(|n| *n > 0)).max_by_key(|x| (x.1[0].min(x.1[1]), std::cmp::Reverse(x.0.clone()))).map(|x| x.0)
 }
-fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
-    let ix = Index::open()?;
-    let seen = seen_recent();
+fn pick_words(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
+    let ix = cx.index()?;
+    let seen = seen_recent(cx);
     let (mut bad, mut picks): (Vec<String>, Vec<(String, Rec)>) = (Vec::new(), Vec::new());
     let mut nones: Vec<String> = Vec::new();
     // a shell that does not split a variable hands every pair over as one word: split it here
@@ -933,7 +947,7 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
         if name.eq_ignore_ascii_case("none") && role != "-" { nones.push(role); continue; }
         match named(a, &ix, name) { Ok(r) => picks.push((role, ix.rec(r))), Err(e) => bad.push(format!("{w}: {e}")) }
     }
-    if !bad.is_empty() { for e in bad { eprintln!("afk: {e}"); } return Ok(1); }
+    if !bad.is_empty() { for e in bad { cx.say(&format!("afk: {e}\n")); } return Ok(1); }
     let mut picked = Vec::new();
     let mut unseen: Vec<&Rec> = Vec::new();
     for (role, r) in &picks {
@@ -947,35 +961,35 @@ fn pick_words(a: &Args, out: &mut String) -> Result<i32, String> {
         picked.push((role.clone(), r));
     }
     if !unseen.is_empty() {
-        for r in &unseen { eprintln!("afk: {:08x} {} ({}) has not been on a sheet you looked at", r.id, r.name, r.kind); }
-        eprintln!("look first: afk sheet {}", unseen.iter().map(|r| format!("{:08x}", r.id)).collect::<Vec<_>>().join(" "));
+        for r in &unseen { cx.say(&format!("afk: {:08x} {} ({}) has not been on a sheet you looked at\n", r.id, r.name, r.kind)); }
+        cx.say(&format!("look first: afk sheet {}\n", unseen.iter().map(|r| format!("{:08x}", r.id)).collect::<Vec<_>>().join(" ")));
         return Ok(1);
     }
     let to = a.get("for").map(engine).transpose()?;
     if a.on("json") {
-        let v: Vec<String> = picked.iter().map(|(role, r)| { let (p, made) = for_engine(r, to); format!("{{\"role\":{},\"id\":\"{:08x}\",\"kind\":{},\"pack\":{},\"path\":{}{}}}", json_str(role), r.id, json_str(&r.kind), json_str(&r.pack), json_str(&p), if to.is_some() { format!(",\"as_is\":{}", made.is_none()) } else { String::new() }) })
+        let v: Vec<String> = picked.iter().map(|(role, r)| { let (p, made) = for_engine(r, to); format!("{{\"role\":{},\"id\":\"{:08x}\",\"kind\":{},\"pack\":{},\"path\":{}{}}}", json_str(role), r.id, json_str(&r.kind), json_str(&r.pack), json_str(&cx.shown(&p)), if to.is_some() { format!(",\"as_is\":{}", made.is_none()) } else { String::new() }) })
             .chain(nones.iter().map(|role| format!("{{\"role\":{},\"id\":null}}", json_str(role)))).collect();
         let _ = writeln!(out, "[{}]", v.join(","));
     } else {
-        for (role, r) in &picked { let (p, made) = for_engine(r, to); let _ = writeln!(out, "{role}\t{:08x}\t{}\t{}\t{p}{}", r.id, r.kind, r.pack, made.map(|m| format!("\t{m}")).unwrap_or_default()); }
+        for (role, r) in &picked { let (p, made) = for_engine(r, to); let _ = writeln!(out, "{role}\t{:08x}\t{}\t{}\t{}{}", r.id, r.kind, r.pack, cx.shown(&p), made.map(|m| format!("\t{m}")).unwrap_or_default()); }
         for role in &nones { let _ = writeln!(out, "{role}\tnone"); }
     }
     if !a.on("json") {
-        for l in odd_ones(&ix, &picked) { eprintln!("{l}"); }
-        if let Some(l) = lacking(&ix, &picked, &nones) { eprintln!("{l}"); }
+        for l in odd_ones(&ix, &picked) { cx.say(&format!("{l}\n")); }
+        if let Some(l) = lacking(&ix, &picked, &nones) { cx.say(&format!("{l}\n")); }
     }
     let mut uniq = std::collections::HashSet::new();
     let recs: Vec<Rec> = picked.iter().filter(|(_, r)| uniq.insert(r.id)).map(|(_, r)| r.clone()).collect();
     if recs.iter().any(|r| PICTURED.contains(&r.kind.as_str()) || r.kind == "scene") {
         let mut s = String::new();
-        draw(a, &ix, &recs, &[], "sheet:", Legend::No, None, &mut s)?;
-        eprint!("{s}");
+        draw(a, cx, &ix, &recs, &[], "sheet:", Legend::No, None, &mut s)?;
+        cx.say(&s);
     }
     Ok(0)
 }
 /// A sheet of these, a question to a row or more: the same asset only once, from `--from`, as many as fit.
 const MOST_SHEETS: usize = 4;
-fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, say: &str, lines: Legend, out: &mut String) -> Result<(), String> {
+fn sheet_of(a: &Args, cx: &Ctx, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, say: &str, lines: Legend, out: &mut String) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     let labelled = asked_for.len() > 1;
     let mut flat: Vec<(usize, u32)> = Vec::new();
@@ -993,23 +1007,23 @@ fn sheet_of(a: &Args, ix: &Index, asked_for: Vec<(Option<String>, Vec<u32>)>, sa
     let recs: Vec<Rec> = flat.iter().take(fit).map(|(_, r)| asked(a, ix.rec(*r))).collect();
     if recs.is_empty() { return Err("nothing to show".into()); }
     if left > 0 { let _ = writeln!(out, "{left} more than fit on {MOST_SHEETS} sheets: --from {} for the next", from(a)? + fit + 1); }
-    draw(a, ix, &recs, &groups, say, lines, None, out)
+    draw(a, cx, ix, &recs, &groups, say, lines, None, out)
 }
 /// A person's width, height and depth, drawn beside models to scale.
 const PERSON: [f32; 3] = [0.5, 1.8, 0.3];
 /// The kinds a describer is shown a picture of.
 const PICTURED: [&str; 5] = ["model", "ui", "vfx", "texture", "material"];
-fn describe_cmd(a: &Args, out: &mut String) -> Result<i32, String> {
+fn describe_cmd(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
     let by = a.get("by").unwrap_or("default");
     match a.words.first().map(|s| s.as_str()).unwrap_or("help") {
         "help" => out.push_str(describe::HELP),
-        "todo" => { describe::check(by)?; todo(a, by, out)?; }
+        "todo" => { describe::check(by)?; todo(a, cx, by, out)?; }
         "add" => {
             describe::check(by)?;
             let src = a.words.get(1).ok_or("usage: afk describe add FILE.tsv|- --by NAME")?;
             let t = if src == "-" { let mut b = Vec::new(); std::io::Read::read_to_end(&mut std::io::stdin(), &mut b).map_err(|e| e.to_string())?; b } else { std::fs::read(src).map_err(|e| format!("{src}: {e}"))? };
             let t = String::from_utf8_lossy(&t);
-            let ix = Index::open()?;
+            let ix = cx.index()?;
             let _held = describe::lock(by)?;
             let mut all = describe::read(&String::from_utf8_lossy(&std::fs::read(describe::file(by)).unwrap_or_default()));
             let (mut stored, mut bad) = (0, 0);
@@ -1038,8 +1052,8 @@ fn describe_cmd(a: &Args, out: &mut String) -> Result<i32, String> {
     Ok(0)
 }
 /// The next assets with no words by `by`, one a design, by pack and name: a sheet of those with a picture, a line each.
-fn todo(a: &Args, by: &str, out: &mut String) -> Result<(), String> {
-    let ix = Index::open()?;
+fn todo(a: &Args, cx: &Ctx, by: &str, out: &mut String) -> Result<(), String> {
+    let ix = cx.index()?;
     let said = describe::open(&ix, by)?;
     let k = kind(a)?.and_then(|k| KINDS.iter().position(|x| *x == k)).map(|k| k as u32);
     let pack = in_packs(a, &ix)?.map(|x| x.0);
@@ -1058,7 +1072,7 @@ fn todo(a: &Args, by: &str, out: &mut String) -> Result<(), String> {
     let picked: Vec<Rec> = main.into_iter().skip(from(a)?).take(n).map(|x| x.3).collect();
     if picked.is_empty() { out.push_str("done\n"); return Ok(()); }
     let (seen, blind): (Vec<Rec>, Vec<Rec>) = picked.into_iter().partition(|r| PICTURED.contains(&r.kind.as_str()));
-    if !seen.is_empty() { draw(a, &ix, &seen, &[], "sheet:", Legend::No, None, out)?; }
+    if !seen.is_empty() { draw(a, cx, &ix, &seen, &[], "sheet:", Legend::No, None, out)?; }
     for (i, r) in seen.iter().chain(&blind).enumerate() {
         let facts = measured(r, false, ALL);
         let _ = writeln!(out, "{}\t{:08x}\t{}\t{}\t{}\t{}{}", i + 1, r.id, r.name, r.kind, r.pack, facts.trim_start(), if i >= seen.len() { " (no picture)" } else { "" });
@@ -1068,9 +1082,9 @@ fn todo(a: &Args, by: &str, out: &mut String) -> Result<(), String> {
 /// How many `--from` skips.
 fn from(a: &Args) -> Result<usize, String> { Ok(a.get("from").map(|s| s.parse::<usize>().ok().filter(|n| *n > 0).ok_or("--from takes a number from 1")).transpose()?.unwrap_or(1) - 1) }
 fn cell(a: &Args) -> Result<usize, String> { Ok(a.get("cell").map(|c| c.parse().ok().filter(|c| (48..=512).contains(c)).ok_or("--cell takes 48 to 512")).transpose()?.unwrap_or(160)) }
-fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
-    let ix = Index::open()?;
-    let mut f = filter(a, &ix)?;
+fn sheet(a: &Args, cx: &Ctx, out: &mut String) -> Result<(), String> {
+    let ix = cx.index()?;
+    let mut f = filter(a, cx, &ix)?;
     if f.kind.is_none() { f.kind = Some("ui".into()); }
     let n: usize = a.get("n").map(|s| s.parse().map_err(|_| format!("-n {s}: a number"))).transpose()?.unwrap_or(12);
     // a question to a group; ids one after another are one group
@@ -1084,7 +1098,7 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
         let mut r = ix.find(w, &f, n);
         // sprites are meant, unless none is it and something else is
         if !a.on("kind") && r.verdict != "strong" {
-            let o = ix.find(w, &Filter { kind: None, ..filter(a, &ix)? }, n);
+            let o = ix.find(w, &Filter { kind: None, ..filter(a, cx, &ix)? }, n);
             if r.hits.is_empty() || o.verdict == "strong" { r = o; }
         }
         if matches!(r.verdict, "none" | "near" | "fair") { let _ = writeln!(out, "nothing has every word of {w}; showing the closest"); }
@@ -1106,7 +1120,7 @@ fn sheet(a: &Args, out: &mut String) -> Result<(), String> {
             *rows = all;
         }
     }
-    sheet_of(a, &ix, groups, "sheet:", Legend::Full, out)
+    sheet_of(a, cx, &ix, groups, "sheet:", Legend::Full, out)
 }
 fn add(a: &Args, out: &mut String) -> Result<(), String> {
     let p = std::fs::canonicalize(&a.words[0]).map_err(|e| format!("{}: {e}", a.words[0]))?;
@@ -1168,7 +1182,7 @@ fn kinds(a: &Args) -> Result<u32, String> {
     let Some(k) = a.get("kind").filter(|k| k.contains(',')) else { return Ok(0) };
     k.split(',').filter(|x| !x.trim().is_empty()).try_fold(0u32, |m, x| { let k = one_kind(x)?; Ok(m | 1 << KINDS.iter().position(|y| *y == k).unwrap_or(0)) })
 }
-fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
+fn filter(a: &Args, cx: &Ctx, ix: &Index) -> Result<Filter, String> {
     let mut f = Filter { kind: kind(a)?, kinds: kinds(a)?, collider: a.on("collider"), in_game: a.on("in-game"), plain: a.on("plain"), pack: in_packs(a, ix)?.map(|x| x.0), near: near(a)?, ..Default::default() };
     if let Some(w) = a.get("with") {
         let l = kin::labels(w);
@@ -1177,7 +1191,7 @@ fn filter(a: &Args, ix: &Index) -> Result<Filter, String> {
     }
     if let Some(s) = a.get("size") { f.size = Some(range(s)?); }
     if let Some(t) = a.get("tris") { f.tris = Some(t.parse().map_err(|_| format!("tris {t}: a number"))?); }
-    if !a.on("all") { for id in project::rejected(project::find().as_deref()) { f.hide.extend(ix.by_id(&id)); } }
+    if !a.on("all") { for id in &cx.rejected { f.hide.extend(ix.by_id(id)); } }
     Ok(f)
 }
 
@@ -1227,9 +1241,9 @@ fn no_pack(words: &[String]) -> String {
 /// Questions split at commas: `"tent, campfire"` is two.
 fn questions(v: &[String]) -> Vec<String> { v.iter().flat_map(|w| w.split(',')).map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).collect() }
 fn none_of(ix: &Index, kind: &str) -> bool { (0..ix.n as u32).all(|r| KINDS[(ix.row(r).bits & 15) as usize] != kind) }
-fn find(a: &Args, out: &mut String) -> Result<i32, String> {
-    let ix = Index::open()?;
-    let f = filter(a, &ix)?;
+fn find(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
+    let ix = cx.index()?;
+    let f = filter(a, cx, &ix)?;
     let n: usize = a.get("n").map(|s| s.parse().map_err(|_| format!("-n {s}: a number"))).transpose()?.unwrap_or(5);
     // quoted parts are separate questions; a bare `find guard tower` is one
     let split = a.words.iter().any(|w| w.contains(' ')) || a.words.len() == 1;
@@ -1270,7 +1284,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
             let l = |v: &[String]| v.iter().map(|w| json_str(w)).collect::<Vec<_>>().join(",");
             let _ = write!(out, "{}{{\"question\":{},\"match\":{},\"designs\":{},\"unknown\":[{}],\"results\":[", if i > 0 { "," } else { "" }, json_str(q), json_str(r.verdict), r.designs, l(&r.unknown.iter().map(|u| u.0.clone()).collect::<Vec<_>>()));
             for (k, h) in r.hits.iter().enumerate() {
-                let mut j = json(&ix.rec(h.rec), Some(h.score));
+                let mut j = json(&ix.rec(h.rec), Some(h.score), cx);
                 j.pop();
                 if let Some(t) = ix.is(h.rec) { let _ = write!(j, ",\"is\":{}", json_str(t.text)); if let Some(l) = &t.like { let _ = write!(j, ",\"is_like\":{}", json_str(l)); } }
                 let _ = write!(out, "{}{j},\"lacks\":[{}],\"near\":{{{}}}}}", if k > 0 { "," } else { "" }, l(&h.lacks), h.near.iter().map(|(w, t)| format!("{}:{}", json_str(w), json_str(t))).collect::<Vec<_>>().join(","));
@@ -1333,7 +1347,7 @@ fn find(a: &Args, out: &mut String) -> Result<i32, String> {
     if a.on("sheet") && picked.iter().any(|p| !p.1.is_empty()) {
         // the list under the results says which number is which
         out.push('\n');
-        sheet_of(a, &ix, picked, "sheet:", Legend::Names, out)?;
+        sheet_of(a, cx, &ix, picked, "sheet:", Legend::Names, out)?;
     }
     if let Some(t) = theme { let _ = writeln!(out, "a theme? afk theme \"{t}\""); }
     Ok(if any { 0 } else { 1 })
@@ -1409,8 +1423,8 @@ fn split_flags(s: &str) -> Vec<String> {
 }
 
 /// The ids of what a query finds, in rank order, as `find` would show them (at most `depth`).
-fn ranked(a: &Args, ix: &Index, q: &str, depth: usize) -> Result<Vec<u32>, String> {
-    let f = filter(a, ix)?;
+fn ranked(a: &Args, cx: &Ctx, ix: &Index, q: &str, depth: usize) -> Result<Vec<u32>, String> {
+    let f = filter(a, cx, ix)?;
     // "like ID" asks what is like it, as afk like does
     if let Some(w) = q.strip_prefix("like ") {
         let r = named(a, ix, w.trim())?;
@@ -1430,7 +1444,7 @@ fn measure(found: &[u32], right: &[u32]) -> (f64, f64, f64, Option<usize>) {
     (hit, recall, first.map(|p| 1.0 / p as f64).unwrap_or(0.0), first)
 }
 
-fn score(a: &Args, out: &mut String) -> Result<i32, String> {
+fn score(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
     let t0 = std::time::Instant::now();
     let path = PathBuf::from(&a.words[0]);
     let text = String::from_utf8_lossy(&std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?).into_owned();
@@ -1450,7 +1464,7 @@ fn score(a: &Args, out: &mut String) -> Result<i32, String> {
         }
     }
     let have_base = !base.is_empty();
-    let ix = Index::open()?;
+    let ix = cx.index()?;
     let (mut gone, mut rows, mut lost): (Vec<String>, Vec<(String, String, f64, f64, f64)>, bool) = (Vec::new(), Vec::new(), false);
     let mut worse = false;
     let mut unscored = 0;
@@ -1475,7 +1489,7 @@ fn score(a: &Args, out: &mut String) -> Result<i32, String> {
         // a question with no right answer gives no hit to count: it is said, not scored
         if right.is_empty() { let _ = writeln!(out, "{q}{}  not scored: no right answer", if flags.is_empty() { String::new() } else { format!(" [{flags}]") }); unscored += 1; continue; }
         let qa = match Args::parse(split_flags(flags)) { Ok(x) => x, Err(e) => { bad(&e, out); continue; } };
-        let found = match ranked(&qa, &ix, q, depth) { Ok(f) => f, Err(e) => { bad(&e, out); continue; } };
+        let found = match ranked(&qa, cx, &ix, q, depth) { Ok(f) => f, Err(e) => { bad(&e, out); continue; } };
         let (h, r, rr, first) = measure(&found, &right);
         let label = if flags.is_empty() { q.to_string() } else { format!("{q} [{flags}]") };
         let at = first.map(|p| format!("first right at {p}")).unwrap_or_else(|| format!("none in the first {depth}"));
@@ -1647,10 +1661,10 @@ fn full(r: &Rec) -> Vec<String> {
     let root: HashMap<String, PathBuf> = index::sources().into_iter().map(|s| (s.name, s.path)).collect();
     r.paths.iter().map(|p| { let (s, rel) = r.at(p); root.get(s).map(|b| b.join(rel).display().to_string()).unwrap_or(p.clone()) }).collect()
 }
-fn json(r: &Rec, score: Option<f32>) -> String {
+fn json(r: &Rec, score: Option<f32>, cx: &Ctx) -> String {
     let f = &r.facts;
     let l = |v: Vec<&str>| v.iter().filter(|s| !s.is_empty()).map(|s| json_str(s)).collect::<Vec<_>>().join(",");
-    let paths = full(r);
+    let paths: Vec<String> = full(r).iter().map(|p| cx.shown(p)).collect();
     format!("{{\"id\":\"{:08x}\",\"kind\":{},\"name\":{},\"pack\":{},{}\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"colliders\":{},\"lods\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"tags\":[{}],\"parts\":[{}],\"beside\":[{}],\"related\":{{{}}},\"paths\":[{}]}}",
         r.id, json_str(&r.kind), json_str(&r.name), json_str(&r.pack), score.map(|s| format!("\"score\":{s:.2},")).unwrap_or_default(), f.size[0], f.size[1], f.size[2], f.tris,
         json_str(&f.colliders), f.lods, f.ms, f.px[0], f.px[1], r.variants, l(r.flags.split(' ').collect()), l(r.builds.split(' ').collect()), l(r.games.split(',').collect()),
@@ -1682,12 +1696,12 @@ fn wanted(a: &Args) -> Result<fit::Want, String> {
     if let Some(m) = a.get("within") { want.within = Some(m.parse().ok().filter(|m| *m > 0.0).ok_or("--within takes metres, such as 0.1")?); }
     Ok(want)
 }
-fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
+fn fit_collider(a: &Args, cx: &Ctx, out: &mut String) -> Result<(), String> {
     let want = wanted(a)?;
     let mut p = PathBuf::from(&a.words[0]);
     let mut scale = 1.0;
     if !p.is_file() {
-        let ix = Index::open()?;
+        let ix = cx.index()?;
         let r = ix.rec(one(&ix, &a.words[0])?);
         if r.has("x100?") { scale = 100.0; out.push_str("saved 100 times too small: fitted at the right size\n"); }
         if r.has("x0.01?") { scale = 0.01; out.push_str("saved 100 times too big: fitted at the right size\n"); }
@@ -1704,10 +1718,10 @@ fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
     if a.on("json") { out.clear(); let _ = writeln!(out, "{}", collider::json(&f)); } else { collider::text(&f, out); }
     Ok(())
 }
-fn show(ix: &Index, r: &Rec, as_json: bool, to: Option<convert::To>, out: &mut String) {
-    let engine = to.map(|t| (format!("{t:?}").to_lowercase(), read_by(r, t)));
+fn show(ix: &Index, r: &Rec, as_json: bool, to: Option<convert::To>, cx: &Ctx, out: &mut String) {
+    let engine = to.map(|t| (format!("{t:?}").to_lowercase(), read_by(r, t).map(|p| cx.shown(&p))));
     if as_json { 
-        let mut j = json(r, None);
+        let mut j = json(r, None, cx);
         if let Some((e, p)) = &engine { j.pop(); j += &format!(",\"for\":{{\"engine\":{},\"path\":{}}}}}", json_str(e), p.as_deref().map(json_str).unwrap_or("null".into())); }
         if let Some(t) = ix.is_of(r) { j.pop(); j += &format!(",\"is\":{}{}}}", json_str(t.text), t.like.as_ref().map(|l| format!(",\"is_like\":{}", json_str(l))).unwrap_or_default()); }
         if matches!(r.kind.as_str(), "ui" | "texture") { if let Some(s) = picture(r).and_then(|p| art::load(&p).ok()).and_then(|p| art::sprite(&p)) { j.pop(); j += &format!(",\"sprite\":{{{}}}}}", s.json()); } }
@@ -1727,7 +1741,7 @@ fn show(ix: &Index, r: &Rec, as_json: bool, to: Option<convert::To>, out: &mut S
     if r.has("unmeasured") { out.push_str("  unmeasured  its file could not be read for a size\n"); }
     if !r.also.is_empty() { let _ = writeln!(out, "  the same file is in: {}", r.also.replace(',', ", ")); }
     if !r.facts.textures.is_empty() { let _ = writeln!(out, "  textures: {}", r.facts.textures.replace(';', ", ")); }
-    for p in full(r) { let _ = writeln!(out, "  {p}"); }
+    for p in full(r) { let _ = writeln!(out, "  {}", cx.shown(&p)); }
     if let Some((e, p)) = &engine { let _ = writeln!(out, "  for {e}: {}", p.clone().unwrap_or_else(|| format!("nothing it reads as it is; afk get {:08x} DEST --for {e} makes one", r.id))); }
     if !r.facts.tags.is_empty() { let _ = writeln!(out, "  tags: {}", r.facts.tags); }
     if !r.facts.parts.is_empty() { let _ = writeln!(out, "  parts: {}", r.facts.parts.replace(';', ", ")); }
@@ -1777,10 +1791,10 @@ fn matching(words: &[String]) -> Vec<[String; 4]> {
         want.iter().all(|w| have.iter().any(|h| h.starts_with(w.as_str())))
     }).collect()
 }
-fn packs(a: &Args, out: &mut String) -> Result<(), String> {
+fn packs(a: &Args, cx: &Ctx, out: &mut String) -> Result<(), String> {
     // one pack named in full: what it holds
-    if let Some(w) = a.words.first().filter(|w| pack_table().iter().any(|p| p[0] == **w)) { return list(a, w, out); }
-    Index::open()?;
+    if let Some(w) = a.words.first().filter(|w| pack_table().iter().any(|p| p[0] == **w)) { return list(a, cx, w, out); }
+    cx.index()?;
     let mut m = matching(&a.words);
     // a kind of asset is asked for as often as a theme: the packs with most of it
     if let (true, [w]) = (m.is_empty(), &a.words[..]) {
@@ -1802,8 +1816,8 @@ fn packs(a: &Args, out: &mut String) -> Result<(), String> {
 /// No list is longer than this, or than as many lines of 80 letters.
 const LINES: usize = 150;
 /// A pack as a short catalogue: one line a folder, numbered variants folded into one entry.
-fn list(a: &Args, pack: &str, out: &mut String) -> Result<(), String> {
-    let ix = Index::open()?;
+fn list(a: &Args, cx: &Ctx, pack: &str, out: &mut String) -> Result<(), String> {
+    let ix = cx.index()?;
     let k = kind(a)?;
     let want: Vec<String> = a.words[1..].iter().flat_map(|w| util::words(w)).map(|w| singular(&w)).collect();
     let mut rows: Vec<u32> = ix.in_pack(pack).into_iter().collect();
