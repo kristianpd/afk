@@ -5,7 +5,8 @@ use crate::search::Index;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-pub struct Got { pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub missing: Vec<String>, pub rooted: bool, pub credit: String }
+/// `at` is where the asset's main file went, under the destination.
+pub struct Got { pub at: PathBuf, pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub missing: Vec<String>, pub rooted: bool, pub credit: String }
 
 pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) -> Result<Got, String> {
     let has = |p: &str, e: &str| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e));
@@ -57,6 +58,7 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
             }
         }
     }
+    let main_at = want.iter().find(|w| w.0 == full).map(|w| w.1.clone()).unwrap_or_else(|| name(&full));
     let e = |e: std::io::Error| e.to_string();
     let (mut copied, mut kept) = (Vec::new(), Vec::new());
     for (from, rel) in want {
@@ -67,7 +69,7 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
         std::fs::copy(&from, &to).map_err(|x| format!("{}: {x}", from.display()))?;
         copied.push(to);
     }
-    Ok(Got { copied, kept, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main) })
+    Ok(Got { at: main_at, copied, kept, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main) })
 }
 pub fn credit(r: &Rec, root: &Path, main: &str) -> String {
     let pack = pack_dir(root, main, &r.pack);
@@ -106,7 +108,7 @@ pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<
         std::fs::copy(&f, &at).map_err(|x| format!("{}: {x}", f.display()))?;
         copied.push(at);
     } }
-    Ok(Got { copied, kept, missing: missing.into_iter().collect(), rooted: false, credit: String::new() })
+    Ok(Got { at: PathBuf::new(), copied, kept, missing: missing.into_iter().collect(), rooted: false, credit: String::new() })
 }
 pub fn pack_dir(root: &Path, rel: &str, pack: &str) -> PathBuf {
     let mut d = root.to_path_buf();

@@ -46,14 +46,17 @@ pub fn migrate(src: &Path, dest: &Path, to: To, force: bool) -> Result<(Job, Str
     drop(temp);
     Ok((job, format!("from {from}: {say}\n")))
 }
-/// One prefab or scene of Unity's, and only what it leads to, for Godot.
-pub fn one(file: &Path, job: &mut Job) -> Result<(), String> {
+/// One prefab or scene of Unity's, and only what it leads to, for Godot. Gives the place its scene is written at.
+pub fn one(file: &Path, job: &mut Job) -> Result<String, String> {
     let root = godot::unity_root(file).ok_or("no .meta file beside it, so what it is made of cannot be found")?;
     let base = if root.join("Assets").is_dir() { root.join("Assets") } else { root.clone() };
+    let at = scene_at(&place(&file.strip_prefix(&base).map_err(|_| "outside its project")?.to_string_lossy().replace('\\', "/")));
     let mut c = Carry::new(&base, true, job);
     c.only = Some(file.to_path_buf());
-    c.all(&root).map(|_| ())
+    c.all(&root).map(|_| at)
 }
+/// The Godot scene a prefab or scene at this place becomes.
+fn scene_at(at: &str) -> String { format!("{}.tscn", at.rsplit_once('.').map_or(at, |x| x.0)) }
 /// Unpacks a package into a folder of its own in `into`. A file another pack there has at the same place, byte for byte,
 /// is the same file on disk. Gives how many files there are and how many of them are shared.
 pub fn keep(pkg: &Path, into: &Path, name: &str, force: bool) -> Result<(usize, usize), String> {
@@ -301,7 +304,7 @@ impl<'a> Carry<'a> {
                 _ => self.lost(if e.is_empty() { "files with no ending".into() } else { format!(".{e}") }),
             }
         }
-        for f in &scenes { let at = place(f); if let Some(g) = back.get(f) { self.scenes.insert(g.clone(), format!("{}.tscn", at.rsplit_once('.').map_or(at.as_str(), |x| x.0))); } }
+        for f in &scenes { if let Some(g) = back.get(f) { self.scenes.insert(g.clone(), scene_at(&place(f))); } }
         for f in scenes { if let Err(e) = self.scene(&f) { self.job.left.insert(format!("{f}: {e}")); } }
         // what is said of many is said once
         for set in [&mut self.job.near, &mut self.job.left] {
@@ -449,8 +452,7 @@ impl<'a> Carry<'a> {
         let mut w = Writer { c: self, ext: vec![], subs: vec![], text: String::new() };
         for n in &t.thing.nodes { w.node(n); }
         let (ext, subs, text) = (w.ext, w.subs, w.text);
-        let base = place(f);
-        let at = format!("{}.tscn", base.rsplit_once('.').map_or(base.as_str(), |x| x.0));
+        let at = scene_at(&place(f));
         let head: String = ext.iter().map(|(p, kind, id)| format!("[ext_resource type=\"{kind}\" path=\"{}\" id=\"{id}\"]\n", quoted(&self.job.res(p)))).collect();
         self.job.write(&at, format!("[gd_scene format=3]\n\n{head}\n{}{text}", subs.concat()).as_bytes())?;
         self.count(if self::ext(f) == "unity" { "scenes" } else { "prefabs" });
@@ -461,7 +463,14 @@ impl<'a> Carry<'a> {
         let kind = if convex { "hull" } else { "trimesh" };
         match m {
             Mesh::Loose(g, i) => { let l = self.project.loose(g)?; let at = format!("{}.{i}.{kind}.tres", self.loose.get(g)?); self.shaped(at, &l[*i].1.tris(), 1.0, convex).ok()? }
-            Mesh::Piece(g, i) => { let d = self.fbx.get(g).cloned()?; self.shaped(format!("{}.{kind}.tres", d.res[*i].trim_end_matches(".mesh.res")), &d.m.pieces[*i].tris, d.m.k, convex).ok()? }
+            Mesh::Piece(g, i) => {
+                let d = self.fbx.get(g).cloned()?;
+                // its points as Unity's mesh holds them, which is what the node is stood for
+                let (a, b) = (&d.m.pieces[*i].rest, &d.m.pieces[*i].held);
+                let moved = |m: &M, q: [f32; 3]| [0, 1, 2].map(|r| (m[r][0] * q[0] as f64 + m[r][1] * q[1] as f64 + m[r][2] * q[2] as f64 + m[r][3]) as f32);
+                let tris: Vec<[[f32; 3]; 3]> = d.m.pieces[*i].tris.iter().map(|t| t.map(|q| moved(a, moved(b, q)))).collect();
+                self.shaped(format!("{}.{kind}.tres", d.res[*i].trim_end_matches(".mesh.res")), &tris, d.m.k, convex).ok()?
+            }
             Mesh::Built(_) => None,
         }
     }

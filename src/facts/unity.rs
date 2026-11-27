@@ -250,6 +250,8 @@ impl Model {
         let k = self.k;
         if self.z_up { [[k, 0.0, 0.0, 0.0], [0.0, 0.0, -k, 0.0], [0.0, k, 0.0, 0.0]] } else { [[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0]] }
     }
+    /// What lies between a piece's mesh as Godot holds it and as Unity does.
+    pub fn lay(&self, i: usize) -> M { mul(&self.fix(), &self.pieces[i].rest) }
     /// The path of a piece below the model, as engines that show the file itself have it.
     pub fn at(&self, i: usize) -> String { self.pieces[i].at().iter().map(|x| node(x)).collect::<Vec<_>>().join("/") }
 }
@@ -480,7 +482,7 @@ impl<'a> Reader<'a> {
         let Some(x) = self.p.model(&m.guid) else { self.lost("meshes that are not in a model file of the project"); return None; };
         let Some(i) = x.piece(m.id) else { self.lost("meshes not found in their model"); return None };
         // Unity keeps a mesh about its pivot and stands its node there
-        let fix = mul(&x.fix(), &x.pieces[i].pivoted);
+        let fix = x.lay(i);
         Some((if is_id(&fix) { ID } else { fix }, Of::Piece(m.guid.clone(), i)))
     }
     fn solid(&mut self, comps: &[&Doc], path: &str) {
@@ -554,7 +556,7 @@ impl<'a> Reader<'a> {
         }
         let (name, path) = self.path(up, &name);
         if let (Some(m), Some(i)) = (&model, model.as_ref().and_then(|m| m.one())) {
-            let (fx, mesh) = (m.fix(), Of::Piece(src.clone(), i));
+            let (fx, mesh) = (m.lay(i), Of::Piece(src.clone(), i));
             if is_id(&fx) { self.put(&name, up, at.m(), on, Is::Mesh { mesh, mats }); }
             else { self.put(&name, up, at.m(), on, Is::Empty); let (n, _) = self.path(Some(&path), "Mesh"); self.put(&n, Some(&path), fx, true, Is::Mesh { mesh, mats }); }
         } else {
@@ -674,7 +676,7 @@ impl Sum<'_> {
                     self.tris(m, part.chunks_exact(3).map(|t| { let t = [t[0], t[2], t[1]]; (t.map(|i| q.pos[i as usize]), t.map(uv), mat) }));
                 }
             },
-            Of::Piece(g, i) => if let Some(x) = self.p.model(g) { let m = if x.z_up { mul(m, &UP) } else { *m }; self.piece(g, &x, *i, &m, mats); },
+            Of::Piece(g, i) => if let Some(x) = self.p.model(g) { let m = if x.z_up { mul(m, &UP) } else { *m }; self.piece(g, &x, *i, &mul(&m, &x.pieces[*i].held), mats); },
         }
     }
     fn first(&mut self, mats: &[Key]) -> usize { mats.first().and_then(|g| self.by_guid(g)).unwrap_or(usize::MAX) }

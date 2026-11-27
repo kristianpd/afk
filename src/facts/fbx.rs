@@ -349,11 +349,15 @@ impl Scene {
     }
 }
 
-/// The drawn triangles in metres, y up: one group a part, or one a bone for a skinned mesh.
-pub fn mesh(b: &[u8]) -> Result<Vec<(String, Vec<[[f64; 3]; 3]>)>, &'static str> {
+/// Triangles, by the part or bone they are of.
+pub type Parts = Vec<(String, Vec<[[f64; 3]; 3]>)>;
+/// A file's unit in metres.
+pub fn unit(b: &[u8]) -> Result<f64, &'static str> { scene(b).map(|s| s.unit) }
+/// The drawn triangles in metres, y up: one group a part, or one a bone for a skinned mesh. With them, the file's unit.
+pub fn mesh(b: &[u8]) -> Result<(Parts, f64), &'static str> {
     let s = scene(b)?;
     if s.inst.is_empty() { return Err("no mesh in file"); }
-    let mut out: Vec<(String, Vec<[[f64; 3]; 3]>)> = Vec::new();
+    let mut out = Parts::new();
     for (g, m) in s.draw() {
         let (geo, w) = (&s.geo[&g], s.place(m));
         let at = |vi: usize| {
@@ -379,7 +383,7 @@ pub fn mesh(b: &[u8]) -> Result<Vec<(String, Vec<[[f64; 3]; 3]>)>, &'static str>
         }
         out.extend(by);
     }
-    Ok(out)
+    Ok((out, s.unit))
 }
 /// Which limb each point of a skinned mesh belongs to: its heaviest bone, small bones counted with the one they hang from.
 fn limbs(s: &Scene, bones: &[Bone], n: usize) -> Vec<String> {
@@ -518,9 +522,12 @@ pub struct Piece { pub path: Vec<String>, pub bone: Option<usize>, pub rig: Opti
     pub faces: Vec<(usize, [[f32; 2]; 3])>, pub slots: Vec<usize>,
     /// Where it stands in the file, in metres, y up.
     pub place: M,
-    /// Its triangles as an engine that keeps no pivots holds its mesh: its own offset taken in, and moved so its pivot is its zero,
-    /// which the node is then stood at. In metres, as the file's axes are.
-    pub pivoted: M,
+    /// What Godot has already done to the mesh it holds: its own offset taken in, and moved so its pivot is its zero where it
+    /// turns and grows about the same one. In metres, as the file's axes are.
+    pub held: M,
+    /// What is left to do to that mesh to have the one an engine that keeps no pivots holds, whose zero is the point it turns
+    /// about, which the node is then stood at.
+    pub rest: M,
 }
 impl Piece {
     /// Where Godot puts it: what bones move lies in their skeleton, what hangs on one in a holder of its own name there.
@@ -568,9 +575,12 @@ pub fn pieces(b: &[u8]) -> Result<(Vec<Piece>, bool, f64), &'static str> {
         let scale = s.models.get(m).and_then(|x| x.1.get(b"Lcl Scaling".as_slice())).and_then(|v| v.get(..3)?.try_into().ok()).unwrap_or([1.0; 3]);
         let d = &s.models[m].1;
         let own = mul(&tr(v3(d, "GeometricTranslation", 0.0)), &mul(&rot(v3(d, "GeometricRotation", 0.0)), &sc(v3(d, "GeometricScaling", 1.0))));
-        let mut pivoted = mul(&tr(neg(v3(d, "RotationPivot", 0.0))), &own);
-        for r in &mut pivoted { r[3] *= s.unit; }
-        Piece { path, bone, rig, scale, mesh: geo.name.clone(), tris, faces, slots, place: w, pivoted, mats, skinned: s.skin.contains_key(g) }
+        let (turns, grows) = (v3(d, "RotationPivot", 0.0), v3(d, "ScalingPivot", 0.0));
+        let one = (0..3).map(|i| (turns[i] - grows[i]).abs()).sum::<f64>() <= 1e-3;
+        let (mut held, mut rest) = (own, tr(neg(turns)));
+        if one { held = mul(&rest, &own); rest = tr([0.0; 3]); }
+        for r in held.iter_mut().chain(&mut rest) { r[3] *= s.unit; }
+        Piece { path, bone, rig, scale, mesh: geo.name.clone(), tris, faces, slots, place: w, held, rest, mats, skinned: s.skin.contains_key(g) }
     }).collect();
     Ok((out, s.z_up, s.unit))
 }
@@ -658,7 +668,7 @@ mod tests {
             let told = |b: &[u8]| all(b).map(|(f, s, unit)| (format!("{f:?}"), s.tris.iter().map(|t| (t.p, t.uv, t.mat)).collect::<Vec<_>>(), s.mats.iter().map(|m| m.name.clone()).collect::<Vec<_>>(), s.nodes, s.joints, s.rigged, unit));
             assert_eq!(told(&t), told(&b));
             assert_eq!(mesh(&t), mesh(&b));
-            let held = |b: &[u8]| pieces(b).map(|x| x.0.into_iter().map(|p| (p.at(), p.mesh, p.mats, p.tris, p.faces, p.place, p.pivoted)).collect::<Vec<_>>());
+            let held = |b: &[u8]| pieces(b).map(|x| x.0.into_iter().map(|p| (p.at(), p.mesh, p.mats, p.tris, p.faces, p.place, p.held, p.rest)).collect::<Vec<_>>());
             assert_eq!(held(&t), held(&b));
             assert_eq!(take(&t).map(|t| (t.joints, t.frames)).ok(), take(&b).map(|t| (t.joints, t.frames)).ok());
         }
@@ -674,7 +684,7 @@ mod tests {
             "\tVideo: 8, \"Video::v\", \"Clip\" {\r\n\t\tContent: ,\r\n\"abc=\"\r\n, \"def=\"\r\n\t}\r\n}\r\n",
             "Connections:  {\r\n\t\r\n\t;Geometry::, Model::Wall\r\n\tC: \"OO\",5258072265343969762,7\r\n}\r\n");
         let m = mesh(t.as_bytes()).unwrap();
-        assert_eq!(m, [("Wall {a, b: c}".to_string(), vec![[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.5, 3.0]]])]);
+        assert_eq!(m, (vec![("Wall {a, b: c}".to_string(), vec![[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.5, 3.0]]])], 1.0));
         let short = t.replace("*9 {", "*12 {");
         assert!(mesh(short.as_bytes()).is_err(), "an array with fewer numbers than it says is not used");
         assert_eq!(mesh(b"; FBX 6.1.0 project file\nFBXHeaderExtension:  {\n\tFBXVersion: 6100\n}\n").err(), Some("text FBX 6, not measured"));

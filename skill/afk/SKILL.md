@@ -39,7 +39,10 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    again. `odd one out:` names a piece from another pack than the rest when theirs has its own of that name: look at
    theirs and swap unless yours is plainly better. `nothing picked for:` names what a scene needs that the set lacks (animation for a character, with the library's
    best walk-and-idle pack; sound; music): find them, or answer `ROLE=none` on purpose. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy.
-7. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs.
+7. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs. For Godot, add
+   `--collider` for what must collide: a model keeps its own collision shapes; one with none gets `NAME_body.tscn` (it
+   and a still body of fitted shapes): place the file its line names. The line says how close they are (`--fit tight`;
+   `--still` for ground and walls). Fitted shapes do not follow bones.
 
 A line says what choosing needs; `afk show ID` all of it. `-t`, `-c`, `--with broken|open|lit|...` filter and print
 theirs. Sheets get a new file (`-o FILE.png` to keep one). Do not pipe afk through head or grep: the lines are short and the first is the sheet.

@@ -110,6 +110,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
       --for godot   made ready for it: its own files as they are, else converted, and what was lost said
+      --for godot --collider: a model with no collision shapes of its own gets NAME_body.tscn beside it, holding it and
+          a still body of shapes fitted to it: place that one (--fit, --within, --max and --still as below)
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
       --related   with its other states and its parts (the wreck, the open lid, the wheels)
   afk learn FILE.unitypackage... [-p PACK]   read which picture each model of a pack wears, for models taken out of it without (the pack: its folder's name)
@@ -268,6 +270,7 @@ fn run(cmd: &str, a: &Args, out: &mut String) -> Result<i32, String> {
                 }
             }
             if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, out)?; return Ok(0); }
+            if a.on("collider") { return Err("--collider goes with --for godot".into()); }
             let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && r.kind == "ui");
             for (r, ..) in plain { get_one(a, &ix, &r, dest, out)?; }
             if !ready.is_empty() { get_ready(a, &ready, dest, out)?; }
@@ -399,6 +402,10 @@ fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Resu
 /// Copies made ready for an engine.
 fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, out: &mut String) -> Result<(), String> {
     use convert::To;
+    let collide = a.on("collider");
+    if collide && to != To::Godot { return Err("--collider goes with --for godot".into()); }
+    if collide && a.on("limbs") { return Err("--collider fits one still body; afk collider ID --limbs fits shapes bone by bone".into()); }
+    let want = wanted(a)?;
     let recs: Vec<Rec> = todo.iter().map(|t| t.0.clone()).collect();
     let cache = textures(ix, &recs);
     let mut job = convert::Job::new(to, dest, a.on("force"));
@@ -425,6 +432,8 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
         if !from.is_file() { return Err(format!("{} is gone; run afk index", from.display())); }
         credits_of.push(get::credit(r, &root, main));
         let ext = main.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let fits = collide && r.kind == "model";
+        if collide && !fits { job.left.insert(format!("{}: --collider is for models, and it is a {}", r.name, r.kind)); }
         let name = project::file(&r.name);
         let place = project::file(main.rsplit('/').next().unwrap_or(main));
         // what is this engine's own is copied with what it needs, byte for byte
@@ -437,19 +446,31 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
             if g.rooted && !dest.join("project.godot").exists() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is the project's root"); }
             job.wrote.extend(g.copied);
             job.kept.extend(g.kept);
+            if fits { collided(a, want, &mut job, r, &from, &g.at.to_string_lossy().replace('\\', "/"), 1.0, &cache, out)?; }
             continue;
         }
         match r.kind.as_str() {
-            "model" | "scene" | "vfx" if to == To::Godot && matches!(ext.as_str(), "prefab" | "unity") => migrate::one(&from, &mut job).map_err(e)?,
+            "model" | "scene" | "vfx" if to == To::Godot && matches!(ext.as_str(), "prefab" | "unity") => {
+                let at = migrate::one(&from, &mut job).map_err(e)?;
+                if fits { collided(a, want, &mut job, r, &from, &at, 1.0, &cache, out)?; }
+            }
             "model" | "scene" | "anim" | "vfx" if matches!(ext.as_str(), "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab") => {
+                // Godot reads an FBX at its own unit; what Unity's import settings add is put in Godot's
+                let unity = if to == To::Godot && ext == "fbx" && meta { std::fs::read(&from).ok().and_then(|b| facts::fbx::unit(&b).ok()).map_or(1.0, |u| facts::import_scale(&from, u)) } else { 1.0 };
+                let unity = if (unity - 1.0).abs() < 1e-4 { 1.0 } else { unity };
+                if unity != 1.0 { let _ = writeln!(out, "{}: x{unity} in its import settings, as its Unity import settings size it; the file is as it was", r.name); }
+                let mut real = 1.0;
                 let fit = real::fit(&r.name, r.facts.size).filter(|_| r.kind == "model");
                 if let Some(x) = &fit {
                     let long = r.facts.size.iter().copied().fold(0.0, f32::max);
-                    if a.on("real-size") && to == To::Godot { job.scale = real::said(x.scale).parse().ok(); let _ = writeln!(out, "{}: x{} in its import settings ({:.1} m, {}); the file is as it was", r.name, real::said(x.scale), long, x.line().split(':').next().unwrap_or("")); }
+                    if a.on("real-size") && to == To::Godot { real = real::said(x.scale).parse().unwrap_or(1.0); let _ = writeln!(out, "{}: x{} in its import settings ({:.1} m, {}); the file is as it was", r.name, real::said(x.scale), long, x.line().split(':').next().unwrap_or("")); }
                     else { let _ = writeln!(out, "{}: {long:.1} m, {}{}", r.name, x.line(), if to == To::Godot { "; --real-size puts that in its import settings" } else { "" }); }
                 }
-                job.model(&from, &name, &r.pack, &cache).map_err(e)?;
+                job.scale = Some(unity * real).filter(|s| *s != 1.0);
+                let at = job.model(&from, &name, &r.pack, &cache).map_err(e)?;
                 job.scale = None;
+                // the triangles a model file is fitted by are already sized as Unity sizes them
+                if fits { collided(a, want, &mut job, r, &from, &at, real, &cache, out)?; }
                 if let Some(l) = pack_pictures(ix, r) { let _ = writeln!(out, "{l}"); }
                 if !r.facts.colliders.is_empty() && (matches!(ext.as_str(), "tscn" | "prefab") || to == To::Gltf) { job.left.insert(format!("{}: its collision shapes; afk collider {:08x} fits new ones", r.name, r.id)); }
             }
@@ -479,6 +500,37 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
     out.push_str(&job.report());
     for c in &credits_of { credit(a, dest, c)?; }
     let _ = writeln!(out, "credit {}", credits(a, dest).display());
+    Ok(())
+}
+/// What `--collider` adds to a model made ready for Godot: nothing where it has collision shapes of its own, else a scene
+/// beside it holding it and a still body of shapes fitted to what is drawn. `at` is what was written for `from`, and
+/// `scale` what its import settings add to the size the library gives it.
+fn collided(a: &Args, want: fit::Want, job: &mut convert::Job, r: &Rec, from: &Path, at: &str, scale: f32, cache: &Cache, out: &mut String) -> Result<(), String> {
+    // what was not carried is said in the report
+    if !job.dest.join(at).is_file() { return Ok(()); }
+    let e = |x: String| format!("{}: {x}", r.name);
+    let ext = from.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let own = match ext.as_str() {
+        "prefab" | "unity" => facts::unity::whole(from, cache).map_err(e)?.0.colliders,
+        "tscn" => facts::godot::read(from, cache).map_err(e)?.colliders,
+        _ => String::new(),
+    };
+    if !own.is_empty() { let _ = writeln!(out, "{}: its own collision shapes ({own}), kept; place {}", r.name, job.res(at)); return Ok(()); }
+    let parts = match ext.as_str() {
+        "prefab" | "unity" | "tscn" => facts::solid(from, cache).map(|s| vec![(String::new(), s.tris.iter().map(|t| t.p.map(|p| p.map(f64::from))).collect())]),
+        _ => collider::load(from),
+    };
+    let fitted = parts.ok().and_then(|mut v| { collider::scaled(&mut v, scale as f64); collider::of(v, want, false, a.on("still")) });
+    let Some(f) = fitted else { job.left.insert(format!("{}: nothing drawn that shapes can be fitted to", r.name)); return Ok(()) };
+    if !r.facts.colliders.is_empty() { job.near.insert(format!("{}: its collision shapes ({}) are not made by Godot from this file, so new ones are fitted", r.name, r.facts.colliders)); }
+    let to = format!("{}_body.tscn", at.rsplit_once('.').map_or(at, |x| x.0));
+    let stem = to.rsplit('/').next().unwrap_or(&to).trim_end_matches("_body.tscn");
+    // a mesh file Godot brings in as a mesh and not a scene, unless its import settings say otherwise
+    let mesh = ext == "obj" && !job.dest.join(format!("{at}.import")).is_file();
+    let t = collider::around(stem, &job.res(at), mesh, &f);
+    job.write(&to, t.as_bytes())?;
+    let rigged = if r.facts.tags.split(' ').any(|t| t == "rigged") { "; they stand still and do not follow its bones" } else { "" };
+    let _ = writeln!(out, "{}: fitted {}{rigged}; place {}", r.name, collider::close(&f), job.res(&to));
     Ok(())
 }
 /// When a model wears no picture that was found, the pictures of its pack named like it (`Cow_Texture` for
@@ -1615,10 +1667,15 @@ fn one(ix: &Index, id: &str) -> Result<u32, String> {
         ref many => Err(format!("{id} could be:\n{}", many.iter().take(20).map(|r| line(&ix.rec(*r), BRIEF)).collect::<Vec<_>>().join("\n"))),
     }
 }
-fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
+/// How close the shapes asked for are to be.
+fn wanted(a: &Args) -> Result<fit::Want, String> {
     let mut want = match a.get("fit").unwrap_or("normal") { "loose" => fit::Want::LOOSE, "normal" => fit::Want::NORMAL, "tight" => fit::Want::TIGHT, o => return Err(format!("--fit {o}: loose, normal or tight")) };
     if let Some(m) = a.get("max") { want.max = m.parse().ok().filter(|m| (1..=256).contains(m)).ok_or("--max takes a number from 1 to 256")?; }
     if let Some(m) = a.get("within") { want.within = Some(m.parse().ok().filter(|m| *m > 0.0).ok_or("--within takes metres, such as 0.1")?); }
+    Ok(want)
+}
+fn fit_collider(a: &Args, out: &mut String) -> Result<(), String> {
+    let want = wanted(a)?;
     let mut p = PathBuf::from(&a.words[0]);
     let mut scale = 1.0;
     if !p.is_file() {

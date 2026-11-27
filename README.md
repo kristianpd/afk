@@ -204,10 +204,10 @@ mattered little; afk took fewer calls than file tools.
 | `afk pick ROLE=ID...` | the answer: role, id, kind, pack and real path of each, one sheet of the set; `--for godot\|unity\|unreal` prints the file that engine reads as it is (its own scene or prefab, else a model file it reads), wherever the library keeps it, or says that `afk get ID DEST --for ENGINE` makes one; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
 | `afk packs [WORDS]` / `afk packs PACK` | the packs; what one named in full holds, variants folded, and the 8 packs nearest its look (`goes with:`) |
 | `afk sheet ID\|"QUESTION"...` | numbered pictures: `--on dark\|light\|check`, `--cell`, `--variants`, `--to-scale`, `-p PACK` |
-| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for godot` (other engines experimental); `--real-size` scales a model several times off its real thing (a cow saved half a metre long) in its import settings |
+| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for godot` (other engines experimental); `--real-size` scales a model several times off its real thing (a cow saved half a metre long) in its import settings; `--for godot --collider` gives a model with no collision shapes a body of fitted ones |
 | `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |
 | `afk learn FILE.unitypackage` | which picture each model of a pack wears |
-| `afk collider ID` | fit simple collision shapes; `--json` or `--godot FILE.tscn` |
+| `afk collider ID` | fit simple collision shapes to an FBX, glTF or OBJ; `--json` or `--godot FILE.tscn` |
 | `afk describe todo\|add\|help` | words from a describer of your choice |
 | `afk reject`, `unreject`, `want`, `log` | per game: what was turned down and wanted, in `.afk/log.tsv` |
 | `afk remove`, `sources`, `label`, `where` | manage folders, label packs, print the index path |

@@ -99,6 +99,21 @@ pub fn pivoted() -> Vec<u8> {
         Nd("Connections", vec![], [(10, 1), (11, 2), (2, 1)].iter().map(|(a, z)| Nd("C", vec![V::S("OO"), V::L(*a), V::L(*z)], vec![])).collect()),
     ], true, true)
 }
+/// One box of a metre made two metres along x, its node at zero, turning about its own middle; with `grows`, growing
+/// about that point too.
+#[allow(dead_code)]
+pub fn stood(grows: bool) -> Vec<u8> {
+    let mut v = Vec::new();
+    for i in 0..8 { v.extend([if i & 1 > 0 { 300.0 } else { 200.0 }, if i & 2 > 0 { 100.0 } else { 0.0 }, if i & 4 > 0 { 100.0 } else { 0.0 }]); }
+    let mut ix = Vec::new();
+    for q in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] { ix.extend([q[0], q[1], q[2], -q[3] - 1]); }
+    let pivots = ["RotationPivot", "ScalingPivot"].iter().take(if grows { 2 } else { 1 }).map(|n| p(n, vec![V::D(250.0), V::D(50.0), V::D(50.0)])).collect();
+    file(&[
+        Nd("Objects", vec![], vec![Nd("Geometry", vec![V::L(10), V::S("g"), V::S("Mesh")], vec![Nd("Vertices", vec![V::Ds(v)], vec![]), Nd("PolygonVertexIndex", vec![V::Is(ix)], vec![])]),
+            Nd("Model", vec![V::L(1), V::S("Lid"), V::S("Mesh")], vec![Nd("Properties70", vec![], pivots)])]),
+        Nd("Connections", vec![], [(10, 1), (1, 0)].iter().map(|(a, z)| Nd("C", vec![V::S("OO"), V::L(*a), V::L(*z)], vec![])).collect()),
+    ], true, true)
+}
 /// A body that two bones move, under a node of its own; a hat on the upper bone with a plume on it, and a post that hangs on none.
 pub fn man() -> Vec<u8> {
     let geo = |id: i64| Nd("Geometry", vec![V::L(id), V::S("g"), V::S("Mesh")], vec![Nd("Vertices", vec![V::Ds(vec![0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 100.0, 0.0])], vec![]), Nd("PolygonVertexIndex", vec![V::Is(vec![0, 1, -3])], vec![])]);

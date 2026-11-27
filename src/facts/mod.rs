@@ -118,13 +118,18 @@ pub fn solid(path: &Path, c: &godot::Cache) -> Result<solid::Solid, String> {
         _ => Err("no triangles can be read from it".into()),
     }
 }
-/// A model file as Unity brings it in, when its import settings beside it make it larger or smaller than its unit says.
-fn imported(path: &Path, unit: f64, f: Facts, s: &mut solid::Solid) -> Facts {
+/// How much larger or smaller the Unity import settings beside a model file make it than its own unit says: 1 with none.
+pub fn import_scale(path: &Path, unit: f64) -> f32 {
     let mut meta = path.as_os_str().to_owned();
     meta.push(".meta");
-    let Some(t) = std::fs::metadata(&meta).ok().filter(|m| m.len() < 4 << 20).and_then(|_| std::fs::read(&meta).ok()) else { return f };
+    let Some(t) = std::fs::metadata(&meta).ok().filter(|m| m.len() < 4 << 20).and_then(|_| std::fs::read(&meta).ok()) else { return 1.0 };
     let k = unity::Note::new(&String::from_utf8_lossy(&t)).scale(unit) as f32;
-    if k == 1.0 || !k.is_finite() { return f; }
+    if k.is_finite() && k > 0.0 { k } else { 1.0 }
+}
+/// A model file as Unity brings it in.
+fn imported(path: &Path, unit: f64, f: Facts, s: &mut solid::Solid) -> Facts {
+    let k = import_scale(path, unit);
+    if k == 1.0 { return f; }
     for p in s.tris.iter_mut().flat_map(|t| t.p.iter_mut()) { for x in p.iter_mut() { *x *= k; } }
     Facts { size: f.size.map(|x| x * k), ..f }
 }

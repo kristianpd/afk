@@ -390,6 +390,107 @@ fn colliders_are_fitted_and_written() {
     assert!(b.ok(&["collider", id]).contains("box  at"));
 }
 
+/// Every file under a folder.
+fn walk(d: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(d).into_iter().flatten().flatten().flat_map(|e| if e.path().is_dir() { walk(&e.path()) } else { vec![e.path()] }).collect()
+}
+/// The size and place of every box in a scene `--collider` wrote.
+fn boxes(s: &str) -> Vec<([f32; 3], [f32; 3])> {
+    let three = |l: &str| { let v: Vec<f32> = l.split_once('(').unwrap().1.trim_end_matches(')').split(", ").map(|x| x.parse().unwrap()).collect(); [v[v.len() - 3], v[v.len() - 2], v[v.len() - 1]].map(|x| (x * 100.0).round() / 100.0) };
+    let sizes = s.lines().filter(|l| l.starts_with("size = Vector3(")).map(three);
+    sizes.zip(s.split("parent=\"Body\"]\n").skip(1).map(|n| three(n.lines().next().unwrap()))).collect()
+}
+
+#[test]
+fn get_for_godot_can_add_a_body_of_fitted_shapes() {
+    let b = Box_::new("body");
+    let mut o = String::from("o top\n");
+    for (k, (c, h)) in [([0.0, 1.0, 0.0], [1.0, 0.05, 0.6]), ([-0.9, 0.48, 0.0], [0.05, 0.48, 0.5])].into_iter().enumerate() {
+        for i in 0..8 { let s = |b: i32| if i >> b & 1 == 1 { 1.0 } else { -1.0 }; o += &format!("v {} {} {}\n", c[0] + s(0) * h[0], c[1] + s(1) * h[1], c[2] + s(2) * h[2]); }
+        for q in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] { o += &format!("f {} {} {} {}\n", q[0] + 1 + k * 8, q[1] + 1 + k * 8, q[2] + 1 + k * 8, q[3] + 1 + k * 8); }
+    }
+    b.put("lib/models/shed-pack/Models/Bench_01.obj", o.as_bytes());
+    // saved at a hundredth of its size, which its Unity import settings put right; it brings a collision mesh Godot does not make
+    b.put("lib/models/shed-pack/Models/Block_01.fbx", &fixture::cube(50.0, 100.0, 100.0, 1.0, true, true));
+    b.put("lib/models/shed-pack/Models/Block_01.fbx.meta", b"guid: 12121212121212121212121212121212\nModelImporter:\n  globalScale: 100\n  useFileScale: 1\n");
+    for (g, p, c, n) in unity_project() { b.put(&format!("lib/models/kit/{p}"), &c); b.put(&format!("lib/models/kit/{p}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n{n}").as_bytes()); }
+    b.put("lib/audio/noise-pack/rifle_shot_far.wav", &fixture::wav_bytes(300));
+    b.put("game/project.godot", b"config_version=5\n");
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let read = |p: &str| std::fs::read_to_string(b.dir.join("game").join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+
+    let bench = b.id("bench");
+    let o = b.ok(&["get", &bench, "a", "--for", "godot", "--collider", "--fit", "tight"]);
+    assert!(o.contains("Bench_01: fitted 2 shapes, 95% within ") && o.contains("place res://a/Bench_01_body.tscn"), "{o}");
+    let s = read("a/Bench_01_body.tscn");
+    // Godot brings an OBJ in as a mesh, so the scene shows it with a node of its own
+    assert!(s.contains("[ext_resource type=\"ArrayMesh\" path=\"res://a/Bench_01.obj\" id=\"model\"]") && s.contains("[node name=\"Model\" type=\"MeshInstance3D\" parent=\".\"]\nmesh = ExtResource(\"model\")") && s.contains("[node name=\"Body\" type=\"StaticBody3D\" parent=\".\"]"), "{s}");
+    assert!(boxes(&s).iter().any(|x| x.0 == [2.0, 0.1, 1.2] && x.1 == [0.0, 1.0, 0.0]), "{s}");
+    std::fs::write(b.dir.join("game/a/Bench_01_body.tscn"), "mine").unwrap();
+    b.ok(&["get", &bench, "a", "--for", "godot", "--collider"]);
+    assert_eq!(read("a/Bench_01_body.tscn"), "mine", "what is there is kept");
+    b.ok(&["get", &bench, "still", "--for", "godot", "--collider", "--still", "--max", "1"]);
+    assert!(read("still/Bench_01_body.tscn").contains("ConcavePolygonShape3D"), "one shape is not close, so its own triangles");
+
+    let block = b.id("block");
+    let o = b.ok(&["get", &block, "b", "--for", "godot", "--collider"]);
+    assert!(o.contains("Block_01: x100 in its import settings") && o.contains("Block_01: its collision shapes (1 mesh) are not made by Godot from this file, so new ones are fitted"), "{o}");
+    assert!(read("b/Block_01.fbx.import").contains("nodes/root_scale=100"), "the model comes in as large as the library says");
+    let s = read("b/Block_01_body.tscn");
+    assert!(s.contains("[node name=\"Model\" parent=\".\" instance=ExtResource(\"model\")]"), "{s}");
+    // one box as large as the model is once Godot scales it: the cube is 1 x 1 x 1 m before
+    assert_eq!(boxes(&s).iter().map(|x| x.0).collect::<Vec<_>>(), [[100.0, 100.0, 100.0]], "{s}");
+    assert!(b.ok(&["collider", &block]).contains("size 100,100,100"), "the size the index says, not the file's own");
+
+    // what has shapes of its own keeps them
+    let hut = b.id("hut");
+    let o = b.ok(&["get", &hut, "c", "--for", "godot", "--collider"]);
+    assert!(o.contains("its own collision shapes (1 box), kept; place res://c/"), "{o}");
+    assert!(!walk(&b.dir.join("game/c")).iter().any(|p| p.to_string_lossy().ends_with("_body.tscn")), "{o}");
+
+    let o = b.ok(&["get", &b.id("rifle"), "d", "--for", "godot", "--collider"]);
+    assert!(o.contains("--collider is for models, and it is a sound"), "{o}");
+    for bad in [&["--collider"][..], &["--for", "unity", "--collider"], &["--for", "godot", "--collider", "--limbs"]] {
+        let (c, o) = b.afk(&[&["get", &bench, "e"][..], bad].concat());
+        assert!(c == 2 && o.contains("--collider"), "{bad:?}: {o}");
+    }
+}
+
+/// A mesh that turns about a point away from where it was made lies about that point once a prefab stands it, whether
+/// Godot moved it there already (it does when the mesh grows about the same point) or the scene has to.
+#[test]
+fn a_prefab_stands_a_pivoted_mesh_once() {
+    for grows in [true, false] {
+        let b = Box_::new("pivot");
+        let fbx = "a1".repeat(16);
+        let put = |rel: &str, c: &[u8], g: &str, note: &str| { b.put(&format!("lib/models/kit/Assets/{rel}"), c); b.put(&format!("lib/models/kit/Assets/{rel}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n{note}").as_bytes()); };
+        put("Models/Lid.fbx", &fixture::stood(grows), &fbx, "ModelImporter:\n  fileIDToRecycleName:\n    4300000: Lid\n");
+        let own = format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: Shut\n  m_IsActive: 1\n--- !u!4 &2\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_Father: {{fileID: 0}}\n--- !u!33 &3\nMeshFilter:\n  m_GameObject: {{fileID: 1}}\n  m_Mesh: {{fileID: 4300000, guid: {fbx}, type: 3}}\n--- !u!23 &4\nMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Enabled: 1\n  m_Materials: []\n");
+        put("Prefabs/Shut.prefab", own.as_bytes(), &"b2".repeat(16), "");
+        let hard = own.replace("m_Name: Shut", "m_Name: Hard") + &format!("--- !u!64 &5\nMeshCollider:\n  m_GameObject: {{fileID: 1}}\n  m_IsTrigger: 0\n  m_Convex: 1\n  m_Mesh: {{fileID: 4300000, guid: {fbx}, type: 3}}\n");
+        put("Prefabs/Hard.prefab", hard.as_bytes(), &"c3".repeat(16), "");
+        let held = format!("%YAML 1.1\n--- !u!1001 &100100000\nPrefabInstance:\n  m_Modification:\n    m_TransformParent: {{fileID: 0}}\n    m_Modifications:\n    - target: {{fileID: -8679921383154817045, guid: {fbx}, type: 3}}\n      propertyPath: m_Name\n      value: Ajar\n      objectReference: {{fileID: 0}}\n  m_SourcePrefab: {{fileID: 100100000, guid: {fbx}, type: 3}}\n");
+        put("Prefabs/Ajar.prefab", held.as_bytes(), &"d4".repeat(16), "");
+        b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+        b.ok(&["index"]);
+        let read = |p: &str| std::fs::read_to_string(b.dir.join("game").join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+        for name in ["Shut", "Ajar"] {
+            b.ok(&["get", name, "got", "--for", "godot", "--collider"]);
+            let scene = read(&format!("got/Prefabs/{name}.tscn"));
+            // Godot's mesh is already about the point when it also grows about it
+            assert_eq!(scene.contains("transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5, -0.5, -0.5)"), !grows, "{grows} {name}: {scene}");
+            assert_eq!(scene.contains("transform = "), !grows, "{grows} {name}: {scene}");
+            let body = read(&format!("got/Prefabs/{name}_body.tscn"));
+            assert_eq!(boxes(&body), [([1.0, 1.0, 1.0], [0.0, 0.0, 0.0])], "{grows} {name}: {body}");
+        }
+        b.ok(&["get", "Hard", "got", "--for", "godot"]);
+        let hull = std::fs::read_to_string(walk(&b.dir.join("game/got")).into_iter().find(|p| p.to_string_lossy().ends_with(".hull.tres")).unwrap()).unwrap();
+        let points: Vec<f32> = hull.split_once("PackedVector3Array(").unwrap().1.split(')').next().unwrap().split(", ").map(|x| x.parse().unwrap()).collect();
+        assert!(points.iter().all(|x| (x.abs() - 0.5).abs() < 1e-4), "{grows}: a mesh collider lies about the point too: {hull}");
+    }
+}
+
 #[test]
 fn sheets_show_sprites_and_get_makes_them_ready() {
     let b = Box_::new("sheet");
