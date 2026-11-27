@@ -4,8 +4,8 @@ use std::path::Path;
 pub type Px = [u8; 4];
 #[derive(Clone)]
 pub struct Pic { pub w: usize, pub h: usize, pub px: Vec<Px> }
-const SIDE: usize = 16384;
-const AREA: usize = 64 << 20;
+pub const SIDE: usize = 16384;
+pub const AREA: usize = 64 << 20;
 
 impl Pic {
     pub fn new(w: usize, h: usize, c: Px) -> Pic { Pic { w, h, px: vec![c; w * h] } }

@@ -743,6 +743,25 @@ fn a_unity_project_is_carried_to_godot() {
     }
     assert!(!b.dir.join("u/new").exists());
 }
+#[test]
+fn a_material_at_the_top_wearing_a_tiff_is_carried_to_godot_with_a_png() {
+    let b = Box_::new("tiff");
+    let mat = |skin: &str| format!("%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Top\n  m_SavedProperties:\n    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {{fileID: 2800000, guid: {skin}, type: 3}}\n");
+    let (skin, torn) = ("ab".repeat(16), "cd".repeat(16));
+    for (g, p, c) in [(&skin, "Skin.tif", fixture::tiff(4, 2, |x, y| [x as u8 * 60, y as u8 * 200, 9, 255 - x as u8])), (&torn, "Torn.tif", b"II*\0torn".to_vec()), (&"12".repeat(16), "Top.mat", mat(&skin).into_bytes()), (&"34".repeat(16), "Under.mat", mat(&torn).into_bytes())] {
+        b.put(&format!("u/Assets/{p}"), &c);
+        b.put(&format!("u/Assets/{p}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n").as_bytes());
+    }
+    let o = b.ok(&["migrate", "../u", "../out", "--to", "godot"]);
+    let read = |p: &str| std::fs::read(b.dir.join("out").join(p)).unwrap_or_else(|e| panic!("{p}: {e}\n{o}"));
+    let top = String::from_utf8(read("Top.tres")).unwrap();
+    assert!(top.contains("path=\"res://Skin.png\""), "{top}");
+    assert!(read("Skin.png").starts_with(b"\x89PNG") && !b.dir.join("out/Skin.tif").exists());
+    assert!(o.contains("TIFF and PSD pictures: written as PNG"), "{o}");
+    // one that cannot be read is said, and nothing is made of it
+    assert!(o.contains("Torn.tif: a kind of picture Godot does not read, and no PNG could be made of this one"), "{o}");
+    assert!(!b.dir.join("out/Torn.png").exists() && !b.dir.join("out/Torn.tif").exists());
+}
 /// The same project with its prefab, a material and its scene saved as binary, by one version of the format.
 fn binary_project(version: u32) -> Vec<(&'static str, &'static str, Vec<u8>, &'static str)> {
     use fixture::Y;

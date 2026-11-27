@@ -192,6 +192,20 @@ pub fn tga(w: u32, h: u32, at: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     for y in (0..h).rev() { for x in 0..w { let c = at(x, y); o.extend([c[2], c[1], c[0], c[3]]); } }
     o
 }
+/// The same picture as a TIFF that is not packed: eight bits of colour and alpha, from the top.
+pub fn tiff(w: u32, h: u32, at: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let mut o = b"II*\0\0\0\0\0".to_vec();
+    for y in 0..h { for x in 0..w { o.extend(at(x, y)); } }
+    let (n, depths) = (w * h * 4, o.len() as u32);
+    for _ in 0..4 { o.extend(8u16.to_le_bytes()); }
+    let dir = o.len() as u32;
+    o[4..8].copy_from_slice(&dir.to_le_bytes());
+    let tags: [(u16, u16, u32, u32); 8] = [(256, 4, 1, w), (257, 4, 1, h), (258, 3, 4, depths), (259, 3, 1, 1), (262, 3, 1, 2), (273, 4, 1, 8), (277, 3, 1, 4), (279, 4, 1, n)];
+    o.extend((tags.len() as u16).to_le_bytes());
+    for (id, kind, count, v) in tags { o.extend(id.to_le_bytes()); o.extend(kind.to_le_bytes()); o.extend(count.to_le_bytes()); o.extend(v.to_le_bytes()); }
+    o.extend([0; 4]);
+    o
+}
 /// A white frame with nothing inside it.
 pub fn frame_png(w: u32, h: u32, edge: u32) -> Vec<u8> {
     png(w, h, |x, y| [255, 255, 255, if x < edge || y < edge || x >= w - edge || y >= h - edge { 255 } else { 0 }])

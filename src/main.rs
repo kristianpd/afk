@@ -4,6 +4,7 @@ mod collider;
 mod convert;
 mod describe;
 mod migrate;
+mod photo;
 mod dir;
 mod exts;
 #[cfg(test)]

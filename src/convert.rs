@@ -1,6 +1,7 @@
 //! Assets made ready for an engine. What the engine reads itself is copied as it is; the rest is made from the
 //! original when asked for, and what could not be carried over is said. The library is only ever read.
 use crate::art::{self, Pic};
+use crate::photo;
 use crate::facts::godot::Cache;
 use crate::facts::mat::{self, fl, Alpha, Mat, Slot};
 use crate::facts::solid::{Solid, Tri};
@@ -38,7 +39,7 @@ impl Src {
     fn key(&self) -> String { match self { Src::File(p) => p.to_string_lossy().into_owned(), Src::Held(b, n) => format!("{n}#{}", b.len()) } }
     fn name(&self) -> String { match self { Src::File(p) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(), Src::Held(_, n) => n.clone() } }
     fn bytes(&self) -> Option<Vec<u8>> { match self { Src::File(p) => std::fs::read(p).ok(), Src::Held(b, _) => Some(b.clone()) } }
-    fn pic(&self) -> Option<Pic> { match self { Src::File(p) => art::load(p).ok(), Src::Held(b, _) => art::decode(b) } }
+    fn pic(&self) -> Option<Pic> { match self { Src::File(p) => photo::load(p), Src::Held(b, _) => art::decode(b) } }
 }
 pub type Find<'a> = dyn Fn(&str) -> Option<Src> + 'a;
 
@@ -114,18 +115,22 @@ impl Job {
         if let Some(at) = self.put.get(&key) { return Ok(Some(at.clone())); }
         let name = s.name();
         let flip = self.to == To::Unreal && role == "normal";
-        if !self.reads(&name, "picture") { self.left.insert(format!("{name}: a kind of picture {:?} does not read", self.to)); return Ok(None); }
+        let reads = self.reads(&name, "picture");
+        // what the engine does not read is given as a PNG, where afk can read it
+        if !reads && !photo::is(&name) { self.left.insert(format!("{name}: a kind of picture {:?} does not read", self.to)); return Ok(None); }
         let dir = self.textures.clone();
         let mut at = None;
-        if flip {
+        if flip || !reads {
             match s.pic() {
                 Some(p) => {
-                    let p = art::remade(p, None, true, true).0;
-                    let t = self.free(&dir, &format!("{}_dx.png", stem(&name)), &key);
+                    let p = if flip { art::remade(p, None, true, true).0 } else { p };
+                    let t = self.free(&dir, &format!("{}{}.png", stem(&name), if flip { "_dx" } else { "" }), &key);
                     self.write(&t, &art::encode(&p))?;
-                    self.exact.insert("normal maps: green flipped for Unreal".into());
+                    if flip { self.exact.insert("normal maps: green flipped for Unreal".into()); }
+                    if !reads { self.near.insert("TIFF and PSD pictures: written as PNG, 8 bits a colour".into()); }
                     at = Some(t);
                 }
+                None if !reads => { self.left.insert(format!("{name}: a kind of picture {:?} does not read, and no PNG could be made of this one", self.to)); return Ok(None); }
                 None => { self.near.insert(format!("{name}: its green could not be flipped; turn on Flip Green Channel in Unreal")); }
             }
         }
@@ -238,10 +243,12 @@ impl Job {
         };
         let ext = self.to.surface();
         let dir = self.materials.clone();
-        let mut name = format!("{dir}/{}.{ext}", file(&m.name));
+        // beside what it dresses, which may be at the top of DEST
+        let place = |n: String| if dir.is_empty() { n } else { format!("{dir}/{n}") };
+        let mut name = place(format!("{}.{ext}", file(&m.name)));
         // two models may mean different things by one name
         let other = |p: &Path| std::fs::read(p).is_ok_and(|b| b != text.as_bytes());
-        if other(&self.dest.join(&name)) && !(self.force && !self.wrote.contains(&self.dest.join(&name))) { name = format!("{dir}/{}_{}.{ext}", file(stem), file(&m.name)); }
+        if other(&self.dest.join(&name)) && !(self.force && !self.wrote.contains(&self.dest.join(&name))) { name = place(format!("{}_{}.{ext}", file(stem), file(&m.name))); }
         self.write(&name, text.as_bytes())?;
         self.meta(&name, "NativeFormatImporter:\n  externalObjects: {}\n  mainObjectFileID: 2100000\n")?;
         Ok(Some(name))
@@ -481,7 +488,7 @@ pub fn find_of(from: &Path, pack: &str, t: &str, c: &Cache) -> Option<Src> {
         let (n, dir) = (t.rsplit(['/', '\\']).next()?, from.parent()?);
         let n = stem(n);
         let up = dir.parent()?;
-        [dir.to_path_buf(), dir.join("Textures"), up.join("Textures"), up.to_path_buf()].iter().find_map(|d| ["png", "tga", "jpg"].iter().map(|e| d.join(format!("{n}.{e}"))).find(|p| p.is_file()))
+        [dir.to_path_buf(), dir.join("Textures"), up.join("Textures"), up.to_path_buf()].iter().find_map(|d| ["png", "tga", "jpg", "tif", "psd"].iter().map(|e| d.join(format!("{n}.{e}"))).find(|p| p.is_file()))
     }).map(Src::File)
 }
 fn yaml(s: &str) -> String { if s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-' | '.')) && !s.is_empty() && !s.starts_with([' ', '-']) { s.into() } else { format!("'{}'", s.replace('\'', "''").replace(['\n', '\r'], " ")) } }
