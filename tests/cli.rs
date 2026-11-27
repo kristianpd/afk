@@ -1617,8 +1617,23 @@ fn interfaces_and_effects_are_drawn_flat() {
     let off = fx.replace("m_Enabled: 1", "m_Enabled: 0");
     put("Prefabs/FX/FX_Hidden_01.prefab", off.replace("FX_Flame_01", "FX_Hidden_01").as_bytes(), &g('7'));
     put("Prefabs/FX/FX_Bare_01.prefab", off.replace("FX_Flame_01", "FX_Bare_01").replace(&g('e'), &g('0')).as_bytes(), &g('6'));
+    // screen pieces with nothing to draw, or that a demo folder holds; a demo level with a screen piece in it is a scene
+    let bare = format!("%YAML 1.1\n{}{}", go(1, "Label"), rect(2, 1, 0, "x: 0.5, y: 0.5", "x: 100, y: 20"));
+    put("Prefabs/Menu_Label_01.prefab", bare.as_bytes(), &g('5'));
+    put("Demo/Prefabs/Menu_Popup_01.prefab", ui.as_bytes(), &g('4'));
+    put("Demo/Prefabs/Menu_Title_01.prefab", bare.as_bytes(), &g('3'));
+    let level = format!("%YAML 1.1\n{}--- !u!4 &20\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_Father: {{fileID: 0}}\n{}{}", go(1, "Level"), go(11, "Hud"), rect(12, 11, 20, "x: 1, y: 1", "x: 10, y: 10"));
+    put("Demo/Harbour_Level_01.prefab", level.as_bytes(), &g('2'));
     b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
     b.ok(&["index"]);
+    for (n, k) in [("Menu_Label_01", "ui"), ("Menu_Popup_01", "ui"), ("Menu_Title_01", "ui"), ("Harbour_Level_01", "scene")] {
+        let o = b.ok(&["show", n]);
+        assert!(o.lines().next().unwrap_or("").split_whitespace().any(|w| w == k), "{n} {k}: {o}");
+    }
+    assert!(b.ok(&["show", "Menu_Popup_01"]).contains("200x100px"));
+    // got for Godot, a screen piece brings its pictures
+    let o = b.ok(&["get", "Menu_Popup_01", "got", "--for", "godot"]);
+    assert!(o.contains("White.png") && o.contains("Blue.png") && o.contains("user interface"), "{o}");
     let o = b.ok(&["show", "Menu_Panel_01"]);
     assert!(o.contains("200x100px"), "{o}");
     let o = b.ok(&["show", "Menu_Panel_01", "--json"]);

@@ -450,7 +450,8 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
             continue;
         }
         match r.kind.as_str() {
-            "model" | "scene" | "vfx" if to == To::Godot && matches!(ext.as_str(), "prefab" | "unity") => {
+            // a screen piece kept as a prefab brings the pictures and sounds it uses; its layout is said to be left behind
+            "model" | "scene" | "vfx" | "ui" if to == To::Godot && matches!(ext.as_str(), "prefab" | "unity") => {
                 let at = migrate::one(&from, &mut job).map_err(e)?;
                 if fits { collided(a, want, &mut job, r, &from, &at, 1.0, &cache, out)?; }
             }

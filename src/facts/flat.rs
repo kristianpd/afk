@@ -467,6 +467,14 @@ pub fn picture(path: &Path, c: &Cache, side: usize) -> Result<(Pic, Is), String>
     if t.els.iter().any(|e| e.rect.is_some()) { if let Some((q, s, n)) = interface(&t, &p, c, side, false).or_else(|| interface(&t, &p, c, side, true)) { return Ok((q, Is::Interface(s, n))); } }
     Err("nothing in it is drawn flat".into())
 }
+/// What is said of a prefab that is a screen piece through and through (everything it holds at its top is laid out by
+/// rectangles), drawn flat or not: one with only text in it, or only places to hold things, is one too.
+pub fn screen(path: &Path, c: &Cache) -> Option<Facts> {
+    let p = c.project(path)?;
+    let t = tree(&p, path, &mut vec![])?;
+    if t.roots.is_empty() || !t.roots.iter().all(|r| t.els[*r].rect.is_some()) { return None; }
+    Some(facts(path, c).ok().filter(|f| f.tags.starts_with("interface")).unwrap_or_else(|| Facts { tags: "interface".into(), ..Default::default() }))
+}
 /// Colour words of a picture.
 fn colours(q: &Pic) -> Vec<&'static str> {
     let l = look::look(q);

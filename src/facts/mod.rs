@@ -55,18 +55,23 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 4, "png" | "tga" => 5, "jpg" | "jpeg" => 1, "anim" => 2, "glb" | "gltf" | "obj" => 5, "fbx" => 8, "tscn" => 7, "prefab" => 7, "unity" => 3, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 4, "png" | "tga" => 5, "jpg" | "jpeg" => 1, "anim" => 2, "glb" | "gltf" | "obj" => 5, "fbx" => 8, "tscn" => 7, "prefab" => 8, "unity" => 3, _ => 0 } }
 /// Whether what an older reader measured must be measured again. A reader that learnt to say more of only some files
 /// leaves the others as they were: an FBX that draws nothing and has takes or is in text, a picture with import
-/// settings beside it (`meta`), a Unity file saved as binary.
+/// settings beside it (`meta`), a Unity file saved as binary, a prefab that may be a screen piece (nothing drawn of it,
+/// or read only as a scene).
 pub fn stale(ext: &str, f: &Facts, meta: bool) -> bool {
     if f.ver >= ver(ext) { return false; }
     // FBX in its text form was not read before FBX 8
     let text = f.err.starts_with("text FBX");
     // nor were Unity files saved as binary, before these
     let binary = f.err.contains("saved as binary");
+    // nor was a screen piece with nothing to draw, or one a demo folder holds, said to be one
+    let screen = f.err.contains("user interface") || f.err.is_empty() && f.tags.is_empty() && f.tris == 0 && f.size == [0.0; 3];
     match (ext, f.ver) {
-        ("prefab", 6) | ("unity", 2) | ("anim", 1) => binary,
+        ("prefab", 7) => screen,
+        ("prefab", 6) => binary || screen,
+        ("unity", 2) | ("anim", 1) => binary,
         ("mat", 3) => f.err == "not a Unity material",
         ("fbx", 7) => text,
         ("fbx", 6) => text || (f.tris == 0 && f.ms > 0 && f.print.is_empty() && f.err.is_empty()),
@@ -285,12 +290,14 @@ pub fn read(path: &Path, ext: &str, pack: &str, what: &str, cache: &godot::Cache
         }
         "unity" | "prefab" if what == "scene" => {
             if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 64 << 20 { return Err("too big a scene".into()); }
+            // a demo folder holds screen pieces beside its scenes
+            if let Some(f) = (ext == "prefab").then(|| flat::screen(path, cache)).flatten() { return Ok(f); }
             Ok(Facts { parts: godot::beside(&unity::placed(path, cache)?).unwrap_or_default(), ..Default::default() })
         }
         // what draws nothing in three dimensions may be drawn flat
         // what holds particle systems and nothing else to see is an effect, whether or not it can be drawn flat
         "prefab" => unity::whole(path, cache).map(|(f, mut s)| shaped(path, f, &mut s, pack, cache)).or_else(|e| flat::facts(path, cache).or_else(|_| {
-            if e.starts_with("nothing in it can be seen: particle systems") { Ok(Facts { tags: "effect".into(), ..Default::default() }) } else { Err(e) }
+            if e.starts_with("nothing in it can be seen: particle systems") { Ok(Facts { tags: "effect".into(), ..Default::default() }) } else { flat::screen(path, cache).ok_or(e) }
         })),
         "anim" => unity::clip(path),
         "tscn" => godot::read(path, cache).map(|f| match solid(path, cache) { Ok(mut s) => shaped(path, f, &mut s, pack, cache), _ => f }),
@@ -436,13 +443,24 @@ mod tests {
     /// What was left unread because it was saved as binary is read again; what was read is left.
     #[test]
     fn what_was_saved_as_binary_is_read_again() {
-        let said = |ver: u32, err: &str| Facts { ver, err: err.into(), ..Default::default() };
+        let said = |ver: u32, err: &str| Facts { ver, err: err.into(), tris: if err.is_empty() { 4 } else { 0 }, ..Default::default() };
         for (ext, ver, err) in [("prefab", 6, "saved as binary"), ("prefab", 6, "nothing in it can be seen: held prefabs: saved as binary"), ("unity", 2, "saved as binary"), ("anim", 1, "saved as binary (set Asset Serialization to Force Text in Unity)"), ("mat", 3, "not a Unity material")] {
             assert!(stale(ext, &said(ver, err), false), "{ext}");
             assert!(!stale(ext, &said(ver, ""), false), "{ext} that was read");
             assert!(!stale(ext, &said(super::ver(ext), err), false), "{ext} the new reader cannot read either");
             assert!(stale(ext, &said(ver - 1, ""), false), "{ext} older still");
         }
+    }
+    /// A prefab that may be a screen piece is read again: one with nothing drawn of it, and one only read as a scene.
+    #[test]
+    fn what_may_be_a_screen_piece_is_read_again() {
+        let said = |ver: u32, err: &str, tris: u32, tags: &str| Facts { ver, err: err.into(), tris, tags: tags.into(), ..Default::default() };
+        for ver in [6, 7] {
+            for f in [said(ver, "user interface", 0, ""), said(ver, "nothing in it can be seen: user interface", 0, ""), said(ver, "", 0, "")] { assert!(stale("prefab", &f, false), "{f:?}"); }
+            for f in [said(ver, "", 4, ""), said(ver, "", 0, "interface red"), said(ver, "nothing in it can be seen", 0, ""), said(super::ver("prefab"), "user interface", 0, "")] { assert!(!stale("prefab", &f, false), "{f:?}"); }
+        }
+        // a scene file is not a prefab
+        assert!(!stale("unity", &said(super::ver("unity"), "", 0, ""), false));
     }
     /// A Unity clip says how long it is, whether it loops and whether it moves a person; a damaged binary one says it cannot be read.
     #[test]

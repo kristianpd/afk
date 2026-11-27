@@ -635,7 +635,7 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
         // so is a model file that draws nothing and has takes an animation, and a picture brought in as a sprite a sprite
         let tagged = |t: &str| facts.tags.split(' ').any(|x| x == t);
         let kind: &str = match (g.kind, facts.tags.split(' ').next()) {
-            ("model", Some("interface")) => "ui",
+            ("model" | "scene", Some("interface")) => "ui",
             ("model", Some("effect")) => "vfx",
             ("model", _) if facts.tris == 0 && facts.ms > 0 && paths.iter().any(|f| ext(&f.rel).is_some_and(|e| e.eq_ignore_ascii_case("fbx"))) => "anim",
             ("texture", _) if tagged("sprite") => "ui",
