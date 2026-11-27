@@ -156,6 +156,24 @@ fn what_is_missing_is_said() {
 }
 
 #[test]
+fn three_letters_that_only_start_a_word_are_not_that_word() {
+    let b = Box_::new("short-word");
+    b.library();
+    for (i, n) in ["warning_horn", "battle_horn", "gunshot_close", "running_loop", "oiled_hinge"].iter().enumerate() {
+        b.put(&format!("lib/audio/noise-pack/{n}.wav"), &fixture::wav_bytes(1000 + i as u32));
+    }
+    b.ok(&["index"]);
+    let o = b.afk(&["find", "war horn"]).1;
+    assert!(o.starts_with("# war horn: nothing has every word itself; near:") && o.contains("warning_horn") && o.contains("(no war)") && !o.contains("warning for war"), "a warning is no war: {o}");
+    assert!(o.lines().any(|l| l.contains("battle_horn") && l.contains("(battle for war)")) && o.find("battle_horn") < o.find("warning_horn"), "a battle horn is the war horn asked for: {o}");
+    // the rest is a word of its own, or an ending of this one
+    for (q, name) in [("gun", "gunshot_close"), ("run", "running_loop"), ("oil", "oiled_hinge")] {
+        let o = b.ok(&["find", q]);
+        assert!(o.lines().any(|l| l.contains(name) && l.contains(&format!("for {q})"))), "{q}: {o}");
+    }
+}
+
+#[test]
 fn packs_are_named_or_said_to_be_missing() {
     let b = Box_::new("packs");
     b.library();

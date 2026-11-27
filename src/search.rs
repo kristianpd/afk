@@ -769,12 +769,23 @@ fn alike<T: Terms>(t: &T, w: &str, groups: &HashMap<String, Vec<String>>, plain:
     if w.len() >= 3 {
         let mut i = t.first_at(w.as_bytes());
         while i < t.count() && t.name(i).starts_with(w.as_bytes()) {
-            let extra = t.name(i).len() - w.len();
-            if extra > 0 { put(i, if extra <= 3 { 0.75 } else { 0.6 }, true); }
+            let rest = &t.name(i)[w.len()..];
+            // three letters start too many words (war, warning) for one to stand for them unless it goes on as one
+            let close = if w.len() < 4 && !goes_on(t, w.as_bytes(), rest) { STARTS } else if rest.len() <= 3 { 0.75 } else { 0.6 };
+            if !rest.is_empty() { put(i, close, true); }
             i += 1;
         }
     }
     m
+}
+/// How close a word is to a short one it merely starts with: it counts a little and is not taken to have the word.
+const STARTS: f32 = 0.5;
+/// Whether what follows a word in a longer one makes an ending of it (running, bedding, guns) or is a word of the
+/// list (gunshot).
+fn goes_on<T: Terms>(t: &T, w: &[u8], rest: &[u8]) -> bool {
+    matches!(rest, b"s" | b"es" | b"er" | b"ed" | b"ing")
+        || rest.first() == w.last() && matches!(rest.get(1..), Some(b"ed" | b"ing"))
+        || rest.len() >= 3 && std::str::from_utf8(rest).is_ok_and(|r| t.find(r).is_some())
 }
 
 pub fn keep(row: &Row, f: &Filter, kind: Option<u32>) -> bool {

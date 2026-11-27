@@ -32,7 +32,7 @@ pub const GROUPS: &[&str] = &[
     "medkit firstaid medical", "knife blade dagger", "sword blade", "grenade frag", "mine landmine", "bomb explosive", "missile rocket",
     "launcher rpg bazooka", "turret sentry gun", "cannon artillery howitzer", "mortar artillery", "ammo ammunition bullet magazine", "shield armor",
     "coin gold money", "gem jewel crystal", "gear cog settings", "close exit cancel", "confirm accept ok", "skull death", "badge rank medal emblem",
-    "hit impact", "shot fire gunshot", "walk stroll", "crouch sneak", "idle stand", "jump leap", "fall drop", "die death dead", "attack strike swing",
+    "war battle", "hit impact", "shot fire gunshot", "walk stroll", "crouch sneak", "idle stand", "jump leap", "fall drop", "die death dead", "attack strike swing",
     "engine motor", "wind breeze", "rain storm", "fire flame", "smoke fog", "water sea ocean", "river stream", "snow ice", "sand desert dune",
     "monster creature", "zombie undead", "robot mech droid", "spaceship starship", "castle fortress keep", "church chapel", "grave tombstone gravestone",
     "farm barn", "cow cattle", "dog hound", "bird crow", "computer pc terminal console", "screen monitor display tv", "cover sandbag barrier",
