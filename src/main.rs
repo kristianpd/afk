@@ -848,35 +848,39 @@ fn seen_recent() -> HashMap<String, (u64, String)> {
     m
 }
 /// `afk pick ROLE=ID...`: the answer, only of what was looked at.
-/// The kinds a set's look is made of, where a piece from another pack stands out.
-const LOOKS: [&str; 3] = ["model", "scene", "vfx"];
-/// A set's pack: the one most of its pieces come from, when at least this many do.
-const SET_MIN: usize = 3;
+/// The sets a look is judged in, where a piece from another pack stands out: the kinds in each, and how many pieces of
+/// one pack make it the set's. What stands in the world is one set; what lies on the screen over it is another.
+const SETS: [(&[&str], usize); 2] = [(&["model", "scene", "vfx"], 3), (&["ui"], 2)];
+/// Words of a screen piece's role that say only that it is one.
+const SCREEN: [&str; 4] = ["ui", "hud", "icon", "sprite"];
 /// Each piece of a set from another pack than most, when the set's pack has its own of that name: which, to look at.
+/// A set's pack is the one most of its pieces come from, when it holds at least half of them and enough.
 fn odd_ones(ix: &Index, picked: &[(String, Rec)]) -> Vec<String> {
-    let looks: Vec<&(String, Rec)> = picked.iter().filter(|(_, r)| LOOKS.contains(&r.kind.as_str())).collect();
-    let mut count: HashMap<&str, usize> = HashMap::new();
-    for (_, r) in &looks { *count.entry(r.pack.as_str()).or_default() += 1; }
-    let Some((main, n)) = count.into_iter().max_by_key(|x| (x.1, std::cmp::Reverse(x.0))) else { return vec![] };
-    if n < SET_MIN || n * 2 < looks.len() { return vec![]; }
     let groups = search::groups();
     let mut out = Vec::new();
-    for (role, r) in looks.iter().filter(|(_, r)| r.pack != main) {
-        let ws: Vec<String> = util::words(role).into_iter().map(|w| singular(&w)).filter(|w| !words::STOP.contains(&w.as_str())).collect();
-        // every word of the role, or failing that its last (a wall sconce is a sconce)
-        let mut own: Vec<(bool, u32)> = Vec::new();
-        for ask in [ws.clone(), ws.last().cloned().into_iter().collect()] {
-            if ask.is_empty() || !own.is_empty() { continue; }
-            let held: Vec<search::Held> = ask.iter().map(|w| ix.held_by(w, &groups, false)).collect();
-            for (&row, &named) in &held[0].rows {
-                if ix.head(row).3 != main || KINDS[(ix.row(row).bits & 15) as usize] != r.kind || !held[1..].iter().all(|h| h.rows.contains_key(&row)) { continue; }
-                own.push((!named, row));
+    for (kinds, least) in SETS {
+        let set: Vec<&(String, Rec)> = picked.iter().filter(|(_, r)| kinds.contains(&r.kind.as_str())).collect();
+        let mut count: HashMap<&str, usize> = HashMap::new();
+        for (_, r) in &set { *count.entry(r.pack.as_str()).or_default() += 1; }
+        let Some((main, n)) = count.into_iter().max_by_key(|x| (x.1, std::cmp::Reverse(x.0))) else { continue };
+        if n < least || n * 2 < set.len() { continue; }
+        for (role, r) in set.iter().filter(|(_, r)| r.pack != main) {
+            let ws: Vec<String> = util::words(role).into_iter().map(|w| singular(&w)).filter(|w| !words::STOP.contains(&w.as_str()) && !(r.kind == "ui" && SCREEN.contains(&w.as_str()))).collect();
+            // every word of the role, or failing that its last (a wall sconce is a sconce)
+            let mut own: Vec<(bool, u32)> = Vec::new();
+            for ask in [ws.clone(), ws.last().cloned().into_iter().collect()] {
+                if ask.is_empty() || !own.is_empty() { continue; }
+                let held: Vec<search::Held> = ask.iter().map(|w| ix.held_by(w, &groups, false)).collect();
+                for (&row, &named) in &held[0].rows {
+                    if ix.head(row).3 != main || KINDS[(ix.row(row).bits & 15) as usize] != r.kind || !held[1..].iter().all(|h| h.rows.contains_key(&row)) { continue; }
+                    own.push((!named, row));
+                }
             }
+            own.sort();
+            let mut designs = std::collections::HashSet::new();
+            let ids: Vec<String> = own.iter().filter(|x| designs.insert(ix.row(x.1).design)).take(3).map(|x| format!("{} {}", ix.rec(x.1).name, format_args!("{:08x}", ix.rec(x.1).id))).collect();
+            if !ids.is_empty() { out.push(format!("odd one out: {role} is from {}, the rest from {main}, which has its own: {} (afk sheet ID to look)", r.pack, ids.join(", "))); }
         }
-        own.sort();
-        let mut designs = std::collections::HashSet::new();
-        let ids: Vec<String> = own.iter().filter(|x| designs.insert(ix.row(x.1).design)).take(3).map(|x| format!("{} {}", ix.rec(x.1).name, format_args!("{:08x}", ix.rec(x.1).id))).collect();
-        if !ids.is_empty() { out.push(format!("odd one out: {role} is from {}, the rest from {main}, which has its own: {} (afk sheet ID to look)", r.pack, ids.join(", "))); }
     }
     out
 }
@@ -895,7 +899,7 @@ fn lacking(ix: &Index, picked: &[(String, Rec)], nones: &[String]) -> Option<Str
     if picked.iter().any(|(_, r)| is_character(r)) && !picked.iter().any(|(_, r)| r.kind == "anim") && !said("animation") {
         lack.push(match locomotion(ix) { Some(p) => format!("animation (humanoid walk and idle: afk find \"walk, idle\" -k anim -p {p})"), None => "animation".into() });
     }
-    if picked.iter().any(|(_, r)| LOOKS.contains(&r.kind.as_str())) && !picked.iter().any(|(_, r)| r.kind == "sound") && !said("sound") { lack.push("sound".into()); }
+    if picked.iter().any(|(_, r)| SETS[0].0.contains(&r.kind.as_str())) && !picked.iter().any(|(_, r)| r.kind == "sound") && !said("sound") { lack.push("sound".into()); }
     if !picked.iter().any(|(role, r)| music(r) || covers("music", role) && r.kind == "sound") && !nones.iter().any(|r| covers("music", r)) { lack.push("music".into()); }
     (!lack.is_empty()).then(|| format!("nothing picked for: {} (add them, or ROLE=none when the scene needs none)", lack.join(", ")))
 }

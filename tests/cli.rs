@@ -1908,6 +1908,32 @@ fn a_set_s_piece_from_another_pack_is_said_with_the_set_pack_s_own() {
 }
 
 #[test]
+fn a_screen_piece_from_another_interface_is_said_apart_from_the_world_s_set() {
+    let b = Box_::new("oddui");
+    for n in ["Chair", "Table", "Bed"] { b.put(&format!("lib/models/manor-pack/FBX/SM_Prop_{n}_01.fbx"), &fixture::cube(100.0, 100.0, 100.0, 1.0, true, true)); }
+    for (k, n) in ["manor-hud/UI/Button_01", "manor-hud/UI/HealthBar_01", "manor-hud/UI/Frame_01", "manor-hud/UI/Icon_Coin_01", "neon-hud/UI/Frame_02", "neon-hud/UI/Crown_01", "neon-hud/UI/Coin_02"].iter().enumerate() {
+        b.put(&format!("lib/{n}.png"), &fixture::png(16 + k as u32, 16, |x, _| [x as u8 * 9, 40, 200, 255]));
+    }
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let id = |n: &str, p: &str, k: &str| { let o = b.ok(&["find", n, "-p", p, "-k", k, "-n", "1"]); o.lines().nth(1).unwrap().split_whitespace().next().unwrap().to_string() };
+    let roles = [("chair", id("chair", "manor-pack", "model")), ("table", id("table", "manor-pack", "model")), ("bed", id("bed", "manor-pack", "model")),
+        ("button", id("button", "manor-hud", "ui")), ("health_bar", id("health bar", "manor-hud", "ui")), ("hud_frame", id("frame", "neon-hud", "ui")), ("crown_icon", id("crown", "neon-hud", "ui"))];
+    let mut sheet = vec!["sheet"];
+    sheet.extend(roles.iter().map(|r| r.1.as_str()));
+    b.ok(&sheet);
+    let pick = |take: &[usize]| { let ps: Vec<String> = take.iter().map(|k| format!("{}={}", roles[*k].0, roles[*k].1)).collect(); let args: Vec<&str> = std::iter::once("pick").chain(ps.iter().map(|s| s.as_str())).collect(); split(&b, &args, &[]).2 };
+    // the world's set comes from one pack and the screen's from another: neither is odd beside the other
+    assert!(!pick(&[0, 1, 2, 3, 4]).contains("odd one out"));
+    // the frame has a namesake in the screen set's pack; the crown has none, and the word icon alone names nothing
+    let e = pick(&[0, 1, 2, 3, 4, 5, 6]);
+    assert!(e.contains("odd one out: hud_frame is from neon-hud, the rest from manor-hud") && e.contains("Frame_01"), "{e}");
+    assert!(!e.contains("odd one out: crown_icon") && e.matches("odd one out").count() == 1, "{e}");
+    // one screen piece from each of two packs is no set
+    assert!(!pick(&[3, 5]).contains("odd one out"));
+}
+
+#[test]
 fn pick_refuses_what_was_not_looked_at() {
     let b = Box_::new("pick");
     b.library();

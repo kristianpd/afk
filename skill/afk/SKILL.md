@@ -36,8 +36,8 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    cable). Never pick what you have not seen. `afk like ID`: more in the same look; `afk packs PACK WORDS`: what it holds.
 6. **Answer with `afk pick ROLE=ID ROLE=ID ... --for ENGINE`** (`wall=d7037c0e`): role, id, kind, pack and the real
    path of each (`--for`: the file that engine reads), and one sheet of the set side by side: look at it, swap the odd one out (colour, detail, scale) and pick
-   again. `odd one out:` names a piece from another pack than the rest when theirs has its own of that name: look at
-   theirs and swap unless yours is plainly better. `nothing picked for:` names what a scene needs that the set lacks (animation for a character, with the library's
+   again. `odd one out:` names a piece from another pack than the rest when theirs has its own of that name (screen
+   pieces are held against each other, not against the models): look at theirs and swap unless yours is plainly better. `nothing picked for:` names what a scene needs that the set lacks (animation for a character, with the library's
    best walk-and-idle pack; sound; music): find them, or answer `ROLE=none` on purpose. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy.
 7. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs. For Godot, add
    `--collider` for what must collide: a model keeps its own collision shapes; one with none gets `NAME_body.tscn` (it
@@ -57,8 +57,9 @@ ambience loops; footsteps; sky; ground; HUD bars and buttons; animals.
 ## By kind
 
 - **Models**: every step. Prefer the chosen pack, then those that go with it; `(other style)` only after seeing it beside the rest.
-- **UI and sprites**: `--on dark` or `--on light` to match the game. A panel frame is an empty box with a border,
-  a fill a plain bar, an item slot a small empty frame, a cursor an arrow. One piece a role, never one for two.
+- **UI and sprites**: `--on dark` or `--on light` to match the game. Choose one interface pack with the first bar or
+  panel and ask for the rest in it (`-p PACK`); leave it only for what it lacks. A panel frame is an empty box with a
+  border, a fill a plain bar, an item slot a small empty frame, a cursor an arrow. One piece a role, never one for two.
 - **States** (pressed, hover, lit, open, broken): `afk sheet ID --variants` draws the family; pick a pair that
   visibly differs, from one family (Button_04 with Button_04_Glow), or a family that has one before "none".
 - **Sounds**: the line gives length, loop, loudness and character; check the length against the use (a footstep
