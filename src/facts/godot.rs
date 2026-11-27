@@ -6,6 +6,7 @@ use super::res::{self, Surface};
 use super::solid::{Solid, Tri};
 use super::{counted, fbx, mul, Bounds, Facts, ID, M};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -99,19 +100,16 @@ impl Cache {
         let Some(top) = root.ancestors().take(4).find(|a| a.join(PACKAGE).is_file()).and_then(Path::parent) else { return Default::default() };
         let mut m = self.others.lock().unwrap_or_else(|e| e.into_inner());
         m.entry(top.to_path_buf()).or_insert_with(|| {
+            let packs: Vec<PathBuf> = crate::dir::list(top).into_iter().filter(|e| e.dir && !e.name.starts_with('.')).map(|e| top.join(e.name)).collect();
+            let read = |d: &PathBuf| if d.join(PACKAGE).is_file() { listed(d).unwrap_or_else(|| noted(d).into_iter().collect()) } else { vec![] };
+            // one small file a pack, and over a network each waits its turn: several are read at once
+            let each: Vec<Vec<(String, PathBuf)>> = std::thread::scope(|s| {
+                let at: Vec<_> = packs.chunks(packs.len().div_ceil(16).max(1)).map(|c| s.spawn(move || c.iter().map(read).collect::<Vec<_>>())).collect();
+                at.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+            });
+            // of two packs with one file the first listed keeps it
             let mut all = HashMap::new();
-            for e in crate::dir::list(top).into_iter().filter(|e| e.dir && !e.name.starts_with('.')) {
-                let d = top.join(&e.name);
-                if !d.join(PACKAGE).is_file() { continue; }
-                match std::fs::read_to_string(d.join(GUIDS)) {
-                    Ok(t) => for l in t.lines().take(400_000) {
-                        let Some((g, rel)) = l.split_once('\t') else { continue };
-                        if rel.split('/').all(|x| !x.is_empty() && x != "." && x != "..") { all.entry(g.to_string()).or_insert_with(|| d.join(rel)); }
-                    },
-                    Err(_) => for (g, p) in guids(&d) { all.entry(g).or_insert(p); },
-                }
-                if all.len() > 4_000_000 { break; }
-            }
+            for (g, p) in each.into_iter().flatten() { if all.len() < 4_000_000 { all.entry(g).or_insert(p); } }
             Arc::new(all)
         }).clone()
     }
@@ -139,7 +137,23 @@ pub fn unity_root(file: &Path) -> Option<PathBuf> {
         .or_else(|| file.ancestors().skip(1).take(16).find(|a| meta(file) && a.file_name().is_some_and(|n| n == "Assets")).map(|p| p.to_path_buf()))
         .or_else(|| meta(file).then(|| file.parent().map(|p| p.to_path_buf())).flatten())
 }
+/// The files under `root` by guid. A package `afk add` unpacked lists them in one file; elsewhere each `.meta` is read.
 pub fn guids(root: &Path) -> HashMap<String, PathBuf> {
+    if let Some(all) = root.ancestors().take(8).find(|a| a.join(PACKAGE).is_file()).and_then(listed) {
+        let under: HashMap<String, PathBuf> = all.into_iter().filter(|x| x.1.starts_with(root)).collect();
+        if !under.is_empty() { return under; }
+    }
+    noted(root)
+}
+/// What a package's own list says it holds; nothing where there is no list that can be read.
+fn listed(pack: &Path) -> Option<Vec<(String, PathBuf)>> {
+    let mut t = String::new();
+    std::fs::File::open(pack.join(GUIDS)).ok()?.take(64 << 20).read_to_string(&mut t).ok()?;
+    let plain = |r: &str| r.split('/').all(|x| !x.is_empty() && x != "." && x != "..");
+    Some(t.lines().take(400_000).filter_map(|l| l.split_once('\t')).filter(|x| plain(x.1)).map(|(g, r)| (g.to_ascii_lowercase(), pack.join(r))).collect())
+}
+/// The same read from the `.meta` beside each file.
+fn noted(root: &Path) -> HashMap<String, PathBuf> {
     let (mut out, mut todo, mut left) = (HashMap::new(), vec![root.to_path_buf()], 400_000u32);
     while let Some(d) = todo.pop() {
         for e in crate::dir::list(&d) {
@@ -181,7 +195,6 @@ pub fn plain(b: Vec<u8>) -> Option<Vec<u8>> {
         at += len;
         match mode {
             2 => {
-                use std::io::Read;
                 ruzstd::decoding::StreamingDecoder::new(c).ok()?.take(block as u64).read_to_end(&mut out).ok()?;
             }
             1 => out.extend(miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(c, block).ok()?),
@@ -568,6 +581,31 @@ mod tests {
         // never a normal map for a colour, never a picture for a part of a name too short to say
         assert_eq!(t("Pack_01_A_Normal_Test.psd"), None);
         assert_eq!(t("Tree_X_Bark"), None);
+    }
+    /// A package afk unpacked lists its files by guid, so they are found without reading every note: over a network
+    /// that is one read in place of thousands. Elsewhere, and where the list is no use, the notes are read.
+    #[test]
+    fn a_package_is_known_by_its_list() {
+        let d = crate::fixture::tmp("listed");
+        let put = |rel: &str, b: &str| { let p = d.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, b).unwrap(); };
+        let (a, b, c) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+        put("one/.afk-package", "one.unitypackage\n");
+        put("one/Assets/X/m.fbx", "m");
+        // the note says another guid than the list, which shows which of the two was read
+        put("one/Assets/X/m.fbx.meta", &format!("guid: {c}\n"));
+        put("one/.afk-guids", &format!("{}\tAssets/X/m.fbx\n{b}\tOther/n.fbx\n{c}\t../out\n{c}\tAssets//out\nnot a line\n", a.to_uppercase()));
+        let under = d.join("one/Assets");
+        assert_eq!(guids(&under), HashMap::from([(a.clone(), d.join("one/Assets/X/m.fbx"))]));
+        // a pack beside it is read from its list, or from its notes where it has none
+        put("two/.afk-package", "two.unitypackage\n");
+        put("two/Assets/t.mat.meta", &format!("guid: {c}\n"));
+        let all = Cache::default().beside(&under);
+        assert_eq!((all.get(&a), all.get(&b), all.get(&c)), (Some(&d.join("one/Assets/X/m.fbx")), Some(&d.join("one/Other/n.fbx")), Some(&d.join("two/Assets/t.mat"))));
+        // a list that names nothing under the folder, or no list, leaves the notes
+        for list in [Some(""), None] {
+            match list { Some(l) => put("one/.afk-guids", l), None => std::fs::remove_file(d.join("one/.afk-guids")).unwrap() }
+            assert_eq!(guids(&under), HashMap::from([(c.clone(), d.join("one/Assets/X/m.fbx"))]));
+        }
     }
     fn mesh_bytes() -> Vec<u8> {
         let mut b = b"RSRC....aabb\0\0\0\0".to_vec();
