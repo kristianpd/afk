@@ -2786,6 +2786,8 @@ fn two_builds(b: &Box_) -> (String, String) {
     let cube = fixture::cube(50.0, 200.0, 100.0, 1.0, true, true);
     for (p, c) in [("Prefabs/Tower_01.prefab", &b"x"[..]), ("Models/Tower_01.fbx", &cube[..]), ("Prefabs/Wall_01.prefab", b"x")] { b.put(&format!("packs/fort/Assets/Vendor/Fort/{p}"), c); }
     b.put("packs/fort/License.txt", b"CC0");
+    // the package holds a pack it needs too, so its own folders are fewer than the other build's
+    b.put("packs/fort/Assets/Vendor/Base/Models/Rock_01.fbx", &fixture::cube(80.0, 60.0, 90.0, 1.0, true, true));
     b.put("packs/camp/Assets/Vendor/Camp/Models/Tent_01.fbx", &fixture::cube(300.0, 200.0, 300.0, 1.0, true, true));
     b.put("packs/fort/Assets/Vendor/Fort/Textures/Fort_Atlas.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\x01\0");
     let scene = |n: &str| format!("[gd_scene format=3]\n\n[node name=\"{n}\" type=\"Node3D\"]\n");
@@ -2819,6 +2821,10 @@ fn a_pack_two_sources_hold_is_one_pack() {
     let facts = std::fs::read_to_string(b.dir.join("home/facts.tsv")).unwrap();
     let read = |f: &str| facts.lines().any(|l| l.starts_with(&format!("fort/Assets/Vendor/Fort/{f}\t")));
     assert!(!read("Models/Tower_01.fbx") && read("Models/Gate_01.fbx"), "{facts}");
+    // a picture kept under other folders of the pack is one thing too
+    let atlas = b.ok(&["find", "fort atlas", "-k", "texture"]);
+    assert_eq!(atlas.lines().filter(|l| l.contains("Fort_Atlas")).count(), 1, "{atlas}");
+    assert!(b.ok(&["show", &atlas.lines().nth(1).unwrap()[..8]]).contains(&share.join("Textures/Fort_Atlas.png").display().to_string()), "{atlas}");
     // a thing only the second source has is its own
     let gate = b.id("gate");
     assert!(b.ok(&["show", &gate]).contains(&share.join("Prefabs/Gate_01.tscn").display().to_string()));

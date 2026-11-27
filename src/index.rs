@@ -303,9 +303,8 @@ fn group(src: &[Source], files: &[File]) -> Vec<Group> {
         let (name, col) = stem(base);
         let pack = packs[i].clone();
         // the builds of one model sit in different folders; same-named sounds and pictures in two folders are two things
-        // (their folders inside the pack, which two sources of one pack may keep under different folders)
-        let place = if matches!(kind, "model" | "vfx") { String::new() } else { dir.split('/').skip(skip).collect::<Vec<_>>().join("/") };
-        let held = if src[f.src].game { f.src } else { owner.get(pack.as_str()).copied().unwrap_or(f.src) };
+        let place = if matches!(kind, "model" | "vfx") { "" } else { dir };
+        let held = if src[f.src].game || !place.is_empty() { f.src } else { owner.get(pack.as_str()).copied().unwrap_or(f.src) };
         let key = format!("{}\0{}\0{}\0{}\0{}", src[held].name, pack, kind, place, bare(&name));
         if col && kind == "model" { cols.push((key, i)); continue; }
         let g = *by.entry(key).or_insert_with(|| {
@@ -315,11 +314,33 @@ fn group(src: &[Source], files: &[File]) -> Vec<Group> {
         out[g].files.push(i);
     }
     for (k, i) in cols { if let Some(g) = by.get(&k) { if files[i].src == out[*g].src { out[*g].col = true; } out[*g].files.push(i); } }
+    joined(src, files, &owner, &mut out);
     let mut split = Vec::new();
     let skips: Vec<usize> = files.iter().enumerate().map(|(i, f)| inside[&(f.src, packs[i].as_str(), pack_depth(&src[f.src], one[f.src], &f.rel))]).collect();
     for g in out.iter_mut().filter(|g| matches!(g.kind, "model" | "vfx")) { split.extend(apart(g, files, &skips)); }
     out.extend(split);
     out
+}
+/// A sound, picture or other thing told apart by its folder, of a pack a source added before holds too, is that source's
+/// thing of its kind and name whose folder ends with the most of the same folders (two builds of a pack keep it under
+/// different folders); with no folder alike, the only one of that name. A sole file at a source's top has an empty folder.
+fn joined(src: &[Source], files: &[File], owner: &HashMap<&str, usize>, out: &mut Vec<Group>) {
+    let dir = |g: &Group| g.files.first().map_or("", |i| files[*i].rel.rsplit_once('/').map_or("", |x| x.0));
+    let mut theirs: HashMap<(&str, &str, String), Vec<usize>> = HashMap::new();
+    for (k, g) in out.iter().enumerate() {
+        if matches!(g.kind, "model" | "vfx") || src[g.src].game || owner.get(g.pack.as_str()) != Some(&g.src) { continue; }
+        theirs.entry((g.pack.as_str(), g.kind, bare(&g.name))).or_default().push(k);
+    }
+    let tail = |a: &str, b: &str| a.rsplit('/').zip(b.rsplit('/')).take_while(|(x, y)| !x.is_empty() && x.eq_ignore_ascii_case(y)).count();
+    let mut moves = Vec::new();
+    for (k, g) in out.iter().enumerate() {
+        if matches!(g.kind, "model" | "vfx") || src[g.src].game || owner.get(g.pack.as_str()).is_none_or(|o| *o == g.src) { continue; }
+        let Some(v) = theirs.get(&(g.pack.as_str(), g.kind, bare(&g.name))) else { continue };
+        let best = v.iter().copied().max_by_key(|o| (tail(dir(&out[*o]), dir(g)), std::cmp::Reverse(*o)));
+        if let Some(o) = best.filter(|o| tail(dir(&out[*o]), dir(g)) > 0 || v.len() == 1) { moves.push((k, o)); }
+    }
+    for (k, o) in &moves { let f = std::mem::take(&mut out[*k].files); out[*o].files.extend(f); }
+    out.retain(|g| !g.files.is_empty());
 }
 /// A model's builds sit in different folders, but two files of one format in two folders are two things (unless they
 /// are one file twice, as large as each other). Each folder of the format found in the most folders keeps one; the
