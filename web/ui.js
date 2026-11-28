@@ -58,7 +58,8 @@ export function ago(t) {
   if (!t) return '';
   const s = Math.max(0, Date.now() / 1000 - t);
   if (s < 90) return 'just now';
-  if (s < 5400) return Math.round(s / 60) + ' minutes ago';
+  if (s < 3570) return Math.round(s / 60) + ' minutes ago';
+  if (s < 5400) return 'an hour ago';
   if (s < 129600) return Math.round(s / 3600) + ' hours ago';
   return Math.round(s / 86400) + ' days ago';
 }

@@ -90,7 +90,7 @@ async function render() {
   const { route, arg, params } = parse();
   const screen = screens[route];
   nav(route);
-  const key = route + '/' + arg;
+  const key = route + '/' + arg + (route === 'find' ? '?' + (params.get('q') || '') : '');
   const moved = key !== last;
   last = key;
   // Each screen draws into its own view and foot bar, so a late answer for an address left behind lands nowhere.

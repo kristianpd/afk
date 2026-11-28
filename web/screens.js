@@ -127,9 +127,9 @@ function footBar(bar, chosen, unchoose) {
     h('button', { type: 'button', onclick: unchoose }, 'Clear'));
 }
 
-function saveAsSet(chosen) {
+function saveAsSet(chosen, called = '') {
   const status = h('div', { 'aria-live': 'polite' });
-  const name = h('input', { id: 'set-name', type: 'text', required: true, pattern: '[A-Za-z0-9_\\-]{1,60}', autocomplete: 'off', placeholder: 'roadside-camp' });
+  const name = h('input', { id: 'set-name', type: 'text', required: true, pattern: '[A-Za-z0-9_\\-]{1,60}', autocomplete: 'off', placeholder: 'roadside-camp', value: called });
   const used = {};
   const rows = [...chosen.values()].map((c) => {
     let role = (c.question || c.name).slice(0, 40);
@@ -158,7 +158,7 @@ function saveAsSet(chosen) {
     } },
     h('label', { for: 'set-name' }, 'Name of the set (letters, digits, - and _)'), name,
     h('p', { class: 'say' }, 'Each thing fills a role. A set of that name already there gains these roles.'),
-    rows.map((r) => h('label', { class: 'row' }, h('span', { class: 'mono small' }, r.c.name), r.input)),
+    h('div', { class: 'pairs' }, rows.map((r) => h('label', { class: 'row' }, h('span', { class: 'mono small' }, r.c.name), r.input))),
     h('div', { class: 'row' }, h('button', { class: 'main', type: 'submit' }, 'Save')), status));
   name.focus();
 }
@@ -464,13 +464,15 @@ async function scene(words, box, hooks) {
     h('div', { class: 'cards roles' }, roles.map((r, i) => roleCard(r, i, hooks))),
     h('div', { class: 'row' },
       can('note') && filled.length ? h('button', { type: 'button', class: 'main', onclick: () =>
-        saveAsSet(new Map(roles.filter((r) => r.thing).map((r) => [r.thing.id, { id: r.thing.id, name: r.thing.name, question: r.role }]))) },
+        saveAsSet(new Map(roles.filter((r) => r.thing).map((r) => [r.thing.id, { id: r.thing.id, name: r.thing.name, question: r.role }])), setName(words)) },
       'Save the scene as a set') : null,
       roles.length ? h('a', { class: 'button', href: link('find', { q: roles.map((r) => r.role).join(','), near: a.packs.length ? a.packs[0].pack : '' }) },
         'More for each role') : null,
       h('span', { class: 'say' }, plural(filled.length, 'role') + ' filled' + (filled.length < roles.length ? ' of ' + roles.length : '') + '. Choose the others from the row under each.')),
     alsoLine(a.also, words)));
 }
+
+const setName = (words) => words.toLowerCase().replace(/\b(a|an|the|at|in|on|of|by|with|and)\b/g, ' ').trim().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 5).join('-').slice(0, 60);
 
 // One role of a scene: the thing that fills it, with the others that could, to swap in.
 function roleCard(r, i, hooks) {

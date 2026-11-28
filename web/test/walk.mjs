@@ -209,6 +209,9 @@ if (!real) await step('the scene is saved as a set', `
   const roles = $$('#dialog label.row input').map(i => i.value);
   submit(name.form);
   await until(() => location.hash === '#set/walk-scene' && $$('tbody tr').length);
+  const short = $$('tbody td').filter(td => Math.abs(td.getBoundingClientRect().height - td.parentElement.getBoundingClientRect().height) > 1);
+  if (short.length) throw new Error(short.length + ' cells shorter than their row');
+  if ($$('tr.odd').length) throw new Error('packs that go together are marked odd');
   return $$('tbody tr').length + ' roles: ' + roles.join(', ');`);
 await open('find?q=' + encodeURIComponent('roadside camp at night'), real ? '' : '&noscene');
 await step('without /scene a scene is the packs that cover it', `

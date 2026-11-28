@@ -269,7 +269,7 @@ function setView(s) {
   const packs = {}; for (const r of s.roles) if (byId[r.id]) packs[byId[r.id].pack] = (packs[byId[r.id].pack] || 0) + 1;
   const common = Object.keys(packs).sort((a, b) => packs[b] - packs[a])[0], odd = [];
   if (common && packs[common] > 1) for (const r of s.roles) {
-    const t = byId[r.id]; if (!t || t.pack === common) continue;
+    const t = byId[r.id]; if (!t || t.pack === common || PACKS[common].goes.includes(t.pack)) continue;
     const own = ALL.find(o => o.pack === common && o.kind === t.kind && o.name.split('_')[0] === t.name.split('_')[0]);
     odd.push({ role: r.role, say: 'from another pack than the rest' + (own ? `; ${common} has a ${own.name.split('_')[0]} of its own` : '') });
   }
