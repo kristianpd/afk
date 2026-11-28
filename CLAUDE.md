@@ -8,6 +8,8 @@
 - `cargo test` before every commit. Break the code to see a new test fail.
 - A search stays under 50 ms at two million assets (`afk rebuild` makes index.bin from a made-up index.tsv).
 - Output is for agents: short lines, ids that survive a re-index, a plain "no good match".
+- Read `docs/INDEX.md` before changing how files are grouped or read, or working on a copy of a home. A change to
+  either is tried first with `python3 -I tools/trial.py target/release/afk DIR`.
 
 # How we work
 
