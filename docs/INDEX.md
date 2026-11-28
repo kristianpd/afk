@@ -41,10 +41,15 @@ index run on that "copy" rewrites the real one.
 - The id is made of source, first pack, kind, folder and name (for models and effects, the folder only where it
   tells two apart). Renaming a source changes
   every id in it.
-- The id is 32 bits, so a very large library has a few pairs of assets with one id (two pairs at 130,000). Asked for
-  such an id, afk lists both and hands out neither. Never key a table of assets by id alone.
-- **Known fault:** a pack added earlier in the order than the first pack of a shared asset takes it over, and its id
-  changes. Its describer line, themes and gold answers still name the old one.
+- A pack added earlier in the order than the first pack of a shared asset takes it over, and its id changes. It still
+  answers to the ids it would have under each of its other packs (`also_ids`), so an id saved before, a describer's
+  line and a gold answer hold. They are worked out from the files alone, with no history: two machines agree. What
+  they cannot cover is a pack taken away: an id made from it goes with it.
+- The id is 32 bits, so a very large library has a few pairs of assets that would make one id (two pairs at 130,000).
+  Neither is called by it: each gets another, and asked for the shared one afk lists both and hands out neither. An
+  asset can lose its id this way when a later pack collides with it; the old one then lists the two of them.
+- Look an id up as afk does (`Index::by_id`): among the assets' own first, then among the other ids. A shared file
+  gives an asset dozens of other ids, so one of them does come to equal another asset's own; the own one wins.
 
 ## What gets read again
 
@@ -63,7 +68,7 @@ python3 -I tools/trial.py target/release/afk DIR
 ```
 
 It copies the home into `DIR` (real files, whatever links led there), indexes the copy with the new build, and says
-which ids went or moved, which assets lost a size, triangles or colliders, which describer lines now name nothing, and
+which ids no longer name their asset, which assets lost a size, triangles or colliders, which describer lines now name nothing, and
 which files read differently although nothing would read them again. Explain every line it prints before shipping.
 It only sees what the library holds, and only samples the unchanged files (`--sample`, 600). It indexes twice: about
 ten minutes for 130,000 assets on a network share.

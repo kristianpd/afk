@@ -240,7 +240,8 @@ pub fn save(ix: &Index, name: &str, all: &BTreeMap<u32, String>) -> Result<(), S
 struct Entry { id: u32, text: String, rows: Vec<(u32, u32)>, from: u32 }
 
 fn build(ix: &Index, all: &BTreeMap<u32, String>, want: &[u64; 4]) -> Vec<u8> {
-    let own: Vec<Vec<u32>> = all.keys().map(|id| ix.by_id(&format!("{id:08x}"))).collect();
+    // a line under an id an asset also answers to counts only where there is none under the id it has
+    let own: Vec<Vec<u32>> = all.keys().map(|id| { let mut v = ix.by_id(&format!("{id:08x}")); v.retain(|r| { let now = ix.head(*r).0; now == *id || !all.contains_key(&now) }); v }).collect();
     let mut entries: Vec<Entry> = all.iter().zip(&own).map(|((id, w), rows)| Entry { id: *id, text: w.clone(), rows: rows.iter().map(|r| (*r, OWN)).collect(), from: u32::MAX }).collect();
     if !entries.is_empty() { lend(ix, &own, &mut entries); }
     let (mut ids, mut fan, mut back, mut text) = (Vec::new(), Vec::new(), Vec::<(u32, u32, u32)>::new(), Vec::<u8>::new());

@@ -61,9 +61,38 @@ os.makedirs(real + '/words')
 open(real + '/words/someone.tsv', 'w').write(rock + '\twhat: a rock\n')
 pack('alpha')
 code, out = trial(3, real)
-check('a moved id is caught', code == 1 and 'under another id: 1' in out, out)
+check('a new id that the old one still answers for is said, and is no fault', code == 0 and 'still answer to the one they had: 1' in out, out)
+
+# a program that changes the file it wrote after indexing, to stand in for one that gets ids wrong
+def wrong(name, change):
+    at = top + '/' + name
+    open(at, 'w').write('''#!%s
+import os, subprocess, sys
+subprocess.run([%r, *sys.argv[1:]], check=True)
+p = os.environ['AFK_HOME'] + '/index.tsv'
+L = open(p).read().split('\\n')
+%s
+open(p, 'w').write('\\n'.join(L))
+''' % (sys.executable, AFK, change))
+    os.chmod(at, 0o755)
+    return at
+
+# one that forgets the ids an asset answered to
+forgetful = wrong('forgetful-afk', '''for n in range(1, len(L)):
+    c = L[n].split('\\t')
+    if len(c) > 25:
+        c[25] = ''
+        L[n] = '\\t'.join(c)''')
+code, out = trial(7, real, forgetful)
+# the rock's own id goes, and the one it answered to for the other pack that has it
+check('a moved id is caught', code == 1 and 'under another id: 2' in out and '\n  %s bravo rock' % rock in out, out)
 check('the described line left behind is caught', 'described lines that now name nothing: 1' in out, out)
+# ids only answered to, not its own, are held to as well
+afk('index')
+code, out = trial(8, real, forgetful)
+check('another id that stops answering is caught', code == 1 and 'under another id: 2' in out and '\n  %s alpha rock' % rock in out, out)
 shutil.rmtree(lib + '/alpha')
+afk('index')
 
 # a file that is gone, and a measurement that is lost
 os.remove(lib + '/charlie/models/tree.obj')
@@ -75,21 +104,20 @@ code, out = trial(5, real)
 check('a lost measurement is caught', code == 1 and 'lost a measurement: 1' in out, out)
 
 # an id two assets come to share: a program that gives the second asset the first one's id after indexing
-clash = top + '/clashing-afk'
-open(clash, 'w').write('''#!%s
-import os, subprocess, sys
-subprocess.run([%r, *sys.argv[1:]], check=True)
-p = os.environ['AFK_HOME'] + '/index.tsv'
-L = open(p).read().split('\\n')
-a, b = L[1].split('\\t'), L[2].split('\\t')
+clash = wrong('clashing-afk', '''a, b = L[1].split('\\t'), L[2].split('\\t')
 b[0] = a[0]
-L[2] = '\\t'.join(b)
-open(p, 'w').write('\\n'.join(L))
-''' % (sys.executable, AFK))
-os.chmod(clash, 0o755)
+L[2] = '\\t'.join(b)''')
 pack('charlie', 'tree')
 code, out = trial(6, real, clash)
 check('an id two assets come to share is caught', code == 1 and 'came to share: 1' in out, out)
+
+# as afk looks one up, an asset's own id comes before another's other id
+afk('index')
+also = wrong('also-afk', '''a, b = L[1].split('\\t'), L[2].split('\\t')
+b[25:] = [a[0]]
+L[2] = '\\t'.join(b)''')
+code, out = trial(9, real, also)
+check('an own id is looked up before another asset\'s other id', code == 0 and 'still answer' not in out, out)
 
 code, out = trial(1, real)
 check('a folder that is there is refused', code != 0 and 'is there already' in out, out)

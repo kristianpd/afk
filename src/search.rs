@@ -174,17 +174,27 @@ impl Index {
         let i = self.lower(w.as_bytes());
         (i < self.terms() && self.term(i).0 == w.as_bytes()).then_some(i)
     }
-    /// Records whose id starts with the given hex digits.
+    /// Records whose id starts with the given hex digits; where no record's does, those that answer to such an id
+    /// beside their own (`Rec::also_ids`).
     pub fn by_id(&self, hex: &str) -> Vec<u32> {
         if hex.is_empty() || hex.len() > 8 { return vec![]; }
         let Ok(v) = u32::from_str_radix(hex, 16) else { return vec![] };
         let shift = 4 * (8 - hex.len() as u32);
         let (lo, hi) = ((v as u64) << shift, ((v as u64 + 1) << shift) - 1);
-        let b = self.part(4);
-        let id = |i: usize| u32::from_le_bytes(b[i * 8..i * 8 + 4].try_into().unwrap()) as u64;
-        let (mut a, mut z) = (0, b.len() / 8);
-        while a < z { let m = (a + z) / 2; if id(m) < lo { a = m + 1 } else { z = m } }
-        (a..b.len() / 8).take_while(|i| id(*i) <= hi).map(|i| u32::from_le_bytes(b[i * 8 + 4..i * 8 + 8].try_into().unwrap())).collect()
+        // a part of pairs, an id and a row, in id order
+        let found = |part: usize| -> Vec<u32> {
+            let b = self.part(part);
+            let id = |i: usize| u32::from_le_bytes(b[i * 8..i * 8 + 4].try_into().unwrap()) as u64;
+            let (mut a, mut z) = (0, b.len() / 8);
+            while a < z { let m = (a + z) / 2; if id(m) < lo { a = m + 1 } else { z = m } }
+            (a..b.len() / 8).take_while(|i| id(*i) <= hi).map(|i| u32::from_le_bytes(b[i * 8 + 4..i * 8 + 8].try_into().unwrap())).collect()
+        };
+        let own = found(4);
+        if !own.is_empty() { return own; }
+        let mut v = found(6);
+        let mut seen = HashSet::new();
+        v.retain(|r| seen.insert(*r));
+        v
     }
     /// Every record with exactly this name.
     pub fn called(&self, name: &str) -> Vec<u32> {

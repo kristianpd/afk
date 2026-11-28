@@ -6,9 +6,10 @@ AFK: the program to try (target/release/afk). DIR: a folder to make for the copy
 HOME: the home to copy, else $AFK_HOME, else ~/.afk. It and the library are only read.
 N (600): how many files that AFK would leave as measured are measured again all the same.
 
-Says: assets whose id is gone, ids that two assets came to share, assets that lost a size, triangles or colliders, ids in words/ that no longer name
-anything, and files that read differently now although AFK would not have read them again (raise their reader's
-version in src/facts/mod.rs). Exits 1 if there is any of these.
+Says: assets an id no longer names, ids that two assets came to share, assets that lost a size, triangles or colliders,
+ids in words/ that no longer name anything, and files that read differently now although AFK would not have read them again (raise their reader's
+version in src/facts/mod.rs). Exits 1 if there is any of these. How many assets have a new id and still answer to
+the one they had (the also_ids column) is said too, and is no fault.
 """
 import argparse, collections, os, random, shutil, subprocess, sys
 
@@ -43,6 +44,19 @@ def by_id(rows):
     for r in rows:
         out[r['id']].append(r)
     return out
+
+
+def others(r):
+    return [i for i in r.get('also_ids', '').split(',') if i]
+
+
+def answers(rows):
+    """What each id names, as afk looks one up: the assets whose own it is, else those that answer to it."""
+    also = collections.defaultdict(list)
+    for r in rows:
+        for i in others(r):
+            also[i].append(r)
+    return dict(also, **by_id(rows))
 
 
 def files(r):
@@ -103,28 +117,35 @@ def main():
     run()
     new, first = index(to), facts(to)
 
-    was, is_ = by_id(old), by_id(new)
+    was, is_ = answers(old), answers(new)
     at = collections.defaultdict(list)
     for r in new:
         for f in files(r):
             at[f].append(r)
-    moved, gone, lost = [], [], []
+    moved, gone, lost, renamed = [], [], [], 0
     for r in old:
-        i, same = r['id'], is_.get(r['id'], [])
-        # the asset of this id with a file of it, else the only one the id has named both times
-        n = next((x for x in same if set(files(x)) & set(files(r))), None)
-        if n is None and len(same) == 1 and len(was[i]) == 1:
-            n = same[0]
-        if n is None:
-            now = [x for f in files(r) for x in at.get(f, [])]
-            if now:
-                moved.append('%s %s %s -> %s %s' % (i, r['pack'], r['name'], now[0]['id'], now[0]['pack']))
-            else:
-                gone.append('%s %s %s' % (i, r['pack'], r['name']))
-            continue
-        w = [k for k in ('w', 'tris', 'colliders') if r.get(k) not in ('', '0', '0.00', None) and n.get(k) in ('', '0', '0.00')]
-        if w:
-            lost.append('%s %s %s: no %s now' % (i, n['pack'], n['name'], ', '.join(w)))
+        for i in [r['id']] + others(r):
+            # an id it answered to without that naming it, another asset having it as its own, is not its to lose
+            if not any(x is r for x in was.get(i, [])):
+                continue
+            found = is_.get(i, [])
+            # the asset the id names with a file of this one, else the only one the id has named both times
+            n = next((x for x in found if set(files(x)) & set(files(r))), None)
+            if n is None and len(found) == 1 and len(was[i]) == 1:
+                n = found[0]
+            if n is None:
+                now = [x for f in files(r) for x in at.get(f, [])]
+                if now:
+                    moved.append('%s %s %s -> %s %s' % (i, r['pack'], r['name'], now[0]['id'], now[0]['pack']))
+                else:
+                    gone.append('%s %s %s' % (i, r['pack'], r['name']))
+                continue
+            if i != r['id']:
+                continue
+            renamed += n['id'] != i
+            w = [k for k in ('w', 'tris', 'colliders') if r.get(k) not in ('', '0', '0.00', None) and n.get(k) in ('', '0', '0.00')]
+            if w:
+                lost.append('%s %s %s: no %s now' % (i, n['pack'], n['name'], ', '.join(w)))
     orphans = sorted('%s %s' % x for x in said(to, is_) - said(to, was))
     shared = ['%s %s' % (i, ' and '.join(x['name'] for x in v)) for i, v in is_.items() if len(v) > max(len(was.get(i, [])), 1)]
 
@@ -154,7 +175,9 @@ def main():
             stale.append('%s: %s' % (k, ', '.join(d)))
 
     print('\n%d assets before, %d after, %d new ids; %d files measured by the new program, %d more measured again'
-          % (len(old), len(new), len(is_.keys() - was.keys()), sum(old_facts.get(k) != v for k, v in first.items()), again))
+          % (len(old), len(new), len(by_id(new).keys() - was.keys()), sum(old_facts.get(k) != v for k, v in first.items()), again))
+    if renamed:
+        print('assets under a new id that still answer to the one they had: %d' % renamed)
     bad = [some('ids gone, their files now under another id', moved), some('ids gone with their files', gone), some('ids two assets came to share', shared),
            some('assets that lost a measurement', lost), some('described lines that now name nothing', orphans),
            some('files that read differently though they would not be read again', stale)]

@@ -3231,3 +3231,56 @@ fn a_package_still_being_copied_is_left_for_later() {
     let o = String::from_utf8_lossy(&o.stdout);
     assert!(o.contains("still arriving") && !b.dir.join("lib/packs/mill").exists(), "{o}");
 }
+
+#[test]
+fn an_id_holds_when_an_earlier_pack_comes_to_ship_the_same_file() {
+    let b = Box_::new("takeover");
+    let cube = fixture::cube(50.0, 300.0, 100.0, 1.0, true, true);
+    for p in ["bravo-pack", "charlie-pack"] { b.put(&format!("lib/models/{p}/FBX/SM_Prop_Anvil_01.fbx"), &cube); }
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let old = b.id("anvil");
+    assert_eq!(b.fed(&["describe", "add", "-", "--by", "mine"], &format!("{old}\twhat: blacksmith block\n")).0, 0);
+    b.put("lib/models/alpha-pack/FBX/SM_Prop_Anvil_01.fbx", &cube);
+    b.ok(&["index"]);
+    let new = b.id("anvil");
+    assert_ne!(old, new, "the first pack in order names it");
+    let said = |id: &str| b.with_env(&["show", id], &[("AFK_WORDS", "mine")]);
+    for again in [false, true] {
+        // index.tsv alone keeps the other ids
+        if again { b.ok(&["rebuild"]); }
+        let (c, o) = said(&old);
+        assert!(c == 0 && o.starts_with(&new) && o.contains("alpha-pack"), "the old id answers: {o}");
+        assert!(o.contains("is: what: blacksmith block"), "and what was said under it holds: {o}");
+    }
+    assert!(b.with_env(&["find", "blacksmith"], &[("AFK_WORDS", "mine")]).1.contains(&new));
+    let o = b.ok(&["score", &gold(&b, &format!("anvil\t\t{old}\n"))]);
+    assert!(o.contains("1 queries: hit@5 100.0%") || o.contains("1 query: hit@5 100.0%"), "a gold answer under the old id: {o}");
+    // words under the id it has come before words under one it had, whichever line is first
+    let words = b.dir.join("home/words/mine.tsv");
+    for lines in [format!("{old}\twhat: stale words\n{new}\twhat: fresh words\n"), format!("{new}\twhat: fresh words\n{old}\twhat: stale words\n")] {
+        std::fs::write(&words, lines).unwrap();
+        let o = said(&new).1;
+        assert!(o.contains("fresh words") && !o.contains("stale words"), "{o}");
+    }
+    // words added under an old id are kept under the one it has
+    assert_eq!(b.fed(&["describe", "add", "-", "--by", "mine"], &format!("{old}\twhat: newest words\n")).0, 0);
+    assert!(std::fs::read_to_string(&words).unwrap().contains(&format!("{new}\twhat: newest words")));
+    assert!(said(&new).1.contains("newest words"));
+}
+
+#[test]
+fn two_assets_never_share_an_id() {
+    let b = Box_::new("clash");
+    // two names whose ids, made in this source and pack, are one and the same
+    for n in ["rock1791", "rock3276"] { b.put(&format!("lib/models/clash-pack/FBX/{n}.obj"), b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"); }
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let t = std::fs::read_to_string(b.dir.join("home/index.tsv")).unwrap();
+    let ids: Vec<&str> = t.lines().skip(1).map(|l| &l[..8]).collect();
+    assert!(ids.len() == 2 && ids[0] != ids[1] && !ids.contains(&"5839c5c7"), "{t}");
+    for id in &ids { assert!(b.ok(&["show", id]).starts_with(id)); }
+    // asked for the shared one, both are listed and neither is handed out
+    let (c, o) = b.afk(&["show", "5839c5c7"]);
+    assert!(c != 0 && o.contains("could be") && o.contains(ids[0]) && o.contains(ids[1]), "{o}");
+}

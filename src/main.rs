@@ -1129,7 +1129,7 @@ fn describe_cmd(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
                         None => Err(format!("{}: not an id (eight hex digits)", art::cut(id.trim(), 20))),
                         Some(x) if ix.by_id(&format!("{x:08x}")).is_empty() => Err(format!("no asset {}", id.trim())),
                         Some(_) if describe::tidy(w).is_empty() => Err("no words".to_string()),
-                        Some(x) => Ok((x, describe::tidy(w))),
+                        Some(x) => Ok((now(&ix, x), describe::tidy(w))),
                     },
                 };
                 match why {
@@ -1580,7 +1580,7 @@ fn score(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         for w in c[2].split_whitespace() {
             match u32::from_str_radix(w, 16) {
                 Ok(v) if w.len() == 8 => {
-                    if ix.by_id(w).is_empty() { let m = format!("{w}"); if !gone.contains(&m) { gone.push(m); } } else { right.push(v); }
+                    if ix.by_id(w).is_empty() { let m = format!("{w}"); if !gone.contains(&m) { gone.push(m); } } else { right.push(now(&ix, v)); }
                 }
                 _ => { bad(&format!("{w} is not an 8-hex id"), out); ok = false; break; }
             }
@@ -1596,7 +1596,7 @@ fn score(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         let mut line = format!("{label}  {h:.0} {r:.2} {rr:.2}  ({at})");
         // a fourth column holds the answers judged wrong; what is in neither has not been judged, and says so
         if let Some(w) = c.get(3) {
-            let wrong: Vec<u32> = w.split_whitespace().filter_map(|x| u32::from_str_radix(x, 16).ok()).collect();
+            let wrong: Vec<u32> = w.split_whitespace().filter_map(|x| u32::from_str_radix(x, 16).ok()).map(|x| now(&ix, x)).collect();
             let new: Vec<String> = found.iter().take(10).filter(|i| !right.contains(i) && !wrong.contains(i)).map(|i| format!("{i:08x}")).collect();
             if !new.is_empty() { let _ = write!(line, "  (not judged in the first 10: {})", new.join(" ")); unjudged += new.len(); }
         }
@@ -1782,6 +1782,8 @@ fn named(a: &Args, ix: &Index, w: &str) -> Result<u32, String> {
         _ => Err(format!("{w} could be:\n{}", v.iter().take(20).map(|r| line(&ix.rec(*r), BRIEF)).collect::<Vec<_>>().join("\n"))),
     }
 }
+/// The id an asset has now, for one it answers to; an id that names none or several stays as it is.
+fn now(ix: &Index, id: u32) -> u32 { match ix.by_id(&format!("{id:08x}"))[..] { [r] => ix.head(r).0, _ => id } }
 fn one(ix: &Index, id: &str) -> Result<u32, String> {
     match ix.by_id(id)[..] {
         [] => Err(format!("no asset {id}")),

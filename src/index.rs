@@ -173,10 +173,12 @@ pub fn family(name: &str, kind: &str) -> String {
 pub struct Rec {
     pub id: u32, pub kind: String, pub name: String, pub pack: String, pub facts: Facts, pub flags: String, pub builds: String,
     pub variants: u32, pub also: String, pub games: String, pub src: String, pub paths: Vec<String>, pub beside: String, pub kin: String,
+    /// Other ids it answers to, a comma between: what it would be called were it listed under another of its packs.
+    pub also_ids: String,
 }
 impl Rec {
     /// Column order of index.tsv; its first line repeats it.
-    pub const HEAD: &'static str = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint\tparts\tbeside\tkin";
+    pub const HEAD: &'static str = "id\tkind\tname\tpack\tw\th\td\ttris\tcolliders\tlods\tms\tpx\tvariants\tflags\tbuilds\tin_game\talso_in\tsource\ttextures\tpaths\ttags\tprint\tparts\tbeside\tkin\talso_ids";
     pub fn line(&self) -> String {
         let f = &self.facts;
         let n = |x: f32| if x > 0.0 { format!("{x:.2}") } else { String::new() };
@@ -184,7 +186,7 @@ impl Rec {
         let px = if f.px[0] > 0 { format!("{}x{}", f.px[0], f.px[1]) } else { String::new() };
         [format!("{:08x}", self.id), self.kind.clone(), self.name.clone(), self.pack.clone(), n(f.size[0]), n(f.size[1]), n(f.size[2]), u(f.tris),
             f.colliders.clone(), u(f.lods), u(f.ms), px, u(self.variants), self.flags.clone(), self.builds.clone(), self.games.clone(),
-            self.also.clone(), self.src.clone(), f.textures.clone(), self.paths.join("|"), f.tags.clone(), f.print.clone(), f.parts.clone(), self.beside.clone(), self.kin.clone()].join("\t")
+            self.also.clone(), self.src.clone(), f.textures.clone(), self.paths.join("|"), f.tags.clone(), f.print.clone(), f.parts.clone(), self.beside.clone(), self.kin.clone(), self.also_ids.clone()].join("\t")
     }
     pub fn parse(l: &str) -> Option<Rec> {
         let c: Vec<&str> = l.trim_end_matches('\n').split('\t').collect();
@@ -195,7 +197,7 @@ impl Rec {
         Some(Rec { id: u32::from_str_radix(c[0], 16).ok()?, kind: c[1].into(), name: c[2].into(), pack: c[3].into(),
             facts: Facts { size: [f(4), f(5), f(6)], tris: u(7), colliders: c[8].into(), lods: u(9), ms: u(10), px, textures: c[18].into(), err: String::new(), tags: c.get(20).unwrap_or(&"").to_string(), print: c.get(21).unwrap_or(&"").to_string(), parts: c.get(22).unwrap_or(&"").to_string(), core: String::new(), ver: 0 },
             variants: u(12), flags: c[13].into(), builds: c[14].into(), games: c[15].into(), also: c[16].into(), src: c[17].into(),
-            paths: c[19].split('|').map(|s| s.into()).collect(), beside: c.get(23).unwrap_or(&"").to_string(), kin: c.get(24).unwrap_or(&"").to_string() })
+            paths: c[19].split('|').map(|s| s.into()).collect(), beside: c.get(23).unwrap_or(&"").to_string(), kin: c.get(24).unwrap_or(&"").to_string(), also_ids: c.get(25).unwrap_or(&"").to_string() })
     }
     pub fn has(&self, flag: &str) -> bool { self.flags.split(' ').any(|f| f == flag) }
     /// The source a path of it is in and the path inside that source. A path in another source that holds its pack
@@ -561,6 +563,8 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
     let mut same: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     let mut recs: Vec<Rec> = Vec::with_capacity(groups.len());
     let mut folders: Vec<String> = Vec::with_capacity(groups.len());
+    // what each asset's id is made of, and the ids it would have under its other packs
+    let (mut keys, mut others): (Vec<String>, Vec<Vec<u32>>) = (Vec::new(), Vec::new());
     for (i, g) in groups.iter().enumerate() {
         // a game's copy of a library asset is a mark on that asset, not a second result
         if taken[i] { continue; }
@@ -579,6 +583,8 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
         let sized_as = |g: &Group, n: u64| g.files.iter().map(|f| files[*f].size).max() == Some(n);
         let skins = |paths: &[&File]| paths.iter().filter_map(|f| known.get(&format!("{}/{}", src[f.src].name, f.rel))).map(|k| k.2.textures.clone()).find(|t| !t.is_empty());
         let dup = format!("{}\0{}", g.kind, bare(&g.name));
+        let place = if matches!(g.kind, "model" | "vfx") { g.place.as_str() } else { paths[0].rel.rsplit_once('/').map(|x| x.0).unwrap_or("") };
+        let key = format!("{}/{}/{}/{}/{}", src[g.src].name, g.pack, g.kind, place, bare(&g.name));
         let mine = in_game.get(&i).map(|v| v.as_slice()).unwrap_or_default();
         let twin = if src[g.src].game { None } else { same.get(&dup).into_iter().flatten().find(|(k, o)| {
             let was: &Group = &groups[*o];
@@ -590,6 +596,7 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
             }
         }).copied() };
         if let Some((k, _)) = twin {
+            others[k].push(id_of(&key));
             let r: &mut Rec = &mut recs[k];
             if !r.also.split(',').any(|p| p == g.pack) { r.also = if r.also.is_empty() { g.pack.clone() } else { format!("{},{}", r.also, g.pack) }; }
             // its own files too, so it can be handed out from the pack it was asked under (after the first pack's, which name it)
@@ -644,14 +651,16 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
         if kind == "model" && facts.size == [0.0; 3] { flags.push(if errs > 0 { "unmeasured" } else { "nosize" }); }
         let games = if src[g.src].game { g.pack.clone() } else { mine.join(",") };
         let first = &paths[0].rel;
-        let place = if matches!(g.kind, "model" | "vfx") { g.place.as_str() } else { first.rsplit_once('/').map(|x| x.0).unwrap_or("") };
-        let id = id_of(&format!("{}/{}/{}/{}/{}", src[g.src].name, g.pack, g.kind, place, bare(&g.name)));
+        let id = id_of(&key);
         // the folders the whole pack sits in say nothing of this one; the one it sits in does, unless it is the pack's own
         let dirs: Vec<&str> = first.rsplit_once('/').map_or(vec![], |x| x.0.split('/').collect());
         folders.push(dirs[g.inside.min(dirs.len().saturating_sub(1)).max(g.depth).min(dirs.len())..].join("/"));
         recs.push(Rec { id, kind: kind.into(), name: g.name.clone(), pack: g.pack.clone(), facts, flags: flags.join(" "), builds: builds.join(" "),
-            variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().chain(&joined).map(|f| at(f, &src[g.src].name)).collect(), beside: String::new(), kin: String::new() });
+            variants: variants[&dkey[i]], also: String::new(), games, src: src[g.src].name.clone(), paths: paths.iter().chain(&joined).map(|f| at(f, &src[g.src].name)).collect(), beside: String::new(), kin: String::new(), also_ids: String::new() });
+        keys.push(key);
+        others.push(Vec::new());
     }
+    claim(&mut recs, &keys, others);
     scales(&mut recs);
     for r in recs.iter_mut() { let w = sized(r); if !w.is_empty() { if !r.facts.tags.is_empty() { r.facts.tags.push(' '); } r.facts.tags += &w.join(" "); } }
     felt(&mut recs);
@@ -660,6 +669,27 @@ fn write(src: &[Source], files: &[File], groups: &[Group], known: &Known, sums: 
     crate::kin::kin(&mut recs);
     crate::same::link(&mut recs);
     store(&recs, &folders, &labels())
+}
+/// Settles ids. An asset answers to its own id and to those it would have under its other packs, so one saved earlier
+/// holds when a pack earlier in order comes to ship the same file. An id is 32 bits: where two assets would have one
+/// for their own, neither is called by it; each gets another, and asked for the shared one afk lists both. Another
+/// asset's other id takes none away: looked up, an asset's own comes first.
+fn claim(recs: &mut [Rec], keys: &[String], others: Vec<Vec<u32>>) {
+    let mut own: HashMap<u32, u32> = HashMap::new();
+    for r in recs.iter() { *own.entry(r.id).or_default() += 1; }
+    // what a new id has to keep clear of
+    let mut taken: HashSet<u32> = own.keys().copied().chain(others.iter().flatten().copied()).collect();
+    for ((i, r), mut also) in recs.iter_mut().enumerate().zip(others) {
+        if own.get(&r.id).is_some_and(|n| *n > 1) {
+            also.push(r.id);
+            r.id = (1..).map(|n: u32| id_of(&format!("{}\0{n}", keys[i]))).find(|x| !taken.contains(x)).unwrap();
+            taken.insert(r.id);
+        }
+        also.retain(|x| *x != r.id);
+        also.sort_unstable();
+        also.dedup();
+        r.also_ids = also.iter().map(|x| format!("{x:08x}")).collect::<Vec<_>>().join(",");
+    }
 }
 /// Which library assets each game holds, and which of a game's things are copies of one. Of the assets called as it is,
 /// the one that is the same; failing that, one of the same form; a name alone will do when nothing can be compared
@@ -949,8 +979,8 @@ pub const SKIN: u32 = 64;
 pub const SORT: u32 = 128;
 /// How many of a posting's low bits say where the word stood.
 pub const BITS: u32 = 8;
-pub const PARTS: usize = 6;
-pub const MAGIC: &[u8; 8] = b"AFKIDX06";
+pub const PARTS: usize = 7;
+pub const MAGIC: &[u8; 8] = b"AFKIDX07";
 pub const ROW: usize = 40;
 
 /// Write index.tsv and index.bin.
@@ -962,6 +992,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
     let mut designs: HashMap<String, u32> = HashMap::new();
     let mut packs: HashMap<&str, Vec<String>> = HashMap::new();
     let mut ids: Vec<(u32, u32)> = Vec::with_capacity(recs.len());
+    let mut was: Vec<(u32, u32)> = Vec::new();
     let mut prints: Vec<u8> = Vec::with_capacity(recs.len() * 32);
     let mut counts: BTreeMap<&str, BTreeMap<&str, u32>> = BTreeMap::new();
     let add = |post: &mut HashMap<String, Vec<u32>>, w: &str, r: u32, f: u32| {
@@ -996,6 +1027,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
     for (i, r) in recs.iter().enumerate() {
         let n = i as u32;
         ids.push((r.id, n));
+        for x in r.also_ids.split(',').filter_map(|x| u32::from_str_radix(x, 16).ok()) { was.push((x, n)); }
         let inside = inside(&r.name, &solid);
         // what a pack ships is in it, whichever pack it is listed under
         for p in std::iter::once(r.pack.as_str()).chain(r.also.split(',').filter(|p| !p.is_empty())) { *counts.entry(p).or_default().entry(&r.kind).or_default() += 1; }
@@ -1068,6 +1100,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         for u in [r.facts.tris, bits, d, line.len() as u32, r.variants] { rows.extend(u.to_le_bytes()); }
     }
     ids.sort();
+    was.sort();
     let mut terms: Vec<(String, Vec<u32>)> = post.into_iter().collect();
     terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let (mut dict, mut names, mut lists) = (Vec::new(), Vec::new(), Vec::new());
@@ -1079,9 +1112,10 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         names.push(b'\n');
         for x in l { lists.extend(x.to_le_bytes()); }
     }
-    let idb: Vec<u8> = ids.iter().flat_map(|(a, b)| [a.to_le_bytes(), b.to_le_bytes()]).flatten().collect();
+    let pairs = |v: &[(u32, u32)]| -> Vec<u8> { v.iter().flat_map(|(a, b)| [a.to_le_bytes(), b.to_le_bytes()]).flatten().collect() };
+    let (idb, wasb) = (pairs(&ids), pairs(&was));
     // header: magic, counts, then offset and length of each part; every part starts on eight bytes
-    let parts: [&[u8]; PARTS] = [&rows, &dict, &names, &lists, &idb, &prints];
+    let parts: [&[u8]; PARTS] = [&rows, &dict, &names, &lists, &idb, &prints, &wasb];
     let mut head = MAGIC.to_vec();
     head.extend((recs.len() as u64).to_le_bytes());
     head.extend((tsv.len() as u64).to_le_bytes());
@@ -1182,12 +1216,28 @@ mod tests {
     #[test]
     fn records_survive_the_file() {
         let r = Rec { id: 7, kind: "model".into(), name: "a".into(), pack: "p".into(), facts: Facts { size: [1.0, 2.0, 3.5], tris: 9, colliders: "1 box".into(), lods: 2, ms: 3, px: [4, 5], textures: "t.png".into(), err: "".into(), tags: "red tiling".into(), print: "ab".into(), parts: "turret;wheel".into(), core: String::new(), ver: 0 }, beside: "b,c".into(), kin: "part:00000009".into(),
-            flags: "twin".into(), builds: "fbx tscn".into(), variants: 3, also: "q".into(), games: "g".into(), src: "s".into(), paths: vec!["x/a.fbx".into(), "y/a.tscn".into()] };
+            flags: "twin".into(), builds: "fbx tscn".into(), variants: 3, also: "q".into(), games: "g".into(), src: "s".into(), paths: vec!["x/a.fbx".into(), "y/a.tscn".into()], also_ids: "0000000a,0000000b".into() };
         let l = r.line();
         assert_eq!(l.split('\t').count(), Rec::HEAD.split('\t').count());
-        let want = ["00000007", "model", "a", "p", "1.00", "2.00", "3.50", "9", "1 box", "2", "3", "4x5", "3", "twin", "fbx tscn", "g", "q", "s", "t.png", "x/a.fbx|y/a.tscn", "red tiling", "ab", "turret;wheel", "b,c", "part:00000009"];
+        let want = ["00000007", "model", "a", "p", "1.00", "2.00", "3.50", "9", "1 box", "2", "3", "4x5", "3", "twin", "fbx tscn", "g", "q", "s", "t.png", "x/a.fbx|y/a.tscn", "red tiling", "ab", "turret;wheel", "b,c", "part:00000009", "0000000a,0000000b"];
         assert_eq!(l.split('\t').collect::<Vec<_>>(), want);
         assert_eq!(Rec::parse(&l).unwrap().line(), l);
+    }
+    /// An id two assets would have for their own is neither's; another asset's other id takes none away.
+    #[test]
+    fn a_claimed_id() {
+        let r = |id: u32| Rec { id, ..Default::default() };
+        // 1 is two assets' own; 2 is one asset's own and another's other id
+        let mut v = vec![r(1), r(1), r(2), r(3)];
+        let keys: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        claim(&mut v, &keys, vec![vec![], vec![], vec![], vec![2, 4, 4, 3]]);
+        assert_eq!((v[0].id, v[1].id, v[2].id, v[3].id), (id_of("a\x001"), id_of("b\x001"), 2, 3));
+        assert_eq!((v[0].also_ids.as_str(), v[1].also_ids.as_str(), v[2].also_ids.as_str()), ("00000001", "00000001", ""));
+        assert_eq!(v[3].also_ids, "00000002,00000004", "its own is no other id");
+        // two made of the same key are still told apart, and a new id keeps clear of one that is taken
+        let mut v = vec![r(9), r(9), r(id_of("k\x001"))];
+        claim(&mut v, &["k".into(), "k".into(), "m".into()], vec![vec![], vec![], vec![id_of("k\x002")]]);
+        assert_eq!((v[0].id, v[1].id), (id_of("k\x003"), id_of("k\x004")));
     }
     #[test]
     fn ignore_rules() {
