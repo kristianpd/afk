@@ -83,7 +83,7 @@ export const label = (t) => t.name + ', ' + (t.kind || 'thing') + (t.pack ? ' in
 
 export function picture(t, side, on) {
   return h('img', { src: src('/things/' + t.id + '/picture?side=' + side + '&on=' + (on || 'dark')), alt: label(t),
-    loading: 'lazy', width: side, height: side });
+    loading: 'lazy', fetchpriority: 'low', width: side, height: side });
 }
 
 // A picture and its name. opts: num, small, pick (a function(checked) for a "choose" box), chosen, extra (nodes), score.

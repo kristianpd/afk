@@ -93,6 +93,7 @@ await step('every picture has a name for a screen reader', `
   await until(() => $$('.card img').length);
   const bad = $$('img').filter(i => !i.alt);
   if (bad.length) throw new Error(bad.length + ' pictures without alt');
+  if ($$('.card img').some(i => i.getAttribute('fetchpriority') !== 'low')) throw new Error('a picture would go ahead of a search');
   return $$('.card img').length + ' pictures';`);
 await step('choosing fills the bar and the address', `
   click($$('.pick input')[0]); click($$('.pick input')[3]);

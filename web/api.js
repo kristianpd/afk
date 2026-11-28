@@ -29,7 +29,7 @@ export async function call(method, path, body) {
     ({ status, data } = await fake.handle(method, url, body, headers));
   } else {
     const res = await fetch(url, {
-      method, headers, credentials: 'same-origin',
+      method, headers, credentials: 'same-origin', priority: 'high',  // ahead of pictures queued for a socket
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     status = res.status;

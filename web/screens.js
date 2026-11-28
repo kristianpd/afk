@@ -499,7 +499,7 @@ function roleCard(r, i, hooks) {
           if (hooks.chosen.has(t.id)) { hooks.chosen.delete(t.id); hooks.chosen.set(x.id, pickOf(x)); hooks.keep(); hooks.drawBar(); }
           hooks.used.delete(t.id); if (x.id !== r.all[0].id) hooks.used.add(x.id); hooks.keep();
           r.thing = x; draw(); box.querySelector('.alt, .name').focus();
-        } }, h('img', { src: src('/things/' + x.id + '/picture?side=128&on=dark'), alt: 'Use ' + label(x), loading: 'lazy' })))) : null);
+        } }, h('img', { src: src('/things/' + x.id + '/picture?side=128&on=dark'), alt: 'Use ' + label(x), loading: 'lazy', fetchpriority: 'low' })))) : null);
   };
   draw();
   return box;
@@ -559,7 +559,7 @@ function packArticle(p, words) {
         style: 'align-self: flex-start' }, 'Search inside ' + p.pack)),
     h('div', { class: 'look', role: 'list', 'aria-label': 'Six things that show the look of ' + p.pack },
       p.look.map((t) => h('a', { href: link('thing/' + t.id), role: 'listitem' },
-        h('img', { src: src('/things/' + t.id + '/picture?side=256&on=dark'), alt: label(t), loading: 'lazy' })))));
+        h('img', { src: src('/things/' + t.id + '/picture?side=256&on=dark'), alt: label(t), loading: 'lazy', fetchpriority: 'low' })))));
 }
 
 export async function packList_({ main, params }) {
