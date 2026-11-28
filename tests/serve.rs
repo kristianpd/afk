@@ -472,3 +472,30 @@ fn agents_speak_mcp_over_http_and_standard_input() {
     let lines: Vec<&str> = out.lines().collect();
     assert!(o.status.success() && lines.len() == 2 && lines[0].contains("\"id\":1,\"result\"") && lines[1].contains("SM_Prop_Crate_01") && lines[1].contains("\"type\":\"image\""), "{out}");
 }
+
+#[test]
+fn the_server_writes_in_its_own_folder_alone() {
+    // as on the library's machine: afk's home read only but serve/, the library read only
+    use std::os::unix::fs::PermissionsExt;
+    let l = Lib::new("ro");
+    let t = l.token("all", "look,get,note");
+    let mode = |p: &std::path::Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    let home = l.dir.join("home");
+    let lib = l.dir.join("lib");
+    let dirs: Vec<PathBuf> = [home.clone(), lib.clone(), lib.join("models"), lib.join("models/fort-pack"), lib.join("models/fort-pack/FBX")].into();
+    for d in &dirs { mode(d, 0o555); }
+    let sv = l.serve(&[]);
+    let a = bearer(&t);
+    let tower = l.id("guard tower");
+    let f = sv.ask("POST", "/api/v1/run", &[&a], r#"{"argv":["find","guard tower","--sheet"]}"#);
+    let p = sv.ask("GET", &format!("/api/v1/things/{tower}/picture?side=128"), &[&a], "");
+    let g = sv.ask("POST", "/api/v1/get", &[&a], &format!(r#"{{"ids":["{tower}"],"for":"godot"}}"#));
+    let s = sv.ask("PUT", "/api/v1/sets/ro/roles/tower", &[&a], &format!(r#"{{"id":"{tower}"}}"#));
+    let c = sv.ask("PUT", &format!("/api/v1/things/{tower}/tags"), &[&a], r#"{"tags":["keep"]}"#);
+    for d in &dirs { mode(d, 0o755); }
+    assert!(f.status == 200 && f.text().contains("\"sheets\":[\"/api/v1/sheets/"), "{}", f.text());
+    assert_eq!(p.status, 200, "{}", p.text());
+    assert!(g.status == 200 && g.has("application/x-tar"), "{}", g.text());
+    assert_eq!(s.status, 200, "{}", s.text());
+    assert_eq!(c.status, 200, "{}", c.text());
+}

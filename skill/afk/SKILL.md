@@ -70,6 +70,9 @@ ambience loops; footsteps; sky; ground; HUD bars and buttons; animals.
 
 ## Cheap habits
 
+- After `afk login` (`afk where` says the server) every command here works the same against that server: sheets
+  are still paths on this machine, `get` still copies under DEST, and `reject`, `want` and `log` stay local.
+
 - An `is:` line says what a describer wrote it is; `is (like NAME):` is lent by a family member or look-alike in
   the same pack, so weaker: check the sheet. Keep a set to one look by its `style:` and `look:` words.
 - `(folder: kitchen)`, `(material: rust)` or `(pack: pirate)` says a word was found only there, below names;

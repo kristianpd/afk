@@ -20,8 +20,8 @@ picture per file. afk gives an agent three things instead:
 - **facts** in one short text line per asset, so wrong sizes and wrong kinds are thrown out before looking;
 - **cheap pictures**: one numbered sheet holds up to 36 assets.
 
-No server, no account, no engine and no model in the loop. Nothing in an asset file is run, and
-libraries are never written to.
+No account, no engine and no model in the loop; a server is optional, for other machines on the home network.
+Nothing in an asset file is run, and libraries are never written to.
 
 ## Quick start
 
@@ -112,6 +112,14 @@ mkdir -p ~/.claude/skills && cp -r skill/afk ~/.claude/skills/afk
 **Sheets.** Pictures are numbered, with the name under each and the longest side above. One sheet of up to
 36 assets costs about as much as two single pictures, so looking at candidates is cheap. Too many for one
 sheet go on several, each saying which numbers it holds.
+
+**From another machine.** `afk serve` on the machine that holds the library (on a NAS, the `afk-serve`
+service in `nas/compose.yaml`, see `nas/README.md`) answers over plain HTTP on the home network. On a laptop,
+`afk login http://HOST:2350` asks for a token made there with `afk token new`; after it the same commands ask
+the server, sheets land in the local sheet folder, and `get` unpacks under DEST. `reject`, `want` and `log`
+stay with the game's `.afk`. `afk where` says the server, `afk logout` forgets it. Agents that speak the Model
+Context Protocol use `afk mcp` (standard input and output) or `POST /mcp` with the token; no tool hands out
+files. `docs/API.md` has every route.
 
 ## Bring your own describer
 

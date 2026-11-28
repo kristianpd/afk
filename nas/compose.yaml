@@ -27,3 +27,33 @@ services:
       - "${AFK_ROOT:-/Volume1/@afk}/bin:${AFK_ROOT:-/Volume1/@afk}/bin:ro"
       - "${AFK_ROOT:-/Volume1/@afk}/home:${AFK_ROOT:-/Volume1/@afk}/home"
     command: ["/bin/sh", "${AFK_ROOT:-/Volume1/@afk}/bin/import.sh", "--watch"]
+  # afk serve (docs/API.md): the library for the command line, agents and the pages, on the home network alone.
+  # Started only when wanted: docker compose --profile serve up -d. Before it, make home/serve owned by AFK_USER.
+  serve:
+    image: alpine:3.23
+    container_name: afk-serve
+    profiles: ["serve"]
+    init: true
+    restart: unless-stopped
+    user: "${AFK_USER:-1016:997}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    pids_limit: 256
+    mem_limit: 2g
+    environment:
+      AFK_HOME: "${AFK_ROOT:-/Volume1/@afk}/home"
+      HOME: "${AFK_ROOT:-/Volume1/@afk}/home"
+    # AFK_BIND: the NAS's own address on the home network, where the port is published and nowhere else;
+    # until it is set, the NAS alone reaches it
+    ports: ["${AFK_BIND:-127.0.0.1}:${AFK_PORT:-2350}:2350"]
+    volumes:
+      # the library, the binary, the pages and afk's home are read only; serve/ is the server's own folder
+      - "${LIBRARY:-/Volume1/assets}:${LIBRARY:-/Volume1/assets}:ro"
+      - "${AFK_ROOT:-/Volume1/@afk}/bin:${AFK_ROOT:-/Volume1/@afk}/bin:ro"
+      - "${AFK_ROOT:-/Volume1/@afk}/home:${AFK_ROOT:-/Volume1/@afk}/home:ro"
+      - "${AFK_ROOT:-/Volume1/@afk}/home/serve:${AFK_ROOT:-/Volume1/@afk}/home/serve"
+      - "${AFK_ROOT:-/Volume1/@afk}/web:/web:ro"
+    # inside its container it listens on every address; outside, only AFK_BIND reaches it
+    command: ["${AFK_ROOT:-/Volume1/@afk}/bin/afk", "serve", "--bind", "0.0.0.0", "--port", "2350", "--web", "/web", "--host", "${AFK_HOSTS:-localhost}"]
