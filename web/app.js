@@ -7,8 +7,8 @@ const top = document.getElementById('top');
 const main = document.getElementById('main');
 const bar = document.getElementById('bar');
 
-const TABS = [['find', 'Find'], ['themes', 'Themes'], ['packs', 'Packs'], ['sets', 'Sets'], ['keys', 'Keys', 'run']];
-const SECTION = { find: 'find', thing: 'find', themes: 'themes', packs: 'packs', pack: 'packs', sets: 'sets', set: 'sets', keys: 'keys' };
+const TABS = [['find', 'Find'], ['packs', 'Packs'], ['sets', 'Sets'], ['keys', 'Keys', 'run']];
+const SECTION = { find: 'find', thing: 'find', themes: 'packs', packs: 'packs', pack: 'packs', sets: 'sets', set: 'sets', keys: 'keys' };
 
 function parse() {
   const raw = location.hash.slice(1);

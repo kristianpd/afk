@@ -43,7 +43,7 @@ export async function find({ main, bar, params }) {
   const input = h('input', { id: 'q', type: 'search', class: 'big', value: words, autocomplete: 'off',
     placeholder: 'tent, fire, backpack' });
   const form = h('form', { class: 'col', role: 'search', onsubmit: (e) => { e.preventDefault(); redo({ q: input.value.trim(), pick: '' }); } },
-    h('label', { class: 'lead', for: 'q' }, 'What do you need? One thing between commas.'),
+    h('label', { class: 'lead', for: 'q' }, 'Find single assets. What do you need? One thing between commas.'),
     h('div', { class: 'row' }, input, h('button', { class: 'main big', type: 'submit' }, 'Find')));
 
   const kindRow = h('div', { class: 'row', role: 'group', 'aria-label': 'Kinds' }, KINDS.map(([k, l]) =>
@@ -337,7 +337,7 @@ export async function sets({ main }) {
   const a = await call('GET', '/sets');
   const name = h('input', { id: 'new-set', type: 'text', pattern: '[A-Za-z0-9_\\-]{1,60}', required: true, placeholder: 'roadside-camp', autocomplete: 'off' });
   clear(main, h('h1', {}, 'Sets'),
-    h('p', { class: 'say' }, 'A set is a thing for each role a scene needs. It is the same whether you build it here or an agent saves what it picked.'),
+    h('p', { class: 'say' }, 'A set is your picks for one scene: one thing for each role it needs, such as shelter, fire or vehicle. It is the same whether you build it here or an agent saves what it picked. Choose things in Find and save them as a set.'),
     a.sets.length ? h('div', { class: 'table' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Set', 'Roles', 'Changed', 'By'].map((x) => h('th', { scope: 'col' }, x)))),
       h('tbody', {}, a.sets.map((s) => h('tr', {},
@@ -433,12 +433,11 @@ export async function set({ main, arg, params }) {
 
 export async function themes({ main, params }) {
   const words = params.get('q') || '';
-  title(words ? 'Theme: ' + words : 'Themes');
+  title(words ? 'Packs for: ' + words : 'Packs for a scene');
   const input = h('input', { id: 'theme', type: 'search', class: 'big', value: words, placeholder: 'roadside camp at night', autocomplete: 'off' });
   const out = h('div', { class: 'col', style: 'gap: 16px', 'aria-live': 'polite' });
-  clear(main, h('form', { class: 'col', role: 'search', onsubmit: (e) => { e.preventDefault(); go('themes', { q: input.value.trim() }); } },
-    h('label', { class: 'lead', for: 'theme' }, 'Start with a scene. afk answers with the packs that hold it.'),
-    h('div', { class: 'row' }, input, h('button', { class: 'main big', type: 'submit' }, 'Which packs'))), out);
+  clear(main, h('div', { class: 'row' }, h('h1', { class: 'grow' }, 'Packs for a scene'), h('a', { href: link('packs') }, 'All packs')),
+    sceneForm(input), out);
   if (!words) { input.focus(); return; }
   const a = await call('GET', '/theme?q=' + q(words) + '&n=5');
   if (!a.packs.length) out.append(h('p', { class: 'note' }, 'no good match'));
@@ -460,12 +459,22 @@ export async function themes({ main, params }) {
       h('a', { href: link('find', { q: x.words.join(',') || words, kind: x.kind }) }, 'find them')]), '.'));
 }
 
+function sceneForm(input) {
+  return h('form', { class: 'col', role: 'search', onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) go('themes', { q: input.value.trim() }); } },
+    h('label', { class: 'lead', for: input.id }, 'Describe a scene, and afk answers with the packs that suit it.'),
+    h('div', { class: 'row' }, input, h('button', { class: 'main big', type: 'submit' }, 'Which packs')));
+}
+
 export async function packList_({ main, params }) {
   const words = params.get('q') || '';
   title('Packs');
   const a = await call('GET', '/packs' + (words ? '?q=' + q(words) : ''));
   const input = h('input', { id: 'pack-q', type: 'search', value: words, placeholder: 'words in a pack’s name or labels', autocomplete: 'off', style: 'flex: 1 1 260px' });
+  const scene = h('input', { id: 'theme', type: 'search', class: 'big', placeholder: 'roadside camp at night', autocomplete: 'off' });
   clear(main, h('h1', {}, 'Packs'),
+    h('p', { class: 'say' }, 'A pack is a folder of assets as it came from whoever made it. Things from one pack look alike.'),
+    sceneForm(scene),
+    h('h2', { style: 'margin-top: 8px' }, 'Every pack'),
     h('form', { class: 'row', role: 'search', onsubmit: (e) => { e.preventDefault(); go('packs', { q: input.value.trim() }); } },
       h('label', { class: 'sr', for: 'pack-q' }, 'Packs whose name or labels hold'), input, h('button', { type: 'submit' }, 'Show')),
     h('p', { class: 'say' }, plural(a.packs.length, 'pack') + (words ? ' for “' + words + '”' : '')),
