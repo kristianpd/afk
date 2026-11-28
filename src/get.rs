@@ -71,6 +71,58 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
     }
     Ok(Got { at: main_at, copied, kept, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main) })
 }
+/// Where DEST sits in a Godot project: DEST's path from the folder that holds project.godot ("" at its root).
+pub fn in_project(dest: &Path) -> Option<String> {
+    let d = std::fs::canonicalize(dest).ok()?;
+    let top = d.ancestors().take(32).find(|a| a.join("project.godot").is_file())?;
+    let rel = d.strip_prefix(top).ok()?;
+    Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+}
+/// A Godot file's res:// paths start at its project's root. What was copied into DEST, a folder deeper in a
+/// project, is rewritten to say where it now is: in the text files written, each res:// path whose first folder
+/// is one that the copy put in DEST. What was already there is not touched; a binary resource cannot be rewritten
+/// and is named. The line to say, if any.
+pub fn rebase(dest: &Path, wrote: &[PathBuf], kept: &[PathBuf]) -> Option<String> {
+    let pre = in_project(dest)?;
+    if pre.is_empty() { return None; }
+    let rel = |p: &PathBuf| p.strip_prefix(dest).ok().map(Path::to_path_buf);
+    let tops: BTreeSet<String> = wrote.iter().chain(kept).filter_map(rel).filter(|r| r.components().count() > 1)
+        .filter_map(|r| r.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned())).collect();
+    if tops.is_empty() { return None; }
+    if !pre.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./ ".contains(&b)) {
+        return Some(format!("its res:// paths still start at the project's root: {pre} is not a folder name they can hold"));
+    }
+    let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let (mut moved, mut stuck) = (0, Vec::new());
+    for f in wrote {
+        let e = ext(f);
+        if !matches!(e.as_str(), "tscn" | "tres" | "import" | "gdshader" | "res" | "scn") { continue; }
+        if std::fs::metadata(f).map_or(true, |m| m.len() > 64 << 20) { continue; }
+        let Ok(b) = std::fs::read(f) else { continue };
+        let text = matches!(e.as_str(), "tscn" | "tres" | "import" | "gdshader");
+        let Some(t) = text.then(|| String::from_utf8(b.clone()).ok()).flatten() else {
+            if b.windows(6).any(|w| w == b"res://") { stuck.push(rel(f).unwrap_or_default().to_string_lossy().replace('\\', "/")); }
+            continue;
+        };
+        let mut o = String::with_capacity(t.len() + 64);
+        let mut rest = t.as_str();
+        while let Some(i) = rest.find("res://") {
+            o.push_str(&rest[..i + 6]);
+            rest = &rest[i + 6..];
+            let first = rest.split(['/', '"', '\'', '\n', ']', ')']).next().unwrap_or("");
+            if rest[first.len()..].starts_with('/') && tops.contains(first) { o.push_str(&pre); o.push('/'); }
+        }
+        o.push_str(rest);
+        if o != t && std::fs::write(f, o).is_ok() { moved += 1; }
+    }
+    let mut said = String::new();
+    if moved > 0 { said = format!("res:// paths in {moved} files now start at res://{pre}/, where DEST is in its project"); }
+    if !stuck.is_empty() {
+        if !said.is_empty() { said.push('\n'); }
+        said.push_str(&format!("binary, so its res:// paths still start at the project's root: {}", stuck.join(", ")));
+    }
+    (!said.is_empty()).then_some(said)
+}
 pub fn credit(r: &Rec, root: &Path, main: &str) -> String {
     let pack = pack_dir(root, main, &r.pack);
     let licence = std::fs::read_dir(&pack).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).find(|n| { let n = n.to_lowercase(); n.contains("licen") || n.contains("eula") || n == "pack.md" })).unwrap_or(None);

@@ -574,7 +574,8 @@ fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Resu
     for p in &g.kept { let _ = writeln!(out, "already there {}", p.display()); }
     for m in &g.missing { let _ = writeln!(out, "not found in the pack: {m}"); }
     if !g.missing.is_empty() { let _ = writeln!(out, "  what it has: afk packs {} -k texture", r.pack); }
-    if g.rooted && !dest.join("project.godot").exists() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is the project's root"); }
+    if g.rooted && get::in_project(dest).is_none() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is in a Godot project"); }
+    if let Some(l) = get::rebase(dest, &g.copied, &g.kept) { let _ = writeln!(out, "{l}"); }
     for (f, n) in [("x100?", "100"), ("x0.01?", "0.01")] { if r.has(f) { let _ = writeln!(out, "likely saved at the wrong scale: import it scaled by {n}"); } }
     credit(a, dest, &g.credit)?;
     let _ = writeln!(out, "credit {}: {}", credits(a, dest).display(), g.credit);
@@ -624,7 +625,7 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
             let g = if to == To::Unity { get::unity(&from, dest, &cache, a.on("force")).map_err(e)? } else { get::get(ix, r, dest, Some(&ext), a.on("force"))? };
             job.exact.insert(format!("{}: its own files, as they are", r.name));
             for m in g.missing { job.left.insert(format!("{}: {m} not found in the pack", r.name)); }
-            if g.rooted && !dest.join("project.godot").exists() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is the project's root"); }
+            if g.rooted && get::in_project(dest).is_none() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is in a Godot project"); }
             job.wrote.extend(g.copied);
             job.kept.extend(g.kept);
             if fits { collided(a, want, &mut job, r, &from, &g.at.to_string_lossy().replace('\\', "/"), 1.0, &cache, out)?; }
@@ -680,6 +681,8 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
     for p in &job.wrote { let _ = writeln!(out, "wrote {}", at(p).display()); }
     for p in &job.kept { let _ = writeln!(out, "already there {}", at(p).display()); }
     out.push_str(&job.report());
+    let (wrote, kept): (Vec<PathBuf>, Vec<PathBuf>) = (job.wrote.iter().map(|p| at(p)).collect(), job.kept.iter().map(|p| at(p)).collect());
+    if let Some(l) = get::rebase(dest, &wrote, &kept) { let _ = writeln!(out, "{l}"); }
     for c in &credits_of { credit(a, dest, c)?; }
     let _ = writeln!(out, "credit {}", credits(a, dest).display());
     Ok(())

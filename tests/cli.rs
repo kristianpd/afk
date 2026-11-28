@@ -255,11 +255,39 @@ fn godot_get(name: &str, project: bool) {
     b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
     b.ok(&["index"]);
     let o = b.ok(&["get", &b.id("hut"), "art"]);
-    assert!(o.contains("project's root"), "{o}");
+    assert!(o.contains("only resolve when DEST is in a Godot project"), "{o}");
     for f in ["Prefabs/Hut.tscn", "Meshes/hut.res", "Mat/wood.tres", "Tex/wood.png"] { assert!(b.dir.join("game/art").join(f).is_file(), "{f}: {o}"); }
     b.put("game/proj/project.godot", b"");
-    assert!(!b.ok(&["get", &b.id("hut"), "proj"]).contains("project's root"));
+    let o2 = b.ok(&["get", &b.id("hut"), "proj"]);
+    assert!(!o2.contains("Godot project") && !o2.contains("now start at"), "{o2}");
+    assert!(std::fs::read_to_string(b.dir.join("game/proj/Prefabs/Hut.tscn")).unwrap().contains("path=\"res://Meshes/hut.res\""));
     assert!(!b.dir.join("secret.gd").exists() && !b.dir.join("game/secret.gd").exists() && !o.contains("copied art/../"), "{o}");
+}
+
+#[test]
+fn get_deep_in_a_godot_project_says_where_its_paths_now_start() {
+    let b = Box_::new("tscn-deep");
+    b.put("lib/models/p/project.godot", b"");
+    b.put("lib/models/p/Meshes/hut.res", b"RSRC res://Mat/wood.tres");
+    b.put("lib/models/p/Mat/wood.tres", b"[ext_resource path=\"res://Tex/wood.png\"]");
+    b.put("lib/models/p/Tex/wood.png", b"x");
+    b.put("lib/models/p/Prefabs/Hut.tscn", b"[gd_scene]\n[ext_resource type=\"Mesh\" path=\"res://Meshes/hut.res\" id=\"1\"]\n[ext_resource type=\"Material\" path=\"res://Mat/wood.tres\" id=\"2\"]\n[ext_resource type=\"Script\" path=\"res://scripts/hut.gd\" id=\"3\"]\n");
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    b.put("game/project.godot", b"");
+    b.put("game/assets/kit/Tex/old.tres", b"[ext_resource path=\"res://Tex/old.png\"]");
+    let o = b.ok(&["get", &b.id("hut"), "assets/kit"]);
+    let hut = std::fs::read_to_string(b.dir.join("game/assets/kit/Prefabs/Hut.tscn")).unwrap();
+    assert!(hut.contains("path=\"res://assets/kit/Meshes/hut.res\"") && hut.contains("path=\"res://assets/kit/Mat/wood.tres\""), "{hut}\n{o}");
+    assert!(hut.contains("path=\"res://scripts/hut.gd\""), "a path to the game's own folder stays: {hut}");
+    assert!(std::fs::read_to_string(b.dir.join("game/assets/kit/Mat/wood.tres")).unwrap().contains("res://assets/kit/Tex/wood.png"));
+    assert_eq!(std::fs::read_to_string(b.dir.join("game/assets/kit/Tex/old.tres")).unwrap(), "[ext_resource path=\"res://Tex/old.png\"]", "what was there is not touched");
+    assert!(o.contains("now start at res://assets/kit/") && o.contains("binary") && o.contains("Meshes/hut.res"), "{o}");
+    assert!(!o.contains("only resolve"), "{o}");
+    // again: what is already there is left as it is, rewritten once
+    let o = b.ok(&["get", &b.id("hut"), "assets/kit"]);
+    assert!(!o.contains("now start at"), "{o}");
+    assert!(!std::fs::read_to_string(b.dir.join("game/assets/kit/Prefabs/Hut.tscn")).unwrap().contains("assets/kit/assets/kit"));
 }
 
 #[test]

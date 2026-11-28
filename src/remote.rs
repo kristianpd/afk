@@ -211,6 +211,16 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, dest
         kept += usize::from(!wrote);
     }
     if kept > 0 { out.push_str("--force writes over what is there\n"); }
+    let (wrote, there): (Vec<_>, Vec<_>) = done.iter().partition(|d| d.1);
+    let paths = |v: Vec<&(std::path::PathBuf, bool)>| v.into_iter().map(|d| d.0.clone()).collect::<Vec<_>>();
+    let (wrote, there) = (paths(wrote), paths(there));
+    match crate::get::rebase(dest, &wrote, &there) {
+        Some(l) => { let _ = writeln!(out, "{l}"); }
+        None if crate::get::in_project(dest).is_none() && wrote.iter().any(|p| p.extension().is_some_and(|e| e == "tscn")) => {
+            out.push_str("its paths start at res://, so they only resolve when DEST is in a Godot project\n");
+        }
+        None => {}
+    }
     Ok(0)
 }
 
