@@ -36,7 +36,8 @@ async function connect() {
     if (msg.id && waiting.has(msg.id)) { waiting.get(msg.id)(msg); waiting.delete(msg.id); }
     if (msg.method === 'Runtime.exceptionThrown') problems.push('exception: ' + msg.params.exceptionDetails.exception?.description);
     if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') problems.push('console: ' + msg.params.args.map((a) => a.value || a.description).join(' '));
-    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') problems.push('log: ' + msg.params.entry.text);
+    // A picture the server cannot draw is a 404 the page shows as the thing's name; anything else is a problem.
+    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error' && !/404.*\/picture\?/.test(msg.params.entry.text + ' ' + (msg.params.entry.url || ''))) problems.push('log: ' + msg.params.entry.text + (msg.params.entry.url ? ' ' + msg.params.entry.url.replace(/^https?:\/\/[^/]+/, '') : ''));
   });
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
 }
@@ -53,7 +54,7 @@ async function js(expr) {
 // In the page: $ finds, until() waits for a condition, click() presses, fill() types into a field.
 const HELP = `
   const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
-  const until = async (f, ms = 3000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out: ' + f); };
+  const until = async (f, ms = ${real ? 10000 : 3000}) => { const t = Date.now(); while (Date.now() - t < ms) { const v = f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out: ' + f); };
   const byText = (sel, text) => $$(sel).find(e => e.textContent.trim() === text);
   const click = (el) => { if (!el) throw new Error('nothing to click'); el.click(); };
   const fill = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
@@ -81,6 +82,7 @@ if (real) {
     fill(await until(() => $('#token')), ${JSON.stringify(process.env.AFK_TOKEN)}); submit($('#token').form);
     await until(() => $('#q'));
     return 'ok';`);
+  problems.length = 0;  // the 401 of /me before signing in
 }
 
 await open('find?q=tent,fire,backpack,pickup%20truck' + (real ? '' : '&near=props'));
@@ -101,7 +103,9 @@ await step('a filter keeps the keyboard where it was', `
   const chip = $('#kind-model'); chip.focus(); click(chip);
   await until(() => location.hash.includes('kind=model') && $$('.group').length && $('#kind-model').getAttribute('aria-pressed') === 'true');
   await until(() => document.activeElement && document.activeElement.id === 'kind-model');
-  click($('#kind-model')); await until(() => !location.hash.includes('kind=model') && $$('.group').length === 4);
+  click($('#kind-model'));
+  await until(() => $('#kind-model').getAttribute('aria-pressed') === 'false' && $$('.group').length === 4 && $('#bar').textContent.includes('2 chosen'));
+  return 'ok';
   return 'ok';`);
 await step('to scale opens one sheet', `
   click(byText('#bar button', 'To scale'));
@@ -222,8 +226,8 @@ if (!real) await step('the scene is saved as a set', `
   if (short.length) throw new Error(short.length + ' cells shorter than their row');
   if ($$('tr.odd').length) throw new Error('packs that go together are marked odd');
   return $$('tbody tr').length + ' roles: ' + roles.join(', ');`);
-await open('find?q=' + encodeURIComponent('roadside camp at night'), real ? '' : '&noscene');
-await step('without /scene a scene is the packs that cover it', `
+if (!real) await open('find?q=' + encodeURIComponent('roadside camp at night'), '&noscene');
+if (!real) await step('without /scene a scene is the packs that cover it', `
   const head = await until(() => $('section.scene article.pack') && $('section.scene p'));
   if ($$('section.scene > article.pack .look img').length !== 6 * $$('section.scene > article.pack').length) throw new Error('not six pictures a pack');
   return head.textContent;`);

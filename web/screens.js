@@ -65,6 +65,7 @@ export async function find({ main, bar, params }) {
     select('size', 'size', SIZES, all.size || ''), select('tris', 'tris', TRIS, all.tris || ''), state, near,
     all.pack ? h('button', { type: 'button', id: 'only-pack', class: 'on', onclick: () => redo({ pack: '' }) },
       'Only inside ' + all.pack, h('span', { 'aria-hidden': 'true' }, ' ✕'), h('span', { class: 'sr' }, ': show every pack')) : null);
+  if (all.near && all.near.includes(',')) near.append(h('option', { value: all.near, selected: true }, 'Keep to the look of: ' + all.near.split(',').join(', ')));
   allPacks().then((list) => { for (const p of list) near.append(h('option', { value: p, selected: p === all.near }, 'Keep to the look of: ' + p)); })
     .catch(() => {});
 
@@ -466,7 +467,7 @@ async function scene(words, box, hooks) {
       can('note') && filled.length ? h('button', { type: 'button', class: 'main', onclick: () =>
         saveAsSet(new Map(roles.filter((r) => r.thing).map((r) => [r.thing.id, { id: r.thing.id, name: r.thing.name, question: r.role }])), setName(words)) },
       'Save the scene as a set') : null,
-      roles.length ? h('a', { class: 'button', href: link('find', { q: roles.map((r) => r.role).join(','), near: a.packs.length ? a.packs[0].pack : '' }) },
+      roles.length ? h('a', { class: 'button', href: link('find', { q: roles.map((r) => r.role).join(','), near: a.packs.map((p) => p.pack).join(',') }) },
         'More for each role') : null,
       h('span', { class: 'say' }, plural(filled.length, 'role') + ' filled' + (filled.length < roles.length ? ' of ' + roles.length : '') + '. Choose the others from the row under each.')),
     alsoLine(a.also, words)));

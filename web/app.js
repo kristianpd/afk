@@ -118,5 +118,12 @@ async function render() {
 }
 
 addEventListener('hashchange', render);
+// A thing the server cannot draw (a sound it cannot read, say) shows its name where the picture would be.
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || img.dataset.failed) return;
+  img.dataset.failed = '1';
+  img.replaceWith(h('span', { class: 'nopic', role: 'img', 'aria-label': img.alt }, img.alt));
+}, true);
 document.querySelector('.skip').addEventListener('click', (e) => { e.preventDefault(); main.focus(); });
 render();

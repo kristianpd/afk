@@ -180,12 +180,13 @@ const NOUNS = { backpack: 'bags', tent: 'shelters', bonfire: 'fires', pickup_tru
 function ask(question, f) {
   const qw = words(question), qj = qw.join(' ');
   const rank = t => { const nm = pretty(t.name); return (nm === qj ? 100 : 0) + (nm.startsWith(qj) ? 30 : 0) - nm.length * 0.5 + (hay(t).length ? 0 : 0); };
-  const nearFirst = (a, b) => (f.near ? (b.pack === f.near) - (a.pack === f.near) : 0) || rank(b) - rank(a);
+  const nears = f.near ? f.near.split(',') : [], isNear = t => nears.includes(t.pack);
+  const nearFirst = (a, b) => (nears.length ? isNear(b) - isNear(a) : 0) || rank(b) - rank(a);
   const match = qw.length ? ALL.filter(t => passes(t, f) && qw.every(w => hasWord(hay(t), w))).sort(nearFirst) : [];
   const ids = new Set(match.map(t => t.id)), top = match[0] || null, say = [];
   let other = ALL.filter(t => !ids.has(t.id) && passes(t, f) && (qw.some(w => hasWord(hay(t), w)) || match.some(m => m.pack === t.pack && m.folder === t.folder))).sort(nearFirst);
   let near = [];
-  if (f.near && top && !match.some(t => t.pack === f.near)) {
+  if (nears.length === 1 && top && !match.some(isNear)) {
     say.push(`${f.near} has nothing called that; its ${NOUNS[question.trim()] || 'things'} most like it follow`);
     near = ALL.filter(t => t.pack === f.near && t.kind === top.kind && passes(t, f)).slice(0, 3);
     other = other.filter(t => !near.includes(t));
@@ -202,7 +203,7 @@ function like(t, f) {
   const sc = o => {
     const [r2, g2, b2] = rgb(o.col), cs = 1 - Math.hypot(r - r2, g - g2, b - b2) / 441.7;
     const ss = longest(t) && longest(o) ? Math.min(longest(t), longest(o)) / Math.max(longest(t), longest(o)) : 0.5;
-    const ps = o.pack === t.pack ? 1 : o.pack === f.near ? 0.8 : 0;
+    const ps = o.pack === t.pack ? 1 : (f.near || '').split(',').includes(o.pack) ? 0.8 : 0;
     return Math.round((0.5 * cs + 0.3 * ss + 0.2 * ps) * 100) / 100;
   };
   const list = ALL.filter(o => o !== t && o.kind === t.kind && !state.hidden[o.id]).map(o => ({ score: sc(o), thing: short(o) })).sort((a, c) => c.score - a.score);
@@ -248,7 +249,12 @@ function scene(q, n, f) {
     roles.push(hit.length ? { role: name, thing: short(hit[0]), other: hit.slice(1, 4).map(t => short(t)), say: '' }
       : { role: name, thing: null, other: [], say: 'no good match' });
   }
-  return { scene: q.trim(), packs, missing: [...wanted].filter(w => !got.has(w)), roles, also: th.also };
+  const last = (role, pick) => { const hit = ALL.filter(t => passes(t, { ...f, kind: null }) && pick(t)); roles.push(hit.length ? { role, thing: short(hit[0]), other: hit.slice(1, 4).map(t => short(t)), say: '' } : { role, thing: null, other: [], say: 'no good match' }); };
+  roles.splice(Math.max(0, n - 3));
+  last('ground', t => t.kind === 'texture' || t.kind === 'material');
+  last('ambience', t => t.kind === 'sound' && wanted.size && [...wanted].some(w => hasWord(hay(t), w)));
+  last('music', t => t.kind === 'sound' && hasWord(hay(t), 'music'));
+  return { scene: q.trim(), packs: packs.slice(0, 3), missing: [...wanted].filter(w => !got.has(w)), roles, also: th.also };
 }
 const packInfo = name => ({ pack: name, count: countOf(t => t.pack === name), labels: PACKS[name].labels, about: PACKS[name].about });
 function packPage(name, from, n) {
@@ -269,7 +275,7 @@ function setView(s) {
   const packs = {}; for (const r of s.roles) if (byId[r.id]) packs[byId[r.id].pack] = (packs[byId[r.id].pack] || 0) + 1;
   const common = Object.keys(packs).sort((a, b) => packs[b] - packs[a])[0], odd = [];
   if (common && packs[common] > 1) for (const r of s.roles) {
-    const t = byId[r.id]; if (!t || t.pack === common || PACKS[common].goes.includes(t.pack)) continue;
+    const t = byId[r.id]; if (!t || t.kind !== 'model' || t.pack === common || PACKS[common].goes.includes(t.pack)) continue;
     const own = ALL.find(o => o.pack === common && o.kind === t.kind && o.name.split('_')[0] === t.name.split('_')[0]);
     odd.push({ role: r.role, say: 'from another pack than the rest' + (own ? `; ${common} has a ${own.name.split('_')[0]} of its own` : '') });
   }
