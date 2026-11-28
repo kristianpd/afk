@@ -41,9 +41,9 @@ export async function find({ main, bar, params }) {
   lastFind = location.hash;
 
   const input = h('input', { id: 'q', type: 'search', class: 'big', value: words, autocomplete: 'off',
-    placeholder: 'tent, fire, backpack' });
+    placeholder: 'tent, fire, backpack  or  roadside camp at night' });
   const form = h('form', { class: 'col', role: 'search', onsubmit: (e) => { e.preventDefault(); redo({ q: input.value.trim(), pick: '' }); } },
-    h('label', { class: 'lead', for: 'q' }, 'Find single assets. What do you need? One thing between commas.'),
+    h('label', { class: 'lead', for: 'q' }, 'What do you need? Things between commas, or a scene in words.'),
     h('div', { class: 'row' }, input, h('button', { class: 'main big', type: 'submit' }, 'Find')));
 
   const kindRow = h('div', { class: 'row', role: 'group', 'aria-label': 'Kinds' }, KINDS.map(([k, l]) =>
@@ -70,7 +70,8 @@ export async function find({ main, bar, params }) {
   const banner = forSet ? h('p', { class: 'note' }, 'Choosing a thing for “' + forRole + '” in ',
     h('a', { href: link('set/' + forSet) }, forSet), '. Each picture has “Put in ' + forRole + '”.') : null;
   const results = h('div', { class: 'groups', 'aria-live': 'polite' });
-  clear(main, form, kindRow, filters, banner, results);
+  const sceneBox = h('div', { 'aria-live': 'polite' });
+  clear(main, form, kindRow, filters, banner, sceneBox, results);
   if (!words) input.focus();
 
   // What is chosen lives in the address (pick=id,id) without making a step for Back.
@@ -78,14 +79,19 @@ export async function find({ main, bar, params }) {
   const keep = () => { go('find', { ...all, pick: [...chosen.keys()].join(',') }, true); lastFind = location.hash; };
   const drawBar = () => footBar(bar, chosen, () => { chosen.clear(); keep(); drawBar(); for (const b of results.querySelectorAll('.pick input')) { b.checked = false; b.closest('.card').classList.remove('chosen'); } });
 
-  if (!words) { drawBar(); results.append(h('p', { class: 'say' }, 'Ask for several things at once: each question between commas gets its own row of pictures.')); return; }
+  if (!words) { drawBar(); results.append(h('p', { class: 'say' }, 'Ask for several things at once: each question between commas gets its own row of pictures. Or describe a scene, and afk answers with the packs that make it up together.')); return; }
+  // Words without commas read as a scene: the packs that make it up are asked for beside the things.
+  const sceneLike = !forSet && !words.includes(',') && words.trim().split(/\s+/).length >= 3;
+  const sceneAsked = sceneLike ? scene(words, sceneBox).catch((e) => clear(sceneBox, errorBox(e))) : null;
   results.append(h('p', { class: 'say' }, 'Looking…'));
   const ask = new URLSearchParams({ q: words, n: params.get('n') || '12' });
   for (const k of ['kind', 'size', 'tris', 'pack', 'near', 'with']) if (all[k]) ask.set(k, all[k]);
   const answer = await call('GET', '/find?' + ask);
+  if (!forSet && !sceneAsked && answer.groups.length === 1 && answer.groups[0].say.includes('a theme?')) scene(words, sceneBox).catch(() => {});
   let num = 0;
   clear(results);
   for (const g of answer.groups) {
+    if (sceneLike && !g.match.length && sceneBox.firstChild) continue;
     const things = [...g.match.map((t) => [t, false]), ...g.other.map((t) => [t, true])];
     const head = [plural(g.match.length, 'match', 'matches'), g.other.length ? g.other.length + ' near' : ''].filter(Boolean).join(', ');
     results.append(h('section', { class: 'group', 'aria-label': g.question },
@@ -367,7 +373,7 @@ export async function set({ main, arg, params }) {
     const odd = Object.fromEntries(s.odd.map((o) => [o.role, o.say]));
     const filled = s.roles.filter((r) => r.thing).length;
     const usual = majority(s.roles.map((r) => r.thing));
-    const finder = (r, extra) => link('find', { q: r.role, set: s.name, role: r.role, ...extra });
+    const finder = (r, extra) => link('find', { q: r.role.replace(/ \d+$/, ''), set: s.name, role: r.role, ...extra });
     const rows = s.roles.map((r) => {
       const t = r.thing;
       const acts = can('note') ? [
@@ -431,38 +437,65 @@ export async function set({ main, arg, params }) {
 
 /* ---------- Themes and packs ---------- */
 
-export async function themes({ main, params }) {
-  const words = params.get('q') || '';
-  title(words ? 'Packs for: ' + words : 'Packs for a scene');
-  const input = h('input', { id: 'theme', type: 'search', class: 'big', value: words, placeholder: 'roadside camp at night', autocomplete: 'off' });
-  const out = h('div', { class: 'col', style: 'gap: 16px', 'aria-live': 'polite' });
-  clear(main, h('div', { class: 'row' }, h('h1', { class: 'grow' }, 'Packs for a scene'), h('a', { href: link('packs') }, 'All packs')),
-    sceneForm(input), out);
-  if (!words) { input.focus(); return; }
+// The old address for a scene opens Find, where a scene is asked like anything else.
+export async function themes({ params }) {
+  location.replace(link('find', { q: params.get('q') || '' }));
+}
+
+const singular = (w) => w.replace(/^(a|an|the|some) /, '').replace(/ies$/, 'y').replace(/(ch|sh|x)es$/, '$1').replace(/([^s])s$/, '$1');
+
+// A scene answered as the packs that make it up together: the first pack that has some of its words, then each
+// pack that adds words the others lack; and one search for what those packs hold, kept to their look.
+async function scene(words, box) {
   const a = await call('GET', '/theme?q=' + q(words) + '&n=5');
-  if (!a.packs.length) out.append(h('p', { class: 'note' }, 'no good match'));
-  a.packs.forEach((p, i) => out.append(h('article', { class: 'pack', 'aria-labelledby': 'pack-' + i },
+  if (!a.packs.length) return;
+  const wanted = new Set(a.packs.flatMap((p) => [...p.has, ...p.lacks]));
+  const got = new Set();
+  const cover = [];
+  for (const p of a.packs) {
+    const adds = p.has.filter((w) => !got.has(w));
+    if (!adds.length) continue;
+    cover.push({ p, adds });
+    adds.forEach((w) => got.add(w));
+    if (got.size === wanted.size) break;
+  }
+  if (!cover.length) cover.push({ p: a.packs[0], adds: [] });
+  const missing = [...wanted].filter((w) => !got.has(w));
+  const fill = [...new Set(cover.flatMap(({ p }) => (p.holds || '').split(',').map((x) => singular(x.trim())).filter(Boolean).slice(0, 4)))].slice(0, 10);
+  const inCover = new Set(cover.map((c) => c.p.pack));
+  const rest = a.packs.filter((p) => !inCover.has(p.pack));
+  clear(box, h('section', { class: 'scene', 'aria-labelledby': 'scene-head' },
+    h('h2', { id: 'scene-head' }, 'A scene: ' + words),
+    h('p', {}, cover.length > 1 ? 'No one pack has it all; together these do. ' : '',
+      cover.map(({ p, adds }, i) => [i ? '; ' : '', h('a', { href: link('pack/' + p.pack) }, p.pack),
+        adds.length ? (i ? ' adds ' : ' has ') + adds.join(', ') : ' comes closest']),
+      missing.length ? '. Nothing has ' + missing.join(', ') : '', '.'),
+    fill.length ? h('div', { class: 'row' },
+      h('a', { class: 'button main', href: link('find', { q: fill.join(','), near: cover[0].p.pack }) }, 'Fill the scene from ' + (cover.length > 1 ? 'these packs' : cover[0].p.pack)),
+      h('span', { class: 'say' }, fill.join(', '))) : null,
+    cover.map(({ p }) => packArticle(p, words)),
+    rest.length ? h('details', {}, h('summary', {}, 'Other packs that suit it: ' + rest.map((p) => p.pack).join(', ')),
+      h('div', { class: 'col', style: 'gap: 12px; margin-top: 12px' }, rest.map((p) => packArticle(p, words)))) : null,
+    a.also.length ? h('p', { class: 'say' }, 'Elsewhere in the library for these words: ',
+      a.also.map((x, i) => [i ? ', ' : '', counts({ [x.kind]: x.count }) + (x.words.length ? ' (' + x.words.join(', ') + ')' : ''), ' ',
+        h('a', { href: link('find', { q: x.words.join(',') || words, kind: x.kind }) }, 'find them')]), '.') : null));
+}
+
+let articles = 0;
+function packArticle(p, words) {
+  const id = 'pack-' + (++articles);
+  return h('article', { class: 'pack', 'aria-labelledby': id },
     h('div', { class: 'about' },
-      h('h2', { id: 'pack-' + i }, h('a', { href: link('pack/' + p.pack) }, p.pack)),
+      h('h3', { id }, h('a', { href: link('pack/' + p.pack) }, p.pack)),
       h('span', {}, p.has.length ? ['Has: ', p.has.map((w, j) => [j ? ', ' : '', h('strong', {}, w)])] : 'Has none of the words',
         p.lacks.length ? ' · lacks: ' + p.lacks.join(', ') : ''),
-      p.label.length ? h('span', { class: 'dim' }, 'In its name or labels: ' + p.label.join(', ')) : null,
       h('span', { class: 'dim' }, 'Holds ' + counts(p.count) + (p.holds ? ': ' + p.holds : '')),
       p.goes_with.length ? h('span', { class: 'dim' }, 'Goes with: ', p.goes_with.map((g, j) => [j ? ', ' : '', h('a', { href: link('pack/' + g) }, g)])) : null,
-      h('a', { class: 'button ' + (i ? '' : 'main'), href: link('find', { q: (p.has.length ? p.has : words.split(' ')).join(','), pack: p.pack }),
+      h('a', { class: 'button', href: link('find', { q: (p.has.length ? p.has : words.split(' ')).join(','), pack: p.pack }),
         style: 'align-self: flex-start' }, 'Search inside ' + p.pack)),
     h('div', { class: 'look', role: 'list', 'aria-label': 'Six things that show the look of ' + p.pack },
       p.look.map((t) => h('a', { href: link('thing/' + t.id), role: 'listitem' },
-        h('img', { src: src('/things/' + t.id + '/picture?side=160&on=dark'), alt: label(t), loading: 'lazy' })))))));
-  if (a.also.length) out.append(h('p', { class: 'say' }, 'Elsewhere in the library for these words: ',
-    a.also.map((x, i) => [i ? ', ' : '', counts({ [x.kind]: x.count }) + (x.words.length ? ' (' + x.words.join(', ') + ')' : ''), ' ',
-      h('a', { href: link('find', { q: x.words.join(',') || words, kind: x.kind }) }, 'find them')]), '.'));
-}
-
-function sceneForm(input) {
-  return h('form', { class: 'col', role: 'search', onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) go('themes', { q: input.value.trim() }); } },
-    h('label', { class: 'lead', for: input.id }, 'Describe a scene, and afk answers with the packs that suit it.'),
-    h('div', { class: 'row' }, input, h('button', { class: 'main big', type: 'submit' }, 'Which packs')));
+        h('img', { src: src('/things/' + t.id + '/picture?side=160&on=dark'), alt: label(t), loading: 'lazy' })))));
 }
 
 export async function packList_({ main, params }) {
@@ -470,11 +503,8 @@ export async function packList_({ main, params }) {
   title('Packs');
   const a = await call('GET', '/packs' + (words ? '?q=' + q(words) : ''));
   const input = h('input', { id: 'pack-q', type: 'search', value: words, placeholder: 'words in a pack’s name or labels', autocomplete: 'off', style: 'flex: 1 1 260px' });
-  const scene = h('input', { id: 'theme', type: 'search', class: 'big', placeholder: 'roadside camp at night', autocomplete: 'off' });
   clear(main, h('h1', {}, 'Packs'),
-    h('p', { class: 'say' }, 'A pack is a folder of assets as it came from whoever made it. Things from one pack look alike.'),
-    sceneForm(scene),
-    h('h2', { style: 'margin-top: 8px' }, 'Every pack'),
+    h('p', { class: 'say' }, 'A pack is a folder of assets as it came from whoever made it. Things from one pack look alike. To start from a scene, describe it in Find: afk answers with the packs that make it up together.'),
     h('form', { class: 'row', role: 'search', onsubmit: (e) => { e.preventDefault(); go('packs', { q: input.value.trim() }); } },
       h('label', { class: 'sr', for: 'pack-q' }, 'Packs whose name or labels hold'), input, h('button', { type: 'submit' }, 'Show')),
     h('p', { class: 'say' }, plural(a.packs.length, 'pack') + (words ? ' for “' + words + '”' : '')),

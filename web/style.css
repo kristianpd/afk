@@ -144,6 +144,16 @@ tr.odd .why { font-size: 12px; color: var(--odd-ink); }
 td .row { gap: 4px; }
 td button, td .button { min-height: 36px; padding: 0 10px; white-space: nowrap; }
 
+/* A scene */
+section.scene { display: flex; flex-direction: column; gap: 12px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+section.scene h2 { font-size: 18px; }
+section.scene article.pack { padding: 12px 0 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+section.scene h3 { margin: 0; font-size: 17px; }
+details summary { cursor: pointer; min-height: 32px; color: var(--accent); }
+form.navq { display: flex; gap: 6px; }
+form.navq input { min-height: 36px; width: 200px; }
+form.navq button { min-height: 36px; }
+
 /* Themes */
 article.pack { display: flex; flex-wrap: wrap; gap: 20px; padding: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
 article.pack .about { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -169,6 +179,8 @@ pre.log { margin: 0; padding: 12px; background: var(--code); color: var(--code-i
 @media (max-width: 700px) {
   header nav { padding: 4px 16px; gap: 0 14px; }
   .state { width: 100%; order: 9; padding-bottom: 6px; }
+  form.navq { width: 100%; order: 8; padding-bottom: 6px; }
+  form.navq input { flex: 1 1 auto; width: auto; }
   main { padding: 16px 16px 32px; }
   #bar { padding: 10px 16px; }
   .card { width: calc(50% - 7px); }

@@ -182,11 +182,21 @@ if (!real) {
     return $('.cmd code').textContent;`);
 }
 
-await open('themes?q=roadside%20camp%20at%20night');
-await step('a theme answers with packs', `
-  await until(() => $$('article.pack').length);
-  if ($$('.look img').length !== 6 * $$('article.pack').length) throw new Error('not six pictures a pack');
-  return $$('article.pack h2').map(h => h.textContent).join(', ');`);
+await open('sets');
+await step('a scene asked from the box at the top', `
+  fill(await until(() => $('#nav-q')), 'roadside camp at night'); submit($('#nav-q').form);
+  await until(() => location.hash.startsWith('#find?q=roadside'));
+  const head = await until(() => $('section.scene p'));
+  if ($$('section.scene > article.pack .look img').length !== 6 * $$('section.scene > article.pack').length) throw new Error('not six pictures a pack');
+  return head.textContent;`);
+await step('a scene is filled from the packs that make it up', `
+  click(await until(() => $$('section.scene a.button').find(a => a.textContent.startsWith('Fill the scene'))));
+  await until(() => location.hash.includes('near=') && $$('.group').length > 1);
+  const packs = new Set($$('.card').map(c => c.querySelector('.what')).filter(Boolean).map(w => w.textContent.split(' · ')[0]));
+  if (!(${real} || packs.size > 1)) throw new Error('only from ' + [...packs]);
+  return $$('.group').length + ' rows from ' + [...packs].join(', ');`);
+await open('themes?q=roadside%20camp');
+await step('the old address of a scene opens Find', `await until(() => location.hash.startsWith('#find?q=roadside')); return 'ok';`);
 await open('packs');
 await step('the list of packs', `await until(() => $$('tbody tr').length); return $$('tbody tr').length + ' packs';`);
 await step('one pack by folder', `

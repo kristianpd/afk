@@ -27,11 +27,19 @@ function nav(route) {
     h('span', { class: 'brand' }, 'afk'),
     me.who ? TABS.filter((t) => !t[2] || can(t[2])).map(([r, l]) =>
       h('a', { class: 'tab', href: link(r), 'aria-current': section === r ? 'page' : null }, l)) : null,
+    me.who && route !== 'find' ? navFind() : null,
     h('span', { class: 'grow' }),
     FAKE ? h('span', { class: 'fake', title: 'Answers come from a made-up library in fake.js' }, 'fake library') : null,
     me.who ? h('span', { class: 'state' }, count(me.things) + ' things · indexed ' + ago(me.indexed)) : null,
-    me.who ? h('span', { class: 'who' }, me.who + ' · ' + me.can.join(', ')) : null,
+    me.who ? h('span', { class: 'who', title: 'May ' + me.can.join(', ') }, me.who) : null,
     me.who ? h('button', { type: 'button', class: 'quiet', onclick: signOut }, 'Sign out') : null));
+}
+
+// Things or a scene, asked from any page.
+function navFind() {
+  const input = h('input', { id: 'nav-q', type: 'search', placeholder: 'Find things or a scene', autocomplete: 'off', 'aria-label': 'Find things, or a scene in words' });
+  return h('form', { class: 'navq', role: 'search', onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) location.hash = link('find', { q: input.value.trim() }); } },
+    input, h('button', { type: 'submit' }, 'Find'));
 }
 
 async function signOut() {
