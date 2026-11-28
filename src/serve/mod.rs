@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Connections answered at once, and from one address; past these one is turned away with 429.
-pub const MOST_AT_ONCE: usize = 32;
-pub const MOST_FROM_ONE: usize = 8;
+pub const MOST_AT_ONCE: usize = 64;
+pub const MOST_FROM_ONE: usize = 16;
 
 pub struct Server {
     pub home: PathBuf,

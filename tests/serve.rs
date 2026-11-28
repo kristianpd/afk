@@ -140,9 +140,9 @@ fn requests_are_read_within_limits() {
     assert_eq!(s.raw(format!("GET /api/v1/me HTTP/1.1\r\nHost: evil.example:1\r\n{}\r\n\r\n", bearer(&t)).as_bytes()).status, 421);
     assert_eq!(s.raw(format!("GET /api/v1/me HTTP/1.1\r\nHost: localhost\r\n{}\r\n\r\n", bearer(&t)).as_bytes()).status, 200);
     // callers that say nothing hold a few places of their address's, not the server
-    let quiet: Vec<TcpStream> = (0..8).map(|_| TcpStream::connect(&s.at).unwrap()).collect();
+    let quiet: Vec<TcpStream> = (0..16).map(|_| TcpStream::connect(&s.at).unwrap()).collect();
     std::thread::sleep(std::time::Duration::from_millis(200));
-    assert_eq!(s.ask("GET", "/api/v1/me", &[&bearer(&t)], "").status, 429, "eight from one address at most");
+    assert_eq!(s.ask("GET", "/api/v1/me", &[&bearer(&t)], "").status, 429, "sixteen from one address at most: a browser holds six and a few it opened ahead");
     drop(quiet);
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert_eq!(s.ask("GET", "/api/v1/me", &[&bearer(&t)], "").status, 200);
@@ -293,4 +293,49 @@ fn sets_tags_and_hiding_work_from_the_command_line_and_the_server_alike() {
     let look = l.token("ro", "look");
     let r = sv.ask("POST", "/api/v1/run", &[&bearer(&look)], &format!("{{\"argv\":[\"pick\",\"a={tower}\",\"--save\",\"camp\"]}}"));
     assert_eq!(r.status, 403, "{}", r.text());
+}
+
+#[test]
+fn a_scene_is_drafted_from_the_packs_that_make_it_up() {
+    let l = Lib::new("scene");
+    let put = |rel: &str, b: &[u8]| { let p = l.dir.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, b).unwrap(); };
+    let cube = |h| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+    for (p, h) in [("SM_Prop_Camp_Fire_01", 60.0), ("SM_Prop_Camp_Tent_01", 300.0), ("SM_Prop_Camp_Tent_02", 320.0), ("CampCharacters", 180.0), ("SM_Prop_Knight_Statue_01", 400.0)] { put(&format!("lib/models/camp-pack/FBX/{p}.fbx"), &cube(h)); }
+    put("lib/audio/noise-pack/camp_night_ambience_loop.wav", &fixture::wav_bytes(3000));
+    put("lib/audio/noise-pack/happy_music_loop.wav", &fixture::wav_bytes(30000));
+    l.ok(&["index"]);
+    let t = l.token("pc", "look,note");
+    let sv = l.serve(&[]);
+    let a = bearer(&t);
+    let g = sv.ask("GET", "/api/v1/scene?q=guard%20tower%20camp%20at%20night&n=8", &[&a], "");
+    let s = g.text();
+    assert_eq!(g.status, 200, "{s}");
+    // two packs, each bringing what the other lacks
+    assert!(s.contains("{\"pack\":\"fort-pack\",\"words\":[\"guard\",\"tower\"]}") && s.contains("{\"pack\":\"camp-pack\",\"words\":[\"camp\",\"night\"]}"), "{s}");
+    assert!(s.contains("\"role\":\"fire\",\"thing\":{") && s.contains("\"role\":\"tent\",\"thing\":{"), "{s}");
+    assert!(s.contains("SM_Bld_GuardTower_0"), "{s}");
+    // a tent's other copy is one of its variants, not a role of its own
+    assert_eq!(s.matches("\"role\":\"tent\"").count(), 1, "{s}");
+    // a set of characters is no role; night is not found inside knight, and what a word names comes before
+    // what only its pack has (the statue is of the camp's pack)
+    assert!(!s.contains("CampCharacters") && !s.contains("\"role\":\"knight"), "{s}");
+    let at = |r: &str| s.find(&format!("\"role\":\"{r}\"")).unwrap_or(usize::MAX);
+    assert!(at("tent") < at("statue") && at("fire") < at("statue"), "{s}");
+    // the scene's own ambience; music of none of its words is no answer
+    assert!(s.contains("\"role\":\"ambience\",\"thing\":{") && s.contains("camp_night_ambience_loop"), "{s}");
+    assert!(s.contains("\"role\":\"music\",\"thing\":null,\"other\":[],\"say\":\"no good match\""), "{s}");
+    assert_eq!(sv.ask("GET", "/api/v1/scene?q=", &[&a], "").status, 400);
+    assert_eq!(sv.ask("GET", "/api/v1/scene?q=camp&n=99", &[&a], "").status, 400);
+    // the draft is kept whole with one PUT, and a second PUT replaces it
+    let fire = l.id("camp fire");
+    let body = format!("{{\"roles\":[{{\"role\":\"fire\",\"id\":\"{fire}\",\"note\":\"by the tents\"}},{{\"role\":\"music\",\"none\":true}}]}}");
+    let p = sv.ask("PUT", "/api/v1/sets/night-camp", &[&a], &body);
+    assert!(p.status == 200 && p.text().contains("by the tents") && p.text().contains("\"by\":\"pc\""), "{}", p.text());
+    assert!(l.ok(&["set", "night-camp"]).contains(&format!("fire\t{fire}")));
+    let p = sv.ask("PUT", "/api/v1/sets/night-camp", &[&a], "{\"roles\":[{\"role\":\"music\",\"none\":true}]}");
+    assert!(p.status == 200 && !p.text().contains("\"role\":\"fire\""), "{}", p.text());
+    assert!(!l.ok(&["set", "night-camp"]).contains("fire"), "a PUT of the whole set replaces it");
+    assert_eq!(sv.ask("PUT", "/api/v1/sets/night-camp", &[&a], "{\"roles\":[{\"role\":\"a\",\"none\":true},{\"role\":\"a\",\"none\":true}]}").status, 400);
+    assert_eq!(sv.ask("PUT", "/api/v1/sets/night-camp", &[&a], "{\"roles\":[{\"role\":\"a\",\"id\":\"ffffffff\"}]}").status, 404);
+    assert_eq!(sv.ask("PUT", "/api/v1/sets/night-camp", &[&bearer(&l.token("ro", "look"))], "{\"roles\":[]}").status, 403);
 }

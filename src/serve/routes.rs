@@ -115,6 +115,8 @@ pub fn api(sv: &Server, r: &Request, who: &Who, p: &[&str]) -> Response {
             ("GET", ["find"]) => { if let Some(e) = needs(who, "look") { return Err(e); } find(sv, r, who)? }
             ("GET", ["sheet"]) => { if let Some(e) = needs(who, "look") { return Err(e); } sheet(sv, r, who)? }
             ("GET", ["sheets", name]) => { if let Some(e) = needs(who, "look") { return Err(e); } kept_sheet(sv, name)? }
+            ("GET", ["scene"]) => { if let Some(e) = needs(who, "look") { return Err(e); } scene(sv, r, who)? }
+            ("PUT", ["sets", name]) => { if let Some(e) = needs(who, "note") { return Err(e); } put_set(sv, r, who, name)? }
             ("GET", ["theme"]) => { if let Some(e) = needs(who, "look") { return Err(e); } theme(sv, r, who)? }
             ("GET", ["packs"]) => { if let Some(e) = needs(who, "look") { return Err(e); } packs(r)? }
             ("GET", ["packs", name]) => { if let Some(e) = needs(who, "look") { return Err(e); } pack(sv, r, name)? }
@@ -145,7 +147,7 @@ pub fn api(sv: &Server, r: &Request, who: &Who, p: &[&str]) -> Response {
                 if sv.keys.drop(name).map_err(|e| Response::error(500, &e))? { Response::empty(204) } else { return Err(Response::error(404, &format!("no token {name}"))) }
             }
             ("GET", ["status"]) => { if let Some(e) = needs(who, "run") { return Err(e); } status(sv)? }
-            (_, ["me" | "find" | "sheet" | "theme" | "packs" | "sets" | "get" | "run" | "tokens" | "status"]) => return Err(Response::error(405, "not with that method")),
+            (_, ["me" | "find" | "scene" | "sheet" | "theme" | "packs" | "sets" | "get" | "run" | "tokens" | "status"]) => return Err(Response::error(405, "not with that method")),
             _ => return Err(Response::error(404, "no such route; see docs/API.md")),
         })
     };
@@ -332,6 +334,147 @@ fn theme(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
         p.look.iter().map(|x| thing(&notes, &ix.rec(*x))).collect::<Vec<_>>().join(","))).collect();
     let al: Vec<String> = also.iter().map(|x| format!("{{\"kind\":{},\"count\":{},\"words\":[{}]}}", json_str(x.kind), x.count, list(&x.words))).collect();
     Ok(ok(format!("{{\"packs\":[{}],\"also\":[{}]}}", p.join(","), al.join(","))))
+}
+/// A thing's role in a scene, from its name: the word it is, past what says only its sort and the scene's own word
+/// (SM_Prop_Camp_Tent_01: tent); a character keeps the scene's word (SM_Chr_Female_Pirate_01: female pirate).
+fn role_of(name: &str, asked: &str) -> String {
+    let all: Vec<String> = crate::util::words(name).into_iter().filter(|w| !crate::util::is_num(w) && w.len() > 2).map(|w| crate::util::singular(&w)).collect();
+    let person = crate::util::words(name).iter().any(|w| crate::words::sort_of(w) == Some("character"));
+    // words that say which copy a thing is, not what it is
+    let copy = |w: &str| matches!(w, "atlased" | "mini" | "insert" | "extra" | "alt" | "variant" | "lod" | "mat" | "combined" | "merged");
+    let v: Vec<&String> = all.iter().filter(|w| !crate::words::PREFIXES.contains(&w.as_str()) && crate::words::sort_of(w).is_none() && !copy(w)).collect();
+    let own: Vec<&String> = v.iter().copied().filter(|w| w.as_str() != asked).collect();
+    // a name that ends in the asked word is a thing for that place (Sign_ScienceLab, Flag_Pirate): its first word says what
+    let ends = v.last().is_some_and(|w| w.as_str() == asked) && !person;
+    match (if ends { own.first() } else { own.last() }, person && v.iter().any(|w| w.as_str() == asked)) {
+        (Some(a), true) => format!("{a} {asked}"),
+        (Some(a), false) => a.to_string(),
+        (None, _) => v.last().map_or(asked.to_string(), |w| w.to_string()),
+    }
+}
+/// Names that are no one thing a scene is made of: a whole set of characters, a building put together, a demo.
+fn no_role(name: &str) -> bool {
+    crate::util::words(name).iter().any(|w| matches!(w.as_str(), "characters" | "preset" | "presets" | "demo" | "overview" | "layout" | "example" | "showcase"))
+}
+/// What a scene needs past the things its words name, the question each is asked, and its kind.
+const NEEDS: [(&str, &str, &str); 3] = [("ground", "ground", "material"), ("ambience", "ambience", "sound"), ("music", "music", "sound")];
+/// The packs a scene is made of: the first whose look leads, then each that brings a word the others lack, at most this many.
+const SCENE_PACKS: usize = 3;
+/// `GET /scene?q=WORDS&n=8`: a draft set across the packs that make the scene up together.
+fn scene(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
+    let q = r.q("q").unwrap_or("").trim().to_string();
+    if q.is_empty() || q.len() > 300 { return Err(Response::error(400, "q: the scene in words, at most 300 letters")); }
+    let n = num(r, "n", 8, 1, 24)?;
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let cx = ctx(sv, who, ix.clone(), vec![]);
+    let mut got = Some((Vec::new(), Vec::new()));
+    let mut out = String::new();
+    crate::theme::run_into(&args(vec![q.clone()], &[("n", Some("10")), ("no-sheet", Some(""))]), &cx, &mut out, &mut got).map_err(|e| Response::error(400, &e))?;
+    let (packs, also) = got.unwrap_or_default();
+    // the scene's words, in the order it gave them
+    let known: std::collections::HashSet<&String> = packs.iter().flat_map(|p| p.has.iter().chain(&p.lacks)).collect();
+    let mut words: Vec<String> = Vec::new();
+    for w in crate::util::words(&q).iter().map(|w| crate::util::singular(w)) { if known.contains(&w) && !words.contains(&w) { words.push(w); } }
+    for w in known { if !words.contains(w) { words.push(w.clone()); } }
+    let mut cover: Vec<(String, Vec<String>)> = Vec::new();
+    for p in &packs {
+        if cover.len() >= SCENE_PACKS { break; }
+        let new: Vec<String> = p.has.iter().filter(|w| !cover.iter().any(|c| c.1.contains(w))).cloned().collect();
+        if cover.is_empty() || !new.is_empty() { cover.push((p.pack.clone(), new)); }
+    }
+    let missing: Vec<String> = words.iter().filter(|w| !cover.iter().any(|c| c.1.contains(w))).cloned().collect();
+    let near = cover.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(",");
+    let near = (!near.is_empty()).then_some(near.as_str());
+    let opts = |kind: Option<&str>| args(vec![], &[("kind", kind), ("size", r.q("size")), ("tris", r.q("tris")), ("with", r.q("with")), ("near", near)]);
+    // the things a scene's words name are models unless another kind is asked; its sounds and ground come below
+    let f = crate::filter(&opts(Some(r.q("kind").unwrap_or("model"))), &cx, &ix).map_err(|e| Response::error(400, &e))?;
+    let notes = Notes::read(&sv.home);
+    let mut used: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut take = |v: &[u32], used: &mut std::collections::HashSet<u32>| -> Vec<u32> {
+        v.iter().copied().filter(|x| used.insert(ix.row(*x).design) && names.insert(ix.name_of(*x).to_ascii_lowercase())).take(4).collect()
+    };
+    // each word's things, by the role their names give them, a word at a time in turn
+    // first what has the word in its own name, then what has it only by its pack, folder or materials
+    let mut by_word: Vec<Vec<(String, Vec<u32>)>> = Vec::new();
+    let mut lent: Vec<Vec<(String, Vec<u32>)>> = Vec::new();
+    for w in &words {
+        let mut ans = ix.find(w, &f, 60);
+        crate::once(&ix, &mut ans, 60);
+        let mut roles: Vec<(String, Vec<u32>)> = Vec::new();
+        let mut other: Vec<(String, Vec<u32>)> = Vec::new();
+        // a word found only inside another (night in Knight) is not had
+        for h in ans.hits.iter().filter(|h| h.lacks.is_empty() && h.near.is_empty() && h.part.is_empty() && !no_role(&ix.name_of(h.rec))) {
+            let roles = if h.from.is_none() && h.said.is_none() { &mut roles } else { &mut other };
+            let role = role_of(&ix.name_of(h.rec), w);
+            match roles.iter_mut().find(|x| x.0 == role) { Some(x) => x.1.push(h.rec), None => roles.push((role, vec![h.rec])) }
+        }
+        by_word.push(roles);
+        lent.push(other);
+    }
+    let room = n.saturating_sub(NEEDS.len()).max(1);
+    let mut roles: Vec<(String, Vec<u32>, &str)> = Vec::new();
+    for pass in [&by_word, &lent] {
+        let mut k = 0;
+        while roles.len() < room && pass.iter().any(|v| k < v.len()) {
+            for v in pass.iter() {
+                if roles.len() >= room { break; }
+                let Some((role, recs)) = v.get(k) else { continue };
+                if roles.iter().any(|x| x.0 == *role) { continue; }
+                let got = take(recs, &mut used);
+                if !got.is_empty() { roles.push((role.clone(), got, "")); }
+            }
+            k += 1;
+        }
+    }
+    for (role, ask, kind) in NEEDS {
+        if roles.len() >= n { break; }
+        let f = crate::filter(&opts(Some(kind)), &cx, &ix).map_err(|e| Response::error(400, &e))?;
+        // of the scene's own words where one has it (night ambience), else of none
+        let mut hits: Vec<u32> = Vec::new();
+        // music of no scene word is any music, and that is no answer (a graveyard's music is not a happy bounce)
+        let alone = (role != "music").then(|| ask.to_string());
+        for q in words.iter().map(|w| format!("{w} {ask}")).chain(alone) {
+            let mut ans = ix.find(&q, &f, 20);
+            crate::once(&ix, &mut ans, 20);
+            // a sting is no music; a map of how a surface bends is no ground
+            let flat = |n: u32| crate::util::words(&ix.name_of(n)).iter().any(|w| matches!(w.as_str(), "normal" | "normals" | "nrm" | "mask" | "roughness" | "height" | "ao"));
+            for h in ans.hits.iter().filter(|h| h.lacks.is_empty() && h.near.is_empty() && h.part.is_empty() && h.sting == 0 && !flat(h.rec) && !no_role(&ix.name_of(h.rec)) && !(role == "music" && crate::util::words(&ix.name_of(h.rec)).iter().any(|w| w == "box"))) { if !hits.contains(&h.rec) { hits.push(h.rec); } }
+            if hits.len() >= 4 { break; }
+        }
+        roles.push((role.to_string(), take(&hits, &mut used), "no good match"));
+    }
+    let rs: Vec<String> = roles.iter().map(|(role, v, say)| {
+        let t = |x: &u32| thing(&notes, &ix.rec(*x));
+        match v.split_first() {
+            Some((a, rest)) => format!("{{\"role\":{},\"thing\":{},\"other\":[{}]}}", json_str(role), t(a), rest.iter().map(t).collect::<Vec<_>>().join(",")),
+            None => format!("{{\"role\":{},\"thing\":null,\"other\":[],\"say\":{}}}", json_str(role), json_str(say)),
+        }
+    }).collect();
+    let ps: Vec<String> = cover.iter().map(|(p, w)| format!("{{\"pack\":{},\"words\":[{}]}}", json_str(p), list(w))).collect();
+    let al: Vec<String> = also.iter().map(|x| format!("{{\"kind\":{},\"count\":{},\"words\":[{}]}}", json_str(x.kind), x.count, list(&x.words))).collect();
+    Ok(ok(format!("{{\"scene\":{},\"packs\":[{}],\"missing\":[{}],\"roles\":[{}],\"also\":[{}]}}", json_str(&q), ps.join(","), list(&missing), rs.join(","), al.join(","))))
+}
+/// `PUT /sets/NAME` with `{"roles": [{"role", "id" | "none", "note"}]}`: the whole set at once, replacing what it held.
+fn put_set(sv: &Server, r: &Request, who: &Who, name: &str) -> Result<Response, Response> {
+    if !notes::set_ok(name) { return Err(Response::error(400, "a set's name is letters, digits, - and _, at most 60")); }
+    let j = body(r)?;
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let given = j.get("roles").map(|v| v.arr()).ok_or_else(|| Response::error(400, "body {\"roles\": [{\"role\": ..., \"id\": ...}]}"))?;
+    if given.len() > 100 { return Err(Response::error(400, "at most 100 roles")); }
+    let mut roles: Vec<notes::Role> = Vec::new();
+    for g in given {
+        let role = g.get("role").and_then(|x| x.str()).and_then(notes::role_ok).ok_or_else(|| Response::error(400, &format!("a role is 1 to {} letters, without / or =", notes::ROLE_LEN)))?;
+        if roles.iter().any(|x| x.role == role) { return Err(Response::error(400, &format!("{role}: a role once"))); }
+        let id = match g.get("id") { None | Some(Json::Null) => None, Some(x) => { let id = x.str().ok_or_else(|| Response::error(400, "id: 8 hex digits"))?; row(&ix, id)?; Some(id.to_string()) } };
+        let none = g.get("none").and_then(|x| x.bool()).unwrap_or(false);
+        if none && id.is_some() { return Err(Response::error(400, "a role holds a thing or none, not both")); }
+        let note = match g.get("note").and_then(|x| x.str()) { Some(t) if !t.trim().is_empty() => notes::said(t, notes::NOTE_LEN).ok_or_else(|| Response::error(400, &format!("a note is at most {} letters", notes::NOTE_LEN)))?, _ => String::new() };
+        roles.push(notes::Role { role, id, none, by: who.name.clone(), when: keys::now(), note });
+    }
+    let _g = sv.lock();
+    let s = notes::put_set(&sv.home, name, roles).map_err(|e| Response::error(500, &e))?;
+    Ok(ok(set_json(sv, &ix, &s)))
 }
 fn about(p: &[String; 4]) -> String { p[3].split("; ").find_map(|l| l.strip_prefix("about: ")).unwrap_or("").to_string() }
 fn packs(r: &Request) -> Result<Response, Response> {

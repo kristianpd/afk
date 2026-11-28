@@ -19,7 +19,7 @@ an asset file is run, the library is read only, and the server writes one folder
   405 a route that is not asked that way, 413 a body over the limit, 429 too many at once, 503 no index yet.
 - A request is asked for by an address, `localhost`, or a name given with `--host` (`--host nas.local`); any other
   name in `Host` is answered 421, so a page of another site that took a name over reaches nothing.
-- At most 32 connections at once and 8 from one address. A request is refused past 16 KB of headers or 1 MB of
+- At most 64 connections at once and 16 from one address (a browser holds six and a few opened ahead). A request is refused past 16 KB of headers or 1 MB of
   body, and dropped when its headers take more than 10 s, after 30 s of silence, or after 60 s in all.
   A body is sent whole with a `Content-Length` (no chunks) and is one JSON value with
   `Content-Type: application/json`; a form a page of another site could send is refused. One request a
@@ -110,7 +110,7 @@ on the command line of the machine whose afk home holds them.
 | `size` | longest side in metres, `1..4` |
 | `tris` | triangles, `..10000` |
 | `pack` | only inside this pack |
-| `near` | this pack's things first, then the packs that go with it |
+| `near` | this pack's things first, then the packs that go with it; a comma list keeps to several (`near=spooky,props`) |
 | `with` | a state: `broken`, `open`, `lit`... |
 | `n` | how many a question, 1 to 60, 12 if not said |
 
@@ -145,6 +145,39 @@ most 36. `&to_scale=1` draws them at one scale with a person; `&variants=1` with
 | `GET /packs?q=WORDS` | look | `{"packs": [{"pack": "props", "count": {"model": 412}, "labels": "", "about": ""}]}`, all of them without `q` |
 | `GET /packs/NAME?from=0&n=200` | look | `{"pack": "props", "count": {...}, "goes_with": [...], "things": 412, "folders": [{"folder": "camp", "things": [THING]}]}`; `things` is the whole count, `from` and `n` page through it |
 
+## A scene
+
+`GET /api/v1/scene?q=graveyard at night&n=8` drafts a set for a scene said in words, from the packs that make it
+up together.
+
+    {"scene": "graveyard at night",
+     "packs": [{"pack": "spooky", "words": ["graveyard"]}, {"pack": "props", "words": ["night"]}],
+     "missing": [],
+     "roles": [
+       {"role": "fence", "thing": THING, "other": [THING]},
+       {"role": "lantern", "thing": THING, "other": []},
+       {"role": "ground", "thing": THING, "other": [THING, THING]},
+       {"role": "ambience", "thing": THING, "other": [THING]},
+       {"role": "music", "thing": null, "other": [], "say": "no good match"}
+     ],
+     "also": [{"kind": "sound", "count": 14, "words": ["night"]}]}
+
+- `packs` are at most three: the one whose look leads (as `/theme` ranks them), then each that has a word of the
+  scene the ones before it lack. `words` are the words each one brings. `missing` are the scene's words that no
+  pack has.
+- `roles` are at most `n` (1 to 24, 8 by default). First come the things the scene's words name in their own
+  names, then those that have a word only by their pack or folder, taken a word at a time so every word gets a
+  role. A role is named from the thing's name (a camp's fire is `fire`; a sign for a lab is `sign`). Sets of
+  characters, put-together buildings and demos are not roles, and a word found inside another word (night in
+  knight) does not count.
+- The last three roles are always `ground` (a material, never a normal or height map), `ambience` and `music`
+  (sounds). Each is looked for with the scene's words first. Music is taken only with one of them; a role with
+  nothing is `null` with `say`.
+- `other` is up to three more for the same role, never another design of a thing already given.
+- `kind` (models by default), `size`, `tris` and `with` narrow the things as in `/find`.
+
+The draft is not kept. `PUT /sets/NAME` keeps it whole once a person or agent has chosen.
+
 ## Sets
 
 A set is a named answer: a thing for each role a scene needs. It is the same whether a person builds it in a
@@ -174,6 +207,7 @@ has left the library stays in its role with `"gone": true` in place of its facts
 
 | Route | Needs | Does |
 |---|---|---|
+| `PUT /sets/NAME` | note | body `{"roles": [{"role": "fire", "id": "a955ac5d", "note": ""}, {"role": "music", "none": true}]}`, at most 100 roles, each once. Replaces the whole set, and an empty list takes it away. Answers the set |
 | `PUT /sets/NAME/roles/ROLE` | note | body `{"id": "a955ac5d"}`, `{"none": true}` or `{}` for a role still to fill; an optional `"note"`. Makes the set if there is none. Answers the set |
 | `DELETE /sets/NAME/roles/ROLE` | note | takes the role out; answers the set |
 | `DELETE /sets/NAME` | note | 204 |

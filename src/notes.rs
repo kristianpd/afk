@@ -108,6 +108,17 @@ pub fn put_role(home: &Path, name: &str, r: Role) -> Result<Set, String> {
     save_sets(home, &all)?;
     Ok(all[i].clone())
 }
+/// A whole set at once, replacing what it held (no roles: the set is gone).
+pub fn put_set(home: &Path, name: &str, roles: Vec<Role>) -> Result<Set, String> {
+    if !set_ok(name) { return Err("a set's name is letters, digits, - and _, at most 60".into()); }
+    let _w = writing();
+    let mut all = sets(home);
+    let s = Set { name: name.into(), roles };
+    match all.iter_mut().find(|x| x.name == name) { Some(x) => *x = s.clone(), None => all.push(s.clone()) }
+    all.retain(|x| !x.roles.is_empty());
+    save_sets(home, &all)?;
+    Ok(s)
+}
 /// Takes a role out; None when there was no such set.
 pub fn drop_role(home: &Path, name: &str, role: &str) -> Result<Option<Set>, String> {
     let _w = writing();
