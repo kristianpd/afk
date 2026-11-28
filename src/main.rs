@@ -1556,6 +1556,29 @@ fn kind_and_dir(ix: &Index, r: u32) -> (String, String) {
     let first = paths.split('|').next().unwrap_or("");
     (col(1), first.rsplit_once('/').map_or(String::new(), |x| x.0.to_string()))
 }
+/// How many rows pass a test, on several threads when there are many (a common folder name at two million assets).
+fn count_rows(rows: &[u32], f: impl Fn(u32) -> bool + Sync) -> usize {
+    let k = util::threads().clamp(1, 8);
+    if rows.len() < 20_000 || k == 1 { return rows.iter().filter(|r| f(**r)).count(); }
+    let f = &f;
+    std::thread::scope(|s| {
+        let each: Vec<_> = rows.chunks(rows.len().div_ceil(k)).map(|c| s.spawn(move || c.iter().filter(|r| f(**r)).count())).collect();
+        each.into_iter().map(|h| h.join().unwrap_or(0)).sum()
+    })
+}
+/// Whether a row is of this kind and pack and its first file in this folder: `kind_and_dir` and `Index::head`, read in
+/// place, for the many rows of a folder.
+fn in_place(ix: &Index, r: u32, kind: &str, dir: &str, pack: &str) -> bool {
+    // a row's kind is in index.bin too: what is of another needs no line read
+    if KINDS.iter().position(|k| *k == kind).is_some_and(|k| ix.row(r).bits & 15 != k as u32) { return false; }
+    // a column says the words when it is them, or is not UTF-8 and reads as them
+    let is = |b: &[u8], s: &str| b == s.as_bytes() || std::str::from_utf8(b).is_err() && String::from_utf8_lossy(b) == s;
+    let mut c = ix.raw(r).split(|b| *b == b'\t');
+    let (k, p) = (c.nth(1).unwrap_or(&[]), c.nth(1).unwrap_or(&[]));
+    if !is(k, kind) || !is(p, pack) { return false; }
+    let first = c.nth(15).unwrap_or(&[]).split(|b| *b == b'|').next().unwrap_or(&[]);
+    is(first.iter().rposition(|b| *b == b'/').map_or(&[][..], |i| &first[..i]), dir)
+}
 /// One line when most of what a question found sits in one folder that holds many more of that kind (a folder of 67
 /// tracks, six shown), saying how to list them all; and, for a question of the ground, sky or other surroundings, one
 /// line naming the folders beside the first hit's in a pack of one look. Never a change to the order.
@@ -1567,14 +1590,13 @@ fn folder_hints(ix: &Index, hits: &[u32], q: &str) -> Vec<String> {
     let mut count: BTreeMap<&(String, String, String), usize> = BTreeMap::new();
     for a in &at { *count.entry(a).or_default() += 1; }
     let seg = |d: &str| d.rsplit('/').next().unwrap_or(d).to_string();
-    let styles = style::Styles::open();
     if let Some((top, c)) = count.iter().max_by_key(|x| (*x.1, std::cmp::Reverse(*x.0))).filter(|x| *x.1 >= 3 && *x.1 * 2 > hits.len()) {
         let (pack, kind, dir) = *top;
         let name = seg(dir);
         let fw = index::file_words(&name, &[]);
         // what sits in that folder has its words; the rarest of them is the shortest list to read
         let rows = fw.iter().map(|w| ix.in_folder(w)).filter(|v| !v.is_empty()).min_by_key(|v| v.len()).unwrap_or_else(|| ix.rows_of(pack));
-        let n = rows.into_iter().filter(|r| { let (k, d) = kind_and_dir(ix, *r); k == *kind && d == *dir && ix.head(*r).3 == *pack }).count();
+        let n = count_rows(&rows, |r| in_place(ix, r, kind, dir, pack));
         if n >= c * 2 && n > hits.len() {
             let word = ask.iter().find(|w| fw.contains(w)).or(fw.iter().find(|w| !words::kind_word(w))).or(ask.first()).cloned().unwrap_or_default();
             out.push(format!("folder {name} holds {n} {kind}s like these: afk packs {pack} {word} -k {kind}"));
@@ -1584,7 +1606,7 @@ fn folder_hints(ix: &Index, hits: &[u32], q: &str) -> Vec<String> {
     let (pack, kind, dir) = &at[0];
     // only of surfaces: a sky tower is a building, and what is beside it is not more sky
     let scene = ask.iter().any(|w| words::SCENE.contains(&w.as_str())) && matches!(kind.as_str(), "texture" | "material");
-    if scene && styles.as_ref().and_then(|s| s.coherent(pack)) == Some(true) {
+    if scene && style::Styles::open().as_ref().and_then(|s| s.coherent(pack)) == Some(true) {
         if let Some((parent, _)) = dir.rsplit_once('/') {
             let mut beside: BTreeMap<String, usize> = BTreeMap::new();
             for r in ix.rows_of(pack) {

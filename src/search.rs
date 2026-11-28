@@ -45,6 +45,25 @@ pub struct Answer { pub hits: Vec<Hit>, pub verdict: &'static str, pub unknown: 
 pub struct Held { pub words: Vec<String>, pub rows: HashMap<u32, bool> }
 /// Set with the words a record has itself when one of them is the thing's own and not only its pack's.
 const HERE: u32 = 1 << 31;
+/// What a search knows of a row it has met. `held`, `own`: a bit for each word of the question, those it has and those
+/// it has itself rather than something like (and `HERE`); `mine`: those found in the thing itself, not only in its
+/// pack; `named_in`: those in its name, tags, parts or description; `name_like`: those with a word like each, close,
+/// in its own name (a lantern for a lamp). `from_file`: the first word it has only in its files or pack: the word's
+/// place in the question, its bit and its term, packed (0 for none: a packed word always has a bit set). `marks`:
+/// `HEADED`, `CALLED`. `now`, `total`: the score of the word being read and of the words read; `bm`: its BM25 score;
+/// `tf`: one more than its slot in the word's fields, 0 for none.
+#[derive(Clone, Copy, Default)]
+struct Met { held: u32, own: u32, mine: u32, named_in: u32, name_like: u32, tf: u32, now: f32, total: f32, bm: f32, from_file: u64, marks: u8 }
+const NOT_MET: Met = Met { held: 0, own: 0, mine: 0, named_in: 0, name_like: 0, tf: 0, now: 0.0, total: 0.0, bm: 0.0, from_file: 0, marks: 0 };
+/// What is known of a row, met now if it was not.
+fn meet<'a>(at: &mut [u32], met: &'a mut Vec<Met>, r: u32) -> &'a mut Met {
+    let a = &mut at[r as usize];
+    if *a == 0 { met.push(NOT_MET); *a = met.len() as u32; }
+    &mut met[*a as usize - 1]
+}
+/// Marks of a row in a search: it has the question's head word in a name as its head, or is called by it.
+const HEADED: u8 = 1;
+const CALLED: u8 = 2;
 const ITSELF: f32 = 8.0;
 /// Where a describer's word counts: a little below a name.
 const SAID: f32 = 0.9;
@@ -308,43 +327,36 @@ impl Index {
         if !f.plain && (music || mood && q.iter().any(|w| words::sound_named(w))) { for g in words::MOODS { join(&mut groups, g); } }
         let stings = music && !has(words::STING_WORDS);
         let bm25 = bm25_on();
-        let mut bm: Vec<f32> = if bm25 { vec![0f32; self.n] } else { vec![] };
+        // what the search knows of each row it meets, in the order met; a row's place there, one more, is in `met_at`
+        // (0 for a row not met): the rows met lie together, not spread over arrays as long as the index
+        // (the lists a search fills are made as long as the index at once: what is not used is never touched, and none
+        // is copied as it grows, which is most of the cost of a common word at two million assets)
+        let mut met: Vec<Met> = Vec::with_capacity(self.n);
+        let mut met_at = vec![0u32; self.n];
         // the mean length of a name, from a sample of rows
         let avgdl = if bm25 { let k = (self.n / 4096).max(1); let v: Vec<f32> = (0..self.n).step_by(k).map(|r| ((self.row(r as u32).bits >> 8 & 255) as f32).max(1.0)).collect(); v.iter().sum::<f32>() / v.len().max(1) as f32 } else { 1.0 };
-        // per word of the question, the fields each row has it in: a slot per row, so no row is hashed
-        let mut slot: Vec<u32> = if bm25 { vec![u32::MAX; self.n] } else { vec![] };
-        let mut tf: Vec<(u32, [f32; 7])> = Vec::new();
-        let tf_of = |tf: &mut Vec<(u32, [f32; 7])>, slot: &mut Vec<u32>, r: u32| -> usize {
-            if slot[r as usize] == u32::MAX { slot[r as usize] = tf.len() as u32; tf.push((r, [0.0; 7])); }
-            slot[r as usize] as usize
+        // per word of the question, the fields each row has it in: a slot per row (`Met::tf`), so no row is hashed
+        let mut tf: Vec<(u32, [f32; 7])> = Vec::with_capacity(if bm25 { self.n } else { 0 });
+        let tf_of = |tf: &mut Vec<(u32, [f32; 7])>, m: &mut Met, r: u32| -> usize {
+            if m.tf == 0 { tf.push((r, [0.0; 7])); m.tf = tf.len() as u32; }
+            m.tf as usize - 1
         };
-        let mut total = vec![0f32; self.n];
-        let mut now = vec![0f32; self.n];
-        let mut seen: Vec<u32> = Vec::new();
-        let mut headed: HashSet<u32> = HashSet::new();
+        let mut seen: Vec<u32> = Vec::with_capacity(self.n);
+        // the rows the word being read was found in
+        let mut touched: Vec<u32> = Vec::with_capacity(self.n);
         let (mut sum_w, mut unknown, mut slips) = (0f32, Vec::new(), Vec::new());
-        // a bit for each word of the question: those a record has, and those it has itself rather than something like
-        let (mut held, mut own) = (vec![0u32; self.n], vec![0u32; self.n]);
-        // the words found in the thing itself, not only in its pack
-        let mut mine = vec![0u32; self.n];
         let mut means: Vec<Vec<Mean>> = Vec::new();
         // per word of the question, the index words that only have it inside them
         let mut inners: Vec<HashSet<usize>> = Vec::new();
         let mut need = 0u32;
         let said = self.said.as_ref();
         let mut from_said: HashMap<u32, (usize, u32, bool)> = HashMap::new();
-        // the words a record has in its name, tags, parts or description; and the first it has only in its files or pack:
-        // the word's place in the question, its bit and its term, packed
-        let mut named_in = vec![0u32; self.n];
-        // words with a word like each, close, in its own name (a lantern for a lamp)
-        let mut name_like = vec![0u32; self.n];
-        let mut from_file: HashMap<u32, u64> = HashMap::new();
         // a pair that names one thing ("guard tower" for guardtower) answers both of its words
         // what has the question's last word (its head noun) in its own name or described words, not only inside a
         // longer word, in a tag, folder, material or pack: only these move up by their look
-        let mut called: HashSet<u32> = HashSet::new();
         for (i, w) in q.iter().enumerate() {
             let (mut list, mut inner) = self.meanings_in(w, &groups, f.plain);
+            let inside = Inside::new(w);
             // the same in what the describer wrote
             let mut told: Vec<Mean> = said.map(|s| alike(s, w, &groups, f.plain).into_iter().map(|(term, (close, like))| Mean { term, close, like }).collect()).unwrap_or_default();
             let direct: usize = list.iter().filter(|m| m.close == 1.0).map(|m| self.term(m.term).2).sum::<usize>() + said.map_or(0, |s| told.iter().filter(|m| m.close == 1.0).map(|m| s.count(m.term)).sum());
@@ -379,7 +391,7 @@ impl Index {
             // a word for a kind of asset is seldom in a name
             if !words::kind_word(w) || q.len() == 1 { need |= bit; }
             sum_w += weight;
-            let mut touched: Vec<u32> = Vec::new();
+            touched.clear();
             tf.clear();
             for &Mean { term, close, like } in &list {
                 let (_, at, n) = self.term(term);
@@ -388,44 +400,46 @@ impl Index {
                 let part = inner.contains(&term);
                 for (r, bits) in self.list(at, n) {
                     // a word inside two name words joined is not in the name
-                    let bits = if part && bits & NAME != 0 && !self.one_word_has(r, w) { bits & !(NAME | HEAD) } else { bits };
+                    let bits = if part && bits & NAME != 0 && !inside.has(self.name_bytes(r)) { bits & !(NAME | HEAD) } else { bits };
                     if bits == 0 { continue; }
+                    let m = meet(&mut met_at, &mut met, r);
                     let place = if bits & NAME != 0 { 1.0 } else if bits & SORT != 0 { IN_SORT } else if bits & (TAG | PART) != 0 { 0.65 } else if bits & FOLDER != 0 { IN_FOLDER } else if bits & SKIN != 0 { IN_SKIN } else { IN_PACK };
                     let like = (like && !sort.is_some_and(|s| s.contains(&r))) || bits == PART || part;
                     // a word like it says less than the word itself
-                    if bm25 { let e = tf_of(&mut tf, &mut slot, r); let c = close * if like { LIKE_W } else { 1.0 }; for k in fields(bits) { tf[e].1[k] = tf[e].1[k].max(c); } }
+                    if bm25 { let e = tf_of(&mut tf, m, r); let c = close * if like { LIKE_W } else { 1.0 }; for k in fields(bits) { tf[e].1[k] = tf[e].1[k].max(c); } }
                     // the word itself counts before any word like it, wherever either is
                     let v = close * place + if like { 0.0 } else { ITSELF };
                     if close >= 0.6 {
-                        held[r as usize] |= bit;
-                        if !like { own[r as usize] |= bit | if bits & (NAME | FOLDER | TAG | SKIN | SORT) != 0 { HERE } else { 0 }; }
-                        if bits & (NAME | FOLDER | TAG | SKIN | PART | SORT) != 0 { mine[r as usize] |= bit; }
-                        if bits & (NAME | TAG | PART | SORT) != 0 { named_in[r as usize] |= bit; } else { from_file.entry(r).or_insert((i as u64) << 40 | (bits as u64) << 32 | term as u64); }
-                        if last && !like && bits & (NAME | SORT) != 0 && !inner.contains(&term) { called.insert(r); }
-                        if like && close >= 0.8 && bits & NAME != 0 { name_like[r as usize] |= bit; }
+                        m.held |= bit;
+                        if !like { m.own |= bit | if bits & (NAME | FOLDER | TAG | SKIN | SORT) != 0 { HERE } else { 0 }; }
+                        if bits & (NAME | FOLDER | TAG | SKIN | PART | SORT) != 0 { m.mine |= bit; }
+                        if bits & (NAME | TAG | PART | SORT) != 0 { m.named_in |= bit; } else if m.from_file == 0 { m.from_file = (i as u64) << 40 | (bits as u64) << 32 | term as u64; }
+                        if last && !like && bits & (NAME | SORT) != 0 && !part { m.marks |= CALLED; }
+                        if like && close >= 0.8 && bits & NAME != 0 { m.name_like |= bit; }
                     }
-                    let c = &mut now[r as usize];
+                    let c = &mut m.now;
                     if *c == 0.0 { touched.push(r); }
                     if v > *c { *c = v; }
-                    if last && bits & HEAD != 0 && close >= 0.75 { headed.insert(r); }
+                    if last && bits & HEAD != 0 && close >= 0.75 { m.marks |= HEADED; }
                 }
             }
             if let Some(s) = said {
                 for &Mean { term, close, like } in &told {
                     for (k, field) in s.posts(term) {
                         for (r, how) in s.fan(k).filter(|r| (r.0 as usize) < self.n) {
-                            if bm25 { let e = tf_of(&mut tf, &mut slot, r); tf[e].1[6] = tf[e].1[6].max(close * if like { LIKE_W } else { 1.0 }); }
+                            let m = meet(&mut met_at, &mut met, r);
+                            if bm25 { let e = tf_of(&mut tf, m, r); tf[e].1[6] = tf[e].1[6].max(close * if like { LIKE_W } else { 1.0 }); }
                             let v = close * [SAID, KIN, KIN, LOOKS][how as usize & 3] + if like { 0.0 } else { ITSELF };
                             if close >= 0.6 {
                                 // a word found only in what was written of it is said with the field it is in
-                                if held[r as usize] & bit == 0 { from_said.entry(r).or_insert((k, field, how != crate::describe::OWN)); }
-                                named_in[r as usize] |= bit;
-                                held[r as usize] |= bit;
-                                mine[r as usize] |= bit;
-                                if !like { own[r as usize] |= bit | HERE; }
-                                if last && !like { called.insert(r); }
+                                if m.held & bit == 0 { from_said.entry(r).or_insert((k, field, how != crate::describe::OWN)); }
+                                m.named_in |= bit;
+                                m.held |= bit;
+                                m.mine |= bit;
+                                if !like { m.own |= bit | HERE; }
+                                if last && !like { m.marks |= CALLED; }
                             }
-                            let c = &mut now[r as usize];
+                            let c = &mut m.now;
                             if *c == 0.0 { touched.push(r); }
                             if v > *c { *c = v; }
                         }
@@ -438,19 +452,20 @@ impl Index {
                 let qw = if last && q.len() > 1 { HEAD_W } else { 1.0 } * if words::kind_word(w) && q.len() > 1 { 0.35 } else { 1.0 };
                 let idf = qw * (1.0 + (self.n as f32 - df + 0.5) / (df + 0.5)).ln();
                 for (r, v) in &tf {
-                    slot[*r as usize] = u32::MAX;
+                    let m = &mut met[met_at[*r as usize] as usize - 1];
+                    m.tf = 0;
                     // what the describer wrote stands in for the name where the name lacks the word, and adds nothing where it has it
                     let t: f32 = v[1..6].iter().zip(&FIELD[1..6]).map(|(x, w)| x * w).sum::<f32>() + (v[0] * FIELD[0]).max(v[6] * FIELD[6]);
                     let dl = ((self.row(*r).bits >> 8 & 255) as f32).max(1.0);
-                    bm[*r as usize] += idf * t * (K1 + 1.0) / (t + K1 * (1.0 - B + B * dl / avgdl));
+                    m.bm += idf * t * (K1 + 1.0) / (t + K1 * (1.0 - B + B * dl / avgdl));
                 }
             }
-            for r in touched {
-                let c = &mut total[r as usize];
-                if *c == 0.0 { seen.push(r); }
-                let v = now[r as usize];
-                *c += if v >= ITSELF { v - ITSELF } else { v } * weight;
-                now[r as usize] = 0.0;
+            for &r in &touched {
+                let m = &mut met[met_at[r as usize] as usize - 1];
+                if m.total == 0.0 { seen.push(r); }
+                let v = m.now;
+                m.total += if v >= ITSELF { v - ITSELF } else { v } * weight;
+                m.now = 0.0;
             }
             // two words of the question side by side in a name ("sandbag wall") say more than each alone
             if bm25 {
@@ -461,7 +476,7 @@ impl Index {
                     let idf = PHRASE_W * (1.0 + (self.n as f32 - df + 0.5) / (df + 0.5)).ln();
                     for r in rows {
                         let dl = ((self.row(r).bits >> 8 & 255) as f32).max(1.0);
-                        bm[r as usize] += idf * FIELD[0] * (K1 + 1.0) / (FIELD[0] + K1 * (1.0 - B + B * dl / avgdl));
+                        meet(&mut met_at, &mut met, r).bm += idf * FIELD[0] * (K1 + 1.0) / (FIELD[0] + K1 * (1.0 - B + B * dl / avgdl));
                     }
                 }
             }
@@ -469,39 +484,55 @@ impl Index {
             inners.push(inner);
         }
         if need == 0 { need = (1 << q.len().min(31)) - 1; }
+        // what is known of a row; nothing for one not met
+        let got = |r: u32| met_at.get(r as usize).and_then(|a| a.checked_sub(1)).map_or(&NOT_MET, |a| &met[a as usize]);
         // a pack's name alone does not make a thing the answer
-        let whole = |r: u32| own[r as usize] & (need | HERE) == need | HERE;
+        let whole = |r: u32| got(r).own & (need | HERE) == need | HERE;
         // nor does its pack alone make it the thing asked for, the last word of the question
         let hb = if head < 31 { need & 1 << head } else { 0 };
-        let whole = |r: u32| whole(r) && mine[r as usize] & hb == hb;
+        let whole = |r: u32| whole(r) && got(r).mine & hb == hb;
         let pack = f.pack.as_ref();
         let kind = f.kind.as_ref().and_then(|k| KINDS.iter().position(|x| x == k)).map(|k| k as u32);
         // a hat is what is meant only when a piece worn is asked for
         let worn = q.iter().any(|w| crate::words::WORN.contains(&w.as_str()));
-        let mut best: HashMap<u32, (u32, f32, f32, u32)> = HashMap::new();
-        let bm_top = if bm25 { seen.iter().map(|r| bm[*r as usize]).fold(0.0, f32::max).max(1e-6) } else { 1.0 };
+        // the best row of each design, found by a slot per design (one more than its place in `v`, 0 for none)
+        let mut v: Vec<(u32, f32, f32, u32)> = Vec::with_capacity(seen.len());
+        let mut at_design = vec![0u32; self.n];
+        let bm_top = if bm25 { seen.iter().map(|r| got(*r).bm).fold(0.0, f32::max).max(1e-6) } else { 1.0 };
         for r in seen {
-            let s = total[r as usize] / sum_w;
-            if if bm25 { bm[r as usize] <= 0.0 } else { s < 0.15 } { continue; }
+            let s = got(r).total / sum_w;
+            if if bm25 { got(r).bm <= 0.0 } else { s < 0.15 } { continue; }
             let row = self.row(r);
-            if !keep(&row, f, kind) || pack.is_some_and(|p| !p.contains(&r)) || f.hide.contains(&r) || f.with.as_ref().is_some_and(|w| !w.contains(&r)) { continue; }
+            if !keep(&row, f, kind) || pack.is_some_and(|p| !p.contains(&r)) || !f.hide.is_empty() && f.hide.contains(&r) || f.with.as_ref().is_some_and(|w| !w.contains(&r)) { continue; }
             let k = row.bits & 15;
             let minor = kind.is_none() && named != Some(k as usize) && matches!(KINDS[k as usize], "texture" | "material" | "scene" | "font");
             // a flat card is seldom what is meant by the name of a thing
             let long = row.size.iter().copied().fold(0.0, f32::max);
             let card = row.tris > 0 && row.tris <= 16 && long > 0.0 && row.size.iter().any(|x| *x < long * 0.002);
             // BM25 has the length of a name in its own score
-            let text = if bm25 { bm[r as usize] / bm_top } else { s - 0.006 * (row.bits >> 8 & 255) as f32 };
-            let order = text - if card { 0.15 } else { 0.0 } + if headed.contains(&r) { 0.06 } else { 0.0 } - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } - if row.bits >> 19 & 1 != 0 { 0.3 } else { 0.0 } - if row.bits >> 20 & 1 != 0 && !worn { 0.1 } else { 0.0 } - if row.bits >> 21 & 1 != 0 { if bm25 { NOT_A_PERSON } else { 0.08 } } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
+            let text = if bm25 { got(r).bm / bm_top } else { s - 0.006 * (row.bits >> 8 & 255) as f32 };
+            let order = text - if card { 0.15 } else { 0.0 } + if got(r).marks & HEADED != 0 { 0.06 } else { 0.0 } - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } - if row.bits >> 19 & 1 != 0 { 0.3 } else { 0.0 } - if row.bits >> 20 & 1 != 0 && !worn { 0.1 } else { 0.0 } - if row.bits >> 21 & 1 != 0 { if bm25 { NOT_A_PERSON } else { 0.08 } } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
             // what has every word comes first, then what has something like each, then what lacks one
-            let step = if whole(r) { 0 } else if held[r as usize] & need == need && mine[r as usize] & hb == hb { 1 } else if mine[r as usize] & hb == hb || held[r as usize] & hb == 0 { 2 } else { 3 } + minor as u32 + if named.is_some_and(|n| n != k as usize) { 4 } else { 0 };
-            let e = best.entry(row.design).or_insert((u32::MAX, f32::MIN, 0.0, 0));
+            let step = if whole(r) { 0 } else if got(r).held & need == need && got(r).mine & hb == hb { 1 } else if got(r).mine & hb == hb || got(r).held & hb == 0 { 2 } else { 3 } + minor as u32 + if named.is_some_and(|n| n != k as usize) { 4 } else { 0 };
+            let d = &mut at_design[row.design as usize];
+            if *d == 0 { v.push((u32::MAX, f32::MIN, 0.0, 0)); *d = v.len() as u32; }
+            let e = &mut v[*d as usize - 1];
             if step < e.0 || step == e.0 && (order > e.1 + 1e-6 || ((order - e.1).abs() <= 1e-6 && r < e.3)) { *e = (step, order, s, r); }
         }
-        let mut v: Vec<(u32, f32, f32, u32)> = best.into_values().collect();
+        // rows are unique, so the order is total and an unstable sort gives it
+        let by = |a: &(u32, f32, f32, u32), b: &(u32, f32, f32, u32)| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.3.cmp(&b.3));
+        let sort = |v: &mut Vec<(u32, f32, f32, u32)>| v.sort_unstable_by(by);
+        // what is counted below does not hang on the order unless the order changes what is marked: sorted once, at the end
+        let late = !icon && !stings;
+        // the last sort: near no pack, only the first `want` are read in order (the rest are counted, or not read)
+        let last_sort = |v: &mut Vec<(u32, f32, f32, u32)>| {
+            let k = want.max(1);
+            if f.near.is_some() || v.len() <= k { return sort(v); }
+            v.select_nth_unstable_by(k - 1, by);
+            v[..k].sort_unstable_by(by);
+        };
         // a picture as big as a screen is not an icon
-        let sort = |v: &mut Vec<(u32, f32, f32, u32)>| v.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.3.cmp(&b.3)));
-        sort(&mut v);
+        if !late { sort(&mut v); }
         if icon {
             for x in v.iter_mut().take(200) { if self.rec(x.3).facts.px.iter().any(|p| *p >= 1024) { x.1 -= 0.4; x.2 -= 0.4; } }
             sort(&mut v);
@@ -518,21 +549,21 @@ impl Index {
         }
         let whole = |r: u32| whole(r) && !short.contains_key(&r);
         let sort_of = |r: u32| KINDS[(self.row(r).bits & 15) as usize];
-        let (mut kinds, mut without): (HashMap<&'static str, usize>, HashMap<(&'static str, u32), usize>) = Default::default();
+        let (mut count, mut without): ([usize; 16], HashMap<(&'static str, u32), usize>) = Default::default();
         for x in &v {
-            if whole(x.3) { *kinds.entry(sort_of(x.3)).or_default() += 1; continue; }
-            let lack = need & !held[x.3 as usize];
+            if whole(x.3) { count[(self.row(x.3).bits & 15) as usize] += 1; continue; }
+            let lack = need & !got(x.3).held;
             if lack.count_ones() == 1 { *without.entry((sort_of(x.3), lack.trailing_zeros())).or_default() += 1; }
         }
-        let mut kinds: Vec<(&'static str, usize)> = kinds.into_iter().collect();
+        let mut kinds: Vec<(&'static str, usize)> = (0..16).filter(|k| count[*k] > 0).map(|k| (KINDS[k], count[k])).collect();
         kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         // a word alone names a thing more often than what is done with it
         if q.len() == 1 { if let Some(m) = kinds.iter().position(|k| k.0 == "model").filter(|m| kinds[*m].1 * 2 >= kinds[0].1) { kinds[..=m].rotate_right(1); } }
         // where several kinds have every word, what there is most of leads
         if let (None, None, Some((lead, _)), true) = (kind, named, kinds.first(), kinds.len() > 1) {
             for x in v.iter_mut().filter(|x| x.0 == 0 && sort_of(x.3) == *lead) { x.1 += 0.1; }
-            sort(&mut v);
-        }
+            last_sort(&mut v);
+        } else if late { last_sort(&mut v); }
         // near some packs: within each step, theirs first, then the packs that go with them, then the rest
         let tiers: HashMap<u32, u8> = match f.near.as_ref() { Some(n) => v.iter().map(|x| (x.3, self.tier(x.3, n))).collect(), None => HashMap::new() };
         let looks = f.near.as_ref().map(|_| {
@@ -542,7 +573,7 @@ impl Index {
         });
         // when neither the packs nor those that go with them have it, a look further off says too little to reorder by
         // a word like it in the packs' own names (a console for a terminal) comes before the word itself elsewhere
-        if looks.is_some_and(|c| c[0] + c[1] > 0) { self.by_look(&mut v, |x| x.0.max(1), |x| x.3, &tiers, |x| !called.contains(&x.3) && !(x.0 == 1 && tiers.get(&x.3) == Some(&0) && (own[x.3 as usize] | name_like[x.3 as usize]) & need == need)); }
+        if looks.is_some_and(|c| c[0] + c[1] > 0) { self.by_look(&mut v, |x| x.0.max(1), |x| x.3, &tiers, |x| got(x.3).marks & CALLED == 0 && !(x.0 == 1 && tiers.get(&x.3) == Some(&0) && (got(x.3).own | got(x.3).name_like) & need == need)); }
         // a thing named for the whole role (every word, in order) from any pack is shown, after the packs' own, when
         // theirs has none so named: weaker names in a nearer look do not bury it
         let role: Vec<&str> = q.iter().enumerate().filter(|(i, _)| *i < 31 && need >> i & 1 == 1).map(|(_, w)| w.as_str()).collect();
@@ -558,18 +589,18 @@ impl Index {
         }
         let designs: usize = kinds.iter().map(|k| k.1).sum();
         let top = v.iter().map(|x| x.2).fold(0.0, f32::max);
-        let verdict = if designs > 0 { "strong" } else if v.first().is_some_and(|x| held[x.3 as usize] & need == need) && top >= 0.5 { "near" } else if top >= 0.5 { "fair" } else { "none" };
+        let verdict = if designs > 0 { "strong" } else if v.first().is_some_and(|x| got(x.3).held & need == need) && top >= 0.5 { "near" } else if top >= 0.5 { "fair" } else { "none" };
         if verdict == "none" { v.truncate(if q.len() >= 4 { 6 } else { 3 }); }
         v.truncate(want);
         // what has every word is shown before what does not
         // (or, near some packs, has something like each in their own names)
-        let mine_like = |x: &(u32, f32, f32, u32)| looks.is_some_and(|c| c[0] > 0) && x.0 == 1 && tiers.get(&x.3) == Some(&0) && (own[x.3 as usize] | name_like[x.3 as usize]) & need == need;
+        let mine_like = |x: &(u32, f32, f32, u32)| looks.is_some_and(|c| c[0] > 0) && x.0 == 1 && tiers.get(&x.3) == Some(&0) && (got(x.3).own | got(x.3).name_like) & need == need;
         v.sort_by_key(|x| !whole(x.3) && !mine_like(x));
         let kin: HashSet<u32> = v.iter().filter(|x| mine_like(x)).map(|x| x.3).collect();
         let mut hits: Vec<Hit> = v.into_iter().map(|(_, _, score, rec)| {
             let (mut lacks, mut near, mut part) = (vec![], vec![], vec![]);
-            for (i, w) in q.iter().enumerate().take(31).filter(|(i, _)| need >> i & 1 == 1 && own[rec as usize] >> i & 1 == 0) {
-                if held[rec as usize] >> i & 1 == 0 { lacks.push(w.clone()); continue; }
+            for (i, w) in q.iter().enumerate().take(31).filter(|(i, _)| need >> i & 1 == 1 && got(rec).own >> i & 1 == 0) {
+                if got(rec).held >> i & 1 == 0 { lacks.push(w.clone()); continue; }
                 let mut by: Vec<&Mean> = means[i].iter().filter(|m| m.close >= 0.6 && { let (_, at, n) = self.term(m.term); self.lists(at, n, rec) }).collect();
                 by.sort_by(|a, b| b.close.total_cmp(&a.close).then(a.term.cmp(&b.term)));
                 if let Some(m) = by.first() {
@@ -579,7 +610,7 @@ impl Index {
             }
             let said = from_said.get(&rec).and_then(|(k, f, _)| Some(said?.field(*k, *f))).filter(|s| !s.is_empty());
             // a word it has only in its folder, materials or pack is said with where it was found
-            let from = from_file.get(&rec).filter(|x| (**x >> 40) < 31 && named_in[rec as usize] >> (**x >> 40) & 1 == 0)
+            let from = Some(&got(rec).from_file).filter(|x| **x != 0).filter(|x| (**x >> 40) < 31 && got(rec).named_in >> (**x >> 40) & 1 == 0)
                 .map(|x| (where_from((*x >> 32 & 0xff) as u32), String::from_utf8_lossy(self.term((*x & 0xffff_ffff) as usize).0).into_owned()));
             let lent = from_said.get(&rec).is_some_and(|x| x.2);
             let other = tiers.get(&rec) == Some(&OTHER) && STYLED.contains(&sort_of(rec));
@@ -612,9 +643,8 @@ impl Index {
     /// How near a row's packs are to those asked for: 0 theirs, 1 of the packs that go with them, `OTHER` else.
     /// A row's name, as written.
     pub fn name_of(&self, r: u32) -> String { String::from_utf8_lossy(self.raw(r).split(|b| *b == b'\t').nth(2).unwrap_or(&[])).into_owned() }
-    /// Whether one word of a row's name (or the long form of a short one) has a word inside it: a word found inside
-    /// two name words joined (stall in Stairs_Tall) is in neither.
-    fn one_word_has(&self, r: u32, w: &str) -> bool { word_inside(&self.name_of(r), w) }
+    /// A row's name as it is in index.tsv, its bytes.
+    fn name_bytes(&self, r: u32) -> &[u8] { self.raw(r).split(|b| *b == b'\t').nth(2).unwrap_or(&[]) }
     pub fn tier(&self, r: u32, near: &HashMap<String, u8>) -> u8 {
         let line = self.raw(r);
         let col = |i: usize| line.split(|b| *b == b'\t').nth(i).unwrap_or(&[]);
@@ -642,6 +672,7 @@ impl Index {
     pub fn held_by(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Held {
         let mut h = Held::default();
         let (means, inner) = self.meanings_in(w, groups, plain);
+        let inside = Inside::new(w);
         for m in means.into_iter().filter(|m| m.close >= 0.6) {
             let (t, at, n) = self.term(m.term);
             let part = inner.contains(&m.term);
@@ -649,7 +680,7 @@ impl Index {
             if w.len() < 4 && t.len() > w.len() && t.starts_with(w.as_bytes()) { continue; }
             h.words.push(String::from_utf8_lossy(t).into_owned());
             for (r, bits) in self.list(at, n) {
-                let bits = if part && bits & NAME != 0 && !self.one_word_has(r, w) { bits & !(NAME | HEAD) } else { bits };
+                let bits = if part && bits & NAME != 0 && !inside.has(self.name_bytes(r)) { bits & !(NAME | HEAD) } else { bits };
                 if bits & (NAME | PART | FOLDER | SKIN | SORT) == 0 { continue; }
                 let e = h.rows.entry(r).or_insert(false);
                 *e |= bits & NAME != 0;
@@ -877,6 +908,40 @@ fn named_for(name: &str, role: &[&str]) -> bool {
 fn word_inside(name: &str, w: &str) -> bool {
     crate::util::words(name).iter().any(|x| x.contains(w) || words::SHORT.iter().any(|(s, l)| s == x && l.contains(w)))
 }
+/// Whether one word of a name (or the long form of a short one) has a word inside it: a word found inside two name
+/// words joined (stall in Stairs_Tall) is in neither. The same as `word_inside`, for one word asked of many names: an ASCII name (nearly all are) is split where it lies, as
+/// `util::words` splits it, with nothing made; any other is given to `word_inside`.
+struct Inside<'a> { w: &'a str, shorts: Vec<&'static str>, fast: bool }
+impl<'a> Inside<'a> {
+    fn new(w: &'a str) -> Self {
+        let shorts = words::SHORT.iter().filter(|(_, l)| l.contains(w)).map(|(s, _)| *s).collect();
+        Inside { w, shorts, fast: !w.is_empty() && w.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) }
+    }
+    fn has(&self, name: &[u8]) -> bool {
+        if !self.fast || !name.is_ascii() { return word_inside(&String::from_utf8_lossy(name), self.w); }
+        let w = self.w.as_bytes();
+        let hit = |x: &[u8]| x.windows(w.len()).any(|y| y.eq_ignore_ascii_case(w)) || self.shorts.iter().any(|s| x.eq_ignore_ascii_case(s.as_bytes()));
+        let c = name;
+        let mut start: Option<usize> = None;
+        for i in 0..c.len() {
+            let ch = c[i];
+            if !ch.is_ascii_alphanumeric() {
+                if let Some(s) = start.take() { if hit(&c[s..i]) { return true; } }
+                continue;
+            }
+            match start {
+                None => start = Some(i),
+                Some(s) => {
+                    let p = c[i - 1];
+                    let next_lower = c.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+                    let cut = (p.is_ascii_lowercase() && ch.is_ascii_uppercase()) || (p.is_ascii_uppercase() && ch.is_ascii_uppercase() && next_lower) || (p.is_ascii_alphabetic() != ch.is_ascii_alphabetic());
+                    if cut { if hit(&c[s..i]) { return true; } start = Some(i); }
+                }
+            }
+        }
+        start.is_some_and(|s| hit(&c[s..]))
+    }
+}
 /// How many letters must be put in, left out, changed or swapped with the next to make one word the other.
 fn slip(a: &[u8], b: &[u8]) -> usize {
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
@@ -903,7 +968,7 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{named_for, slip, word_inside};
+    use super::{named_for, slip, word_inside, Inside};
     #[test]
     fn a_name_is_for_the_whole_role_when_it_says_every_word_in_order() {
         assert!(named_for("SM_Prop_Market_Stall_01", &["market", "stall"]));
@@ -911,6 +976,14 @@ mod tests {
         assert!(named_for("SM_Prop_Market_Fruit_Stall_01", &["market", "stall"]), "a word between");
         assert!(!named_for("SM_Prop_Stall_Market_01", &["market", "stall"]), "out of order");
         assert!(!named_for("SM_Veh_Cart_01", &["market", "stall"]));
+    }
+    #[test]
+    fn inside_says_what_word_inside_says() {
+        let names = ["SM_Bld_House_Stairs_Tall_01", "SM_Prop_Cart_HotDog", "SM_Prop_Bookstall_01", "Veh_Pickup", "HTMLParser2Go", "ABCdef",
+            "wall", "StoneWall", "Stone_Wall-02b", "WALLs", "x", "", "__", "9Lives", "A1B2c3", "fx_FireWall", "Chr_Knight", "Café_Wall", "naïve-stall",
+            "UIButton", "btnPlay", "sfx Hit", "ico_wep", "Bldg_A", "chrome", "Wpn_Axe", "aA", "Aa", "AAa", "aAA", "a-a"];
+        let ws = ["wall", "stall", "dog", "vehicle", "build", "character", "go", "parser", "a", "aa", "2", "b2c", "effect", "e", "hit", "sound", "icon", "on", "weapon", "café", "Wall", ""];
+        for n in names { for w in ws { assert_eq!(Inside::new(w).has(n.as_bytes()), word_inside(n, w), "{n} {w}"); } }
     }
     #[test]
     fn a_word_inside_a_name_stays_inside_one_of_its_words() {

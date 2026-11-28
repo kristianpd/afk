@@ -90,7 +90,7 @@ $ afk get b5c46cc9 art/vehicles                                         # the fi
 - **Generic.** afk knows file formats, not stores, vendors or packs. Packs are folders.
 - **Two small dependencies**: `miniz_oxide` and `ruzstd`, for compressed data inside files.
 - **Files are untrusted.** Readers return an error on damage and never panic, run anything, or allocate by an unchecked length.
-- **Fast.** The bar is 50 ms for a search at two million assets. A few searches for common words are over it at that size today.
+- **Fast.** The bar is 50 ms for a search at two million assets, common words included (under 40 ms on a laptop; a small home server takes about twice as long).
 - **Text first, pictures on demand.** Every answer is short lines an agent can read; a sheet is drawn only when asked.
 - **Deterministic.** The same library gives the same ids, facts and sheets.
 
