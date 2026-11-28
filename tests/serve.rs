@@ -1,0 +1,238 @@
+//! `afk serve` on a small library written by the test, spoken to over a raw socket as any caller could.
+mod fixture;
+use std::io::{BufRead, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+struct Lib { dir: PathBuf }
+impl Drop for Lib { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+impl Lib {
+    fn new(name: &str) -> Lib {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("afk-serve-{name}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tmp")).unwrap();
+        let l = Lib { dir };
+        let put = |rel: &str, b: &[u8]| { let p = l.dir.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, b).unwrap(); };
+        let cube = |h| fixture::cube(50.0, h, 100.0, 1.0, true, true);
+        for (p, h) in [("SM_Bld_GuardTower_01", 900.0), ("SM_Bld_GuardTower_02", 800.0), ("SM_Prop_Crate_01", 100.0)] { put(&format!("lib/models/fort-pack/FBX/{p}.fbx"), &cube(h)); }
+        put("lib/audio/noise-pack/rifle_shot_far.wav", &fixture::wav_bytes(1500));
+        l.ok(&["add", l.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+        l.ok(&["index"]);
+        l
+    }
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
+        c.args(args).env("AFK_HOME", self.dir.join("home")).env("TMPDIR", self.dir.join("tmp")).env_remove("AFK_WORDS").current_dir(&self.dir);
+        c
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        let o = self.cmd(args).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+    fn token(&self, name: &str, can: &str) -> String { self.ok(&["token", "new", name, "--can", can]).lines().next().unwrap().to_string() }
+    fn id(&self, q: &str) -> String { self.ok(&["find", q]).lines().nth(1).unwrap()[..8].to_string() }
+    fn serve(&self, extra: &[&str]) -> Server {
+        let mut args = vec!["serve", "--port", "0"];
+        args.extend_from_slice(extra);
+        let mut c = self.cmd(&args).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let at = line.trim().rsplit("http://").next().unwrap().to_string();
+        assert!(line.starts_with("afk serve: listening on http://127.0.0.1:"), "{line}");
+        Server { child: c, at }
+    }
+}
+struct Server { child: Child, at: String }
+impl Drop for Server { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
+struct Got { status: u16, head: String, body: Vec<u8> }
+impl Got { fn text(&self) -> String { String::from_utf8_lossy(&self.body).into_owned() } fn has(&self, h: &str) -> bool { self.head.to_ascii_lowercase().contains(&h.to_ascii_lowercase()) } }
+impl Server {
+    /// Bytes as they are, and what came back.
+    fn raw(&self, req: &[u8]) -> Got {
+        let mut s = TcpStream::connect(&self.at).unwrap();
+        let _ = s.write_all(req);
+        let mut b = Vec::new();
+        let _ = s.read_to_end(&mut b);
+        let end = b.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(b.len());
+        let head = String::from_utf8_lossy(&b[..end]).into_owned();
+        let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        Got { status, head, body: b.get(end + 4..).unwrap_or(&[]).to_vec() }
+    }
+    fn ask(&self, method: &str, path: &str, headers: &[&str], body: &str) -> Got {
+        let mut r = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\n", self.at);
+        for h in headers { r.push_str(h); r.push_str("\r\n"); }
+        if !body.is_empty() { r.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len())); }
+        r.push_str("\r\n");
+        r.push_str(body);
+        self.raw(r.as_bytes())
+    }
+}
+fn bearer(t: &str) -> String { format!("Authorization: Bearer {t}") }
+
+#[test]
+fn a_key_is_needed_and_checked_whole() {
+    let l = Lib::new("keys");
+    let look = l.token("mac", "look");
+    let s = l.serve(&[]);
+    assert_eq!(s.ask("GET", "/api/v1/me", &[], "").status, 401);
+    assert_eq!(s.ask("GET", "/api/v1/me", &[&bearer(&look[..look.len() - 1])], "").status, 401, "a token cut short is no token");
+    assert_eq!(s.ask("GET", "/api/v1/me", &[&format!("Authorization: Basic {look}")], "").status, 401);
+    let me = s.ask("GET", "/api/v1/me", &[&bearer(&look)], "");
+    assert_eq!(me.status, 200, "{}", me.text());
+    assert!(me.text().contains("\"who\":\"mac\"") && me.text().contains("\"can\":[\"look\"]"), "{}", me.text());
+    // one that may only look may not change, get or run
+    let id = l.id("crate");
+    let put = s.ask("PUT", &format!("/api/v1/things/{id}/tags"), &[&bearer(&look)], "{\"tags\":[\"x\"]}");
+    assert_eq!(put.status, 403);
+    assert!(put.text().contains("\"needs\":\"note\""), "{}", put.text());
+    assert_eq!(s.ask("POST", "/api/v1/get", &[&bearer(&look)], &format!("{{\"ids\":[\"{id}\"]}}")).status, 403);
+    assert_eq!(s.ask("GET", "/api/v1/tokens", &[&bearer(&look)], "").status, 403);
+    // a token made while it runs is known at once; one dropped is gone at once
+    let more = l.token("pc", "look,run");
+    assert!(s.ask("GET", "/api/v1/tokens", &[&bearer(&more)], "").text().contains("\"name\":\"mac\""));
+    let list = l.ok(&["token", "list"]);
+    assert!(list.contains("mac\tlook") && !list.contains(&look[4..]), "{list}");
+    let file = std::fs::read_to_string(l.dir.join("home/serve/tokens.tsv")).unwrap();
+    assert!(!file.contains(&look[4..]) && !file.contains(&more[4..]), "only hashes are kept");
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(l.dir.join("home/serve/tokens.tsv")).unwrap().permissions().mode() & 0o777, 0o600); }
+    l.ok(&["token", "drop", "mac"]);
+    assert_eq!(s.ask("GET", "/api/v1/me", &[&bearer(&look)], "").status, 401);
+}
+
+#[test]
+fn requests_are_read_within_limits() {
+    let l = Lib::new("limits");
+    let t = l.token("mac", "look");
+    std::fs::create_dir_all(l.dir.join("web/a")).unwrap();
+    std::fs::write(l.dir.join("web/index.html"), "<p>afk</p>").unwrap();
+    std::fs::write(l.dir.join("secret.txt"), "not for you").unwrap();
+    let s = l.serve(&["--web", l.dir.join("web").to_str().unwrap()]);
+    let h = &s.at;
+    assert_eq!(s.raw(format!("GET /api/v1/me HTTP/1.1\r\nHost: {h}\r\nContent-Length: 0\r\nContent-Length: 5\r\n\r\n").as_bytes()).status, 400, "Content-Length twice");
+    assert_eq!(s.raw(format!("POST /api/v1/run HTTP/1.1\r\nHost: {h}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n").as_bytes()).status, 400, "no chunks");
+    assert_eq!(s.raw(format!("POST /api/v1/run HTTP/1.1\r\nHost: {h}\r\nContent-Length: 99999999\r\n\r\n").as_bytes()).status, 413);
+    assert_eq!(s.raw(format!("GET / HTTP/1.1\r\nHost: {h}\r\nX: {}\r\n\r\n", "a".repeat(20000)).as_bytes()).status, 431);
+    assert_eq!(s.raw(b"GET /\r\n\r\n").status, 400);
+    assert_eq!(s.raw(b"get / HTTP/1.1\r\n\r\n").status, 400);
+    assert_eq!(s.raw(format!("GET http://x/ HTTP/1.1\r\nHost: {h}\r\n\r\n").as_bytes()).status, 400);
+    // a body must say it is JSON: a form from another site is not one
+    let form = s.raw(format!("POST /api/v1/run HTTP/1.1\r\nHost: {h}\r\n{}\r\nContent-Type: text/plain\r\nContent-Length: 16\r\n\r\n{{\"argv\":[\"version\"]}}", bearer(&t)).as_bytes());
+    assert_eq!(form.status, 400, "{}", form.text());
+    // the pages' folder and nothing above it
+    let page = s.ask("GET", "/", &[], "");
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("afk") && page.has("Content-Security-Policy: default-src 'self'") && page.has("X-Content-Type-Options: nosniff"));
+    for p in ["/../secret.txt", "/%2e%2e/secret.txt", "/a/..%2f..%2fsecret.txt", "/.%2e/secret.txt", "/a/%2e%2e/%2e%2e/secret.txt", "/%00", "/a\\..\\..\\secret.txt"] {
+        let g = s.ask("GET", p, &[], "");
+        assert!(!g.text().contains("not for you") && g.status != 200, "{p}: {}", g.status);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(l.dir.join("secret.txt"), l.dir.join("web/a/out.txt")).unwrap();
+        assert_eq!(s.ask("GET", "/a/out.txt", &[], "").status, 404, "a link out of the pages' folder");
+    }
+    assert_eq!(s.ask("POST", "/", &[], "").status, 405);
+    // a caller that says nothing holds one place, not the server
+    let quiet: Vec<TcpStream> = (0..5).map(|_| TcpStream::connect(&s.at).unwrap()).collect();
+    assert_eq!(s.ask("GET", "/api/v1/me", &[&bearer(&t)], "").status, 200);
+    drop(quiet);
+}
+
+#[test]
+fn a_browser_session_comes_from_the_same_address() {
+    let l = Lib::new("session");
+    let t = l.token("mac", "look,note");
+    let s = l.serve(&[]);
+    let body = format!("{{\"token\":\"{t}\"}}");
+    assert_eq!(s.ask("POST", "/api/v1/session", &["Origin: http://evil.example"], &body).status, 403);
+    assert_eq!(s.ask("POST", "/api/v1/session", &[], "{\"token\":\"afk_00\"}").status, 401);
+    let g = s.ask("POST", "/api/v1/session", &[&format!("Origin: http://{}", s.at)], &body);
+    assert_eq!(g.status, 204, "{}", g.text());
+    let set = g.head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap().to_string();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict"), "{set}");
+    let sid = set.split("afk=").nth(1).unwrap().split(';').next().unwrap().to_string();
+    let c = format!("Cookie: afk={sid}");
+    assert!(s.ask("GET", "/api/v1/me", &[&c], "").text().contains("\"who\":\"mac\""));
+    assert_eq!(s.ask("GET", "/api/v1/me", &[&c, "Origin: http://evil.example"], "").status, 403, "a page of another site");
+    let id = l.id("crate");
+    let path = format!("/api/v1/things/{id}/tags");
+    assert_eq!(s.ask("PUT", &path, &[&c], "{\"tags\":[\"box\"]}").status, 403, "a change by cookie says it is afk's own page");
+    let put = s.ask("PUT", &path, &[&c, "X-Afk: 1"], "{\"tags\":[\"box\"]}");
+    assert_eq!(put.status, 200, "{}", put.text());
+    assert!(!std::fs::read_to_string(l.dir.join("home/serve/sessions.tsv")).unwrap().contains(&sid), "a session is kept as a hash");
+    assert_eq!(s.ask("DELETE", "/api/v1/session", &[&c, "X-Afk: 1"], "").status, 204);
+    assert_eq!(s.ask("GET", "/api/v1/me", &[&c], "").status, 401);
+}
+
+#[test]
+fn routes_answer_as_the_doc_says() {
+    let l = Lib::new("routes");
+    let t = l.token("mac", "look,get,note,run");
+    let s = l.serve(&[]);
+    let a = bearer(&t);
+    let get = |p: &str| s.ask("GET", p, &[&a], "");
+    let f = get("/api/v1/find?q=guard+tower,crate");
+    assert_eq!(f.status, 200, "{}", f.text());
+    assert!(f.text().contains("\"question\":\"guard tower\"") && f.text().contains("SM_Bld_GuardTower_01") && f.text().contains("SM_Prop_Crate_01"), "{}", f.text());
+    let none = get("/api/v1/find?q=zebra+saddle").text();
+    assert!(none.contains("no good match"), "{none}");
+    let id = l.id("crate");
+    let th = get(&format!("/api/v1/things/{id}"));
+    assert_eq!(th.status, 200, "{}", th.text());
+    // what is said of a file starts at the library's top folder and never above it
+    assert!(th.text().contains("\"paths\":[\"lib/models/fort-pack/FBX/SM_Prop_Crate_01.fbx\"") && !th.text().contains(l.dir.to_str().unwrap()), "{}", th.text());
+    for bad in ["../../etc", "0000000g", "%2e%2e", "ffffffff"] { assert!(matches!(get(&format!("/api/v1/things/{bad}")).status, 400 | 404), "{bad}"); }
+    let p = get(&format!("/api/v1/things/{id}/picture?side=64"));
+    assert_eq!(p.status, 200, "{}", p.text());
+    assert!(p.body.starts_with(b"\x89PNG") && p.has("Content-Type: image/png"));
+    let etag = p.head.lines().find(|l| l.to_ascii_lowercase().starts_with("etag:")).unwrap()[5..].trim().to_string();
+    assert_eq!(s.ask("GET", &format!("/api/v1/things/{id}/picture?side=64"), &[&a, &format!("If-None-Match: {etag}")], "").status, 304);
+    let on = get(&format!("/api/v1/things/{id}/picture?on=/etc/passwd"));
+    assert!(on.status == 400 && on.text().contains("on: dark"), "a background is a word, never a file: {}", on.text());
+    let snd = l.id("rifle shot");
+    let w = get(&format!("/api/v1/things/{snd}/sound"));
+    assert!(w.status == 200 && w.body.starts_with(b"RIFF"), "{}", w.status);
+    assert_eq!(get(&format!("/api/v1/things/{id}/sound")).status, 404);
+    // notes: a tag, a name of one's own, and hiding
+    let put = s.ask("PUT", &format!("/api/v1/things/{id}/tags"), &[&a], "{\"tags\":[\"loot box\",\"loot box\"]}");
+    assert!(put.text().contains("\"mine\":[\"loot box\"]"), "{}", put.text());
+    assert_eq!(s.ask("PUT", &format!("/api/v1/things/{id}/tags"), &[&a], "{\"tags\":[\"a\tb\"]} x").status, 400, "one JSON value");
+    assert!(s.ask("PUT", &format!("/api/v1/things/{id}/hidden"), &[&a], "{\"hidden\":true}").status == 200);
+    assert!(!get("/api/v1/find?q=crate").text().contains(&format!("\"id\":\"{id}\"")), "a hidden thing is out of every search");
+    s.ask("PUT", &format!("/api/v1/things/{id}/hidden"), &[&a], "{\"hidden\":false}");
+    // a sheet, drawn for this caller and handed over as a picture
+    let sh = get(&format!("/api/v1/sheet?ids={id}&cell=64"));
+    assert!(sh.status == 200 && sh.body.starts_with(b"\x89PNG"), "{}", sh.text());
+    assert_eq!(get("/api/v1/sheet?ids=../x").status, 400);
+    // run: reading commands only, and a sheet by address
+    let run = |argv: &str| s.ask("POST", "/api/v1/run", &[&a], &format!("{{\"argv\":{argv}}}"));
+    let r = run("[\"find\",\"guard tower\",\"--sheet\"]");
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert!(r.text().contains("SM_Bld_GuardTower_01") && r.text().contains("sheet: /api/v1/sheets/afk-sheet-"), "{}", r.text());
+    let at = r.text().split("/api/v1/sheets/").nth(1).unwrap()[..46].to_string();
+    assert!(get(&format!("/api/v1/sheets/{at}")).body.starts_with(b"\x89PNG"), "{at}");
+    assert_eq!(get("/api/v1/sheets/..%2findex.bin").status, 404);
+    for argv in ["[\"get\",\"x\",\"/tmp\"]", "[\"index\"]", "[\"add\",\"/\"]", "[\"find\",\"x\",\"-o\",\"/tmp/a\"]", "[\"sheet\",\"x\",\"--on\",\"/etc/passwd\"]", "[\"label\",\"x\"]", "[\"reject\",\"x\"]", "[\"describe\"]"] {
+        assert_eq!(run(argv).status, 400, "{argv}: {}", run(argv).text());
+    }
+    // get: the files as a tar, written nowhere but a folder of the server's own that is gone after
+    let tar = s.ask("POST", "/api/v1/get", &[&a], &format!("{{\"ids\":[\"{id}\"]}}"));
+    assert_eq!(tar.status, 200, "{}", tar.text());
+    assert!(tar.has("Content-Type: application/x-tar") && tar.body.len() % 512 == 0 && String::from_utf8_lossy(&tar.body).contains("SM_Prop_Crate_01.fbx\0"), "{}", tar.text());
+    assert_eq!(std::fs::read_dir(l.dir.join("home/serve/get")).map(|d| d.count()).unwrap_or(0), 0);
+    assert_eq!(s.ask("POST", "/api/v1/get", &[&a], "{\"ids\":[\"../../x\"]}").status, 400);
+    // the rest
+    assert!(get("/api/v1/packs").text().contains("\"pack\":\"fort-pack\""));
+    let pk = get("/api/v1/packs/fort-pack");
+    assert!(pk.status == 200 && pk.text().contains("SM_Prop_Crate_01"), "{}", pk.text());
+    assert_eq!(get("/api/v1/packs/..").status, 404);
+    assert_eq!(get("/api/v1/theme?q=fort").status, 200);
+    assert!(get("/api/v1/status").text().contains("\"name\":\"lib\""), "{}", get("/api/v1/status").text());
+    assert!(get(&format!("/api/v1/things/{id}/like")).status == 200);
+    assert_eq!(get("/api/v1/nothing").status, 404);
+    assert_eq!(s.ask("DELETE", "/api/v1/find", &[&a], "").status, 405);
+}

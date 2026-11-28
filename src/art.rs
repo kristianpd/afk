@@ -535,6 +535,15 @@ pub fn sheet(tiles: &[Tile], groups: &[(usize, String)], cell: usize, cols: usiz
     }
     o
 }
+/// One picture alone on a square of `side` over `back`, as large as fits.
+pub fn alone(p: &Pic, side: usize, back: &Back) -> Pic {
+    let mut o = Pic::new(side, side, match back { Back::Plain(c) => *c, Back::Auto => behind(p), _ => BACKS[0] });
+    if let Back::Check = back { for j in 0..side { for k in 0..side { let c = if (j / 12 + k / 12) % 2 == 0 { 70 } else { 110 }; o.px[j * side + k] = [c, c, c, 255]; } } }
+    let room = side.saturating_sub(side / 16).max(1);
+    let q = if p.w <= room && p.h <= room && p.w * 2 > room { p.fit(p.w.max(1), p.h.max(1)) } else { let k = (room as f32 / p.w.max(p.h).max(1) as f32).min(2.0); p.fit(((p.w as f32 * k) as usize).clamp(1, room), ((p.h as f32 * k) as usize).clamp(1, room)) };
+    o.over(&q, (side - q.w) / 2, (side - q.h) / 2);
+    o
+}
 pub enum Back { Auto, Plain(Px), Check, Pic(Pic) }
 pub fn back(s: &str) -> Result<Back, String> {
     Ok(match s {

@@ -1,0 +1,515 @@
+//! The routes of docs/API.md. A route takes ids and names, never a path; every name is checked before it touches
+//! the disk, and what is said of a file starts at the library's top folder.
+use super::http::{Request, Response};
+use super::keys::{self, Who};
+use super::Server;
+use crate::ctx::Ctx;
+use crate::index::Rec;
+use crate::notes::{self, Notes};
+use crate::search::Index;
+use crate::util::{json_str, Json};
+use crate::Args;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// A sheet handed out by address is kept this long.
+pub const SHEET_SECS: u64 = 600;
+/// What `get` sends at most in one tar.
+pub const MOST_TAR: u64 = 512 << 20;
+/// What `run` may run, and the options it may be given: none names a file on the server.
+pub const RUNS: [&str; 10] = ["find", "show", "like", "theme", "packs", "sheet", "pick", "collider", "version", "help"];
+const RUN_OPTS: [&str; 27] = ["kind", "size", "tris", "pack", "n", "collider", "in-game", "all", "plain", "json", "sheet", "near", "with", "from", "cell", "variants", "brief",
+    "to-scale", "no-sheet", "for", "paths", "on", "fit", "max", "within", "limbs", "still"];
+
+/// A JSON body, declared as one: a page of another site can send a form, never a typed JSON request.
+pub fn body(r: &Request) -> Result<Json, Response> {
+    let t = r.header("content-type").unwrap_or("");
+    if !t.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json") { return Err(Response::error(400, "send JSON, with Content-Type: application/json")); }
+    Json::whole(&r.body).ok_or_else(|| Response::error(400, "the body is not JSON"))
+}
+fn ok(j: String) -> Response { Response::json(200, j) }
+fn needs(who: &Who, a: &str) -> Option<Response> {
+    (!who.may(a)).then(|| Response::json(403, format!("{{\"error\":{},\"needs\":{}}}\n", json_str(&format!("this key may not do this; it needs {a}")), json_str(a))))
+}
+fn num(r: &Request, k: &str, d: usize, lo: usize, hi: usize) -> Result<usize, Response> {
+    match r.q(k) { None => Ok(d), Some(v) => v.parse().ok().filter(|n| (lo..=hi).contains(n)).ok_or_else(|| Response::error(400, &format!("{k}: a number, {lo} to {hi}"))) }
+}
+fn yes(r: &Request, k: &str) -> bool { matches!(r.q(k), Some("1" | "true" | "yes")) }
+
+/// What a command run for this caller reads: its own seen file, the ids its game rejected, sheets by address.
+pub fn ctx(sv: &Server, who: &Who, ix: Arc<Index>, rejected: Vec<String>) -> Ctx {
+    let mut cx = Ctx::server(&sv.home);
+    cx.seen = sv.dir.join("seen").join(format!("{}.tsv", who.name));
+    cx.rejected = rejected.into_iter().filter(|i| notes::id_ok(i)).collect();
+    cx.sheets = sv.dir.join("sheets");
+    cx.keep_secs = SHEET_SECS;
+    cx.sheet_url = Some("/api/v1/sheets/".into());
+    cx.top = crate::ctx::top(&crate::index::sources());
+    cx.ix = Some(ix);
+    cx
+}
+/// Arguments made from a query, as the command line would have them.
+fn args(words: Vec<String>, opts: &[(&str, Option<&str>)]) -> Args {
+    Args { words, opts: opts.iter().filter_map(|(k, v)| v.map(|v| (k.to_string(), v.to_string()))).collect() }
+}
+fn row(ix: &Index, id: &str) -> Result<u32, Response> {
+    if !notes::id_ok(id) { return Err(Response::error(400, "an id is 8 hex digits")); }
+    ix.by_id(id).first().copied().ok_or_else(|| Response::error(404, &format!("no asset {id}")))
+}
+fn list(v: impl IntoIterator<Item = impl AsRef<str>>) -> String { v.into_iter().filter(|s| !s.as_ref().is_empty()).map(|s| json_str(s.as_ref())).collect::<Vec<_>>().join(",") }
+fn hex(id: u32) -> String { format!("{id:08x}") }
+
+/// A thing's short form.
+pub fn thing(n: &Notes, r: &Rec) -> String { thing_says(n, r, &says(r)) }
+fn says(r: &Rec) -> String { crate::real::fit(&r.name, r.facts.size).filter(|_| r.kind == "model").map(|x| x.line()).unwrap_or_default() }
+fn thing_says(n: &Notes, r: &Rec, says: &str) -> String {
+    let f = &r.facts;
+    let id = hex(r.id);
+    format!("{{\"id\":\"{id}\",\"kind\":{},\"name\":{},\"pack\":{},\"size\":[{:.3},{:.3},{:.3}],\"tris\":{},\"ms\":{},\"px\":[{},{}],\"variants\":{},\"flags\":[{}],\"mine\":[{}],\"says\":{}}}",
+        json_str(&r.kind), json_str(&r.name), json_str(&r.pack), f.size[0], f.size[1], f.size[2], f.tris, f.ms, f.px[0], f.px[1], r.variants,
+        list(r.flags.split(' ').filter(|x| *x != "twin")), list(n.tags.get(&id).into_iter().flatten()), json_str(says))
+}
+/// The long form: the short form and all that is known.
+fn long(sv: &Server, ix: &Index, n: &Notes, r: &Rec, cx: &Ctx) -> String {
+    let mut j = thing(n, r);
+    j.pop();
+    let f = &r.facts;
+    let id = hex(r.id);
+    let c = crate::textures(ix, std::slice::from_ref(r), false);
+    let print = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::tile(r, &c, 64, None))).ok().and_then(|x| x.ok()).map(|x| x.1).unwrap_or_default();
+    let me = ix.by_id(&id).first().map(|x| ix.row(*x).design);
+    let mut fam: Vec<u32> = ix.in_pack(&r.pack).into_iter().filter(|x| Some(ix.row(*x).design) == me).collect();
+    fam.sort();
+    let family: Vec<String> = fam.into_iter().map(|x| ix.rec(x)).filter(|o| o.id != r.id && o.kind == r.kind && o.pack == r.pack).map(|o| hex(o.id)).collect();
+    let related: Vec<String> = crate::kin::each(&r.kin).iter().map(|(k, v)| format!("{}:[{}]", json_str(k), list(v.iter().map(|x| x.0)))).collect();
+    let sets: Vec<String> = notes::sets(&sv.home).into_iter().filter(|s| s.roles.iter().any(|x| x.id.as_deref() == Some(id.as_str()))).map(|s| s.name).collect();
+    let paths: Vec<String> = crate::full(r).iter().map(|p| cx.shown(p)).collect();
+    let _ = write!(j, ",\"colliders\":{},\"lods\":{},\"builds\":[{}],\"in_game\":[{}],\"also_in\":[{}],\"textures\":[{}],\"tags\":[{}],\"parts\":[{}],\"print\":{},\"is\":{},\"called\":{},\"hidden\":{},\"family\":[{}],\"related\":{{{}}},\"sets\":[{}],\"paths\":[{}]}}",
+        json_str(&f.colliders), f.lods, list(r.builds.split(' ')), list(r.games.split(',')), list(r.also.split(',')), list(f.textures.split(';')), list(f.tags.split(' ')),
+        list(f.parts.split(';')), json_str(&print), json_str(ix.is_of(r).map(|t| t.text).unwrap_or("")), json_str(n.called.get(&id).map(|s| s.as_str()).unwrap_or("")),
+        n.hidden.contains(&id), list(&family), related.join(","), list(&sets), list(&paths));
+    j
+}
+
+pub fn api(sv: &Server, r: &Request, who: &Who, p: &[&str]) -> Response {
+    let m = r.method.as_str();
+    let ix = || sv.index().map_err(|e| Response::error(503, &e));
+    let go = || -> Result<Response, Response> {
+        Ok(match (m, p) {
+            ("GET", ["me"]) => {
+                let n = ix().map(|i| i.n).unwrap_or(0);
+                ok(format!("{{\"who\":{},\"can\":[{}],\"things\":{n},\"indexed\":{},\"version\":{}}}", json_str(&who.name), list(&who.can), sv.indexed(), json_str(env!("CARGO_PKG_VERSION"))))
+            }
+            ("GET", ["things", id]) => { if let Some(e) = needs(who, "look") { return Err(e); } let ix = ix()?; let n = row(&ix, id)?; let cx = ctx(sv, who, ix.clone(), vec![]); ok(long(sv, &ix, &Notes::read(&sv.home), &ix.rec(n), &cx)) }
+            ("GET", ["things", id, "like"]) => { if let Some(e) = needs(who, "look") { return Err(e); } like(sv, r, who, id)? }
+            ("GET", ["things", id, "picture"]) => { if let Some(e) = needs(who, "look") { return Err(e); } picture(sv, r, id)? }
+            ("GET", ["things", id, "sound"]) => { if let Some(e) = needs(who, "look") { return Err(e); } sound(sv, id)? }
+            ("PUT", ["things", id, what @ ("tags" | "called" | "hidden")]) => { if let Some(e) = needs(who, "note") { return Err(e); } note(sv, r, who, id, what)? }
+            ("GET", ["find"]) => { if let Some(e) = needs(who, "look") { return Err(e); } find(sv, r, who)? }
+            ("GET", ["sheet"]) => { if let Some(e) = needs(who, "look") { return Err(e); } sheet(sv, r, who)? }
+            ("GET", ["sheets", name]) => { if let Some(e) = needs(who, "look") { return Err(e); } kept_sheet(sv, name)? }
+            ("GET", ["theme"]) => { if let Some(e) = needs(who, "look") { return Err(e); } theme(sv, r, who)? }
+            ("GET", ["packs"]) => { if let Some(e) = needs(who, "look") { return Err(e); } packs(r)? }
+            ("GET", ["packs", name]) => { if let Some(e) = needs(who, "look") { return Err(e); } pack(sv, r, name)? }
+            ("GET", ["sets"]) => { if let Some(e) = needs(who, "look") { return Err(e); } sets_list(sv) }
+            ("GET", ["sets", name]) => { if let Some(e) = needs(who, "look") { return Err(e); } set_said(sv, name)? }
+            ("GET", ["sets", name, "sheet"]) => { if let Some(e) = needs(who, "look") { return Err(e); } set_sheet(sv, r, who, name)? }
+            ("PUT", ["sets", name, "roles", role]) => { if let Some(e) = needs(who, "note") { return Err(e); } put_role(sv, r, who, name, role)? }
+            ("DELETE", ["sets", name, "roles", role]) => {
+                if let Some(e) = needs(who, "note") { return Err(e); }
+                let _g = sv.lock();
+                match notes::drop_role(&sv.home, name, role).map_err(|e| Response::error(500, &e))? { Some(_) => set_said(sv, name)?, None => return Err(Response::error(404, &format!("no set {name}"))) }
+            }
+            ("DELETE", ["sets", name]) => {
+                if let Some(e) = needs(who, "note") { return Err(e); }
+                let _g = sv.lock();
+                if notes::drop_set(&sv.home, name).map_err(|e| Response::error(500, &e))? { Response::empty(204) } else { return Err(Response::error(404, &format!("no set {name}"))) }
+            }
+            ("POST", ["get"]) => { if let Some(e) = needs(who, "get") { return Err(e); } get(sv, r, who)? }
+            ("POST", ["run"]) => { if let Some(e) = needs(who, "look") { return Err(e); } run(sv, r, who)? }
+            ("GET", ["tokens"]) => {
+                if let Some(e) = needs(who, "run") { return Err(e); }
+                let v: Vec<String> = sv.keys.list().iter().map(|t| format!("{{\"name\":{},\"can\":[{}],\"made\":{},\"used\":{}}}", json_str(&t.name), list(&t.can), t.made, t.used)).collect();
+                ok(format!("{{\"tokens\":[{}]}}", v.join(",")))
+            }
+            ("DELETE", ["tokens", name]) => {
+                if let Some(e) = needs(who, "run") { return Err(e); }
+                if !keys::name_ok(name) { return Err(Response::error(400, "a token's name")); }
+                if sv.keys.drop(name).map_err(|e| Response::error(500, &e))? { Response::empty(204) } else { return Err(Response::error(404, &format!("no token {name}"))) }
+            }
+            ("GET", ["status"]) => { if let Some(e) = needs(who, "run") { return Err(e); } status(sv)? }
+            (_, ["me" | "find" | "sheet" | "theme" | "packs" | "sets" | "get" | "run" | "tokens" | "status"]) => return Err(Response::error(405, "not with that method")),
+            _ => return Err(Response::error(404, "no such route; see docs/API.md")),
+        })
+    };
+    go().unwrap_or_else(|e| e)
+}
+
+fn like(sv: &Server, r: &Request, who: &Who, id: &str) -> Result<Response, Response> {
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let row = row(&ix, id)?;
+    let n = num(r, "n", 12, 1, 60)?;
+    let cx = ctx(sv, who, ix.clone(), vec![]);
+    let a = args(vec![], &[("near", r.q("near"))]);
+    let mut f = crate::filter(&a, &cx, &ix).map_err(|e| Response::error(400, &e))?;
+    hide(&ix, &sv.home, &mut f);
+    let v = ix.like(row, &f, n).ok_or_else(|| Response::error(404, "nothing is known of what it is like"))?;
+    let notes = Notes::read(&sv.home);
+    let l: Vec<String> = v.into_iter().map(|(o, d)| format!("{{\"score\":{:.2},\"thing\":{}}}", (1.0 - d * 4.0).max(0.0), thing(&notes, &ix.rec(o)))).collect();
+    Ok(ok(format!("{{\"of\":{},\"like\":[{}]}}", thing(&notes, &ix.rec(row)), l.join(","))))
+}
+/// What a person hid is out of every search.
+pub fn hide(ix: &Index, home: &Path, f: &mut crate::search::Filter) { for id in Notes::read(home).hidden { f.hide.extend(ix.by_id(&id)); } }
+
+fn picture(sv: &Server, r: &Request, id: &str) -> Result<Response, Response> {
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let n = row(&ix, id)?;
+    let side = num(r, "side", 320, 48, 1024)?;
+    let on = r.q("on").unwrap_or("dark");
+    if !matches!(on, "dark" | "light" | "check") { return Err(Response::error(400, "on: dark, light or check")); }
+    let person = yes(r, "person");
+    // the picture changes only when what is known of the thing does
+    let mut s = crate::util::Sum::new();
+    s.add(ix.raw(n));
+    s.add(format!("\0{side}\0{on}\0{person}\0{}", env!("CARGO_PKG_VERSION")).as_bytes());
+    let tag = s.end();
+    let etag = format!("\"{tag}\"");
+    let cached = |b: Vec<u8>| Response::bytes("image/png", b).with("ETag", &etag).with("Cache-Control", "private, max-age=86400");
+    if r.header("if-none-match") == Some(etag.as_str()) { return Ok(Response::empty(304).with("ETag", &etag).with("Cache-Control", "private, max-age=86400")); }
+    let dir = sv.dir.join("pictures");
+    let file = dir.join(format!("{id}-{tag}.png"));
+    if let Ok(b) = std::fs::read(&file) { return Ok(cached(b)); }
+    let rec = ix.rec(n);
+    let c = crate::textures(&ix, std::slice::from_ref(&rec), false);
+    let ppm = (person && rec.kind == "model").then(|| crate::facts::solid::scale_for(&[rec.facts.size, crate::PERSON], side)).flatten();
+    let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::tile(&rec, &c, side, ppm))).unwrap_or(Err("reader failed".into()));
+    let (mut p, _) = drawn.map_err(|e| Response::error(404, &format!("{}: {e}", rec.name)))?;
+    if let Some(k) = ppm { crate::facts::solid::person(&mut p, k); }
+    let back = crate::art::back(on).map_err(|e| Response::error(400, &e))?;
+    let b = crate::art::encode(&crate::art::alone(&p, side, &back));
+    if std::fs::create_dir_all(&dir).is_ok() { let _ = crate::util::write_atomic(&file, &b); }
+    Ok(cached(b))
+}
+
+fn sound(sv: &Server, id: &str) -> Result<Response, Response> {
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let rec = ix.rec(row(&ix, id)?);
+    if rec.kind != "sound" { return Err(Response::error(404, &format!("{} is a {}, not a sound", rec.name, rec.kind))); }
+    let p = crate::heard(&rec).ok_or_else(|| Response::error(404, "no WAV of it that can be read"))?;
+    let (mut p, _) = crate::facts::sound::made(p, &crate::facts::sound::Want { mono: true, rate: Some(22050), trim: false, level: None });
+    let most = p.rate as usize * 30;
+    for c in p.ch.iter_mut() { c.truncate(most); }
+    Ok(Response::bytes("audio/wav", crate::facts::sound::encode(&p)).with("Cache-Control", "private, max-age=86400"))
+}
+
+fn note(sv: &Server, r: &Request, who: &Who, id: &str, what: &str) -> Result<Response, Response> {
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let n = row(&ix, id)?;
+    let j = body(r)?;
+    let _g = sv.lock();
+    let mut notes = Notes::read(&sv.home);
+    match what {
+        "tags" => {
+            let v: Vec<String> = j.get("tags").map(|t| t.arr().iter().map(|x| x.str().map(String::from).ok_or(())).collect::<Result<_, _>>()).ok_or_else(|| Response::error(400, "body {\"tags\": [\"...\"]}"))?.map_err(|_| Response::error(400, "tags are words"))?;
+            let v = Notes::check_tags(&v).map_err(|e| Response::error(400, &e))?;
+            if v.is_empty() { notes.tags.remove(id); } else { notes.tags.insert(id.into(), v); }
+        }
+        "called" => {
+            let s = j.get("name").and_then(|x| x.str()).ok_or_else(|| Response::error(400, "body {\"name\": \"...\"}"))?;
+            if s.trim().is_empty() { notes.called.remove(id); } else { notes.called.insert(id.into(), notes::said(s, notes::CALLED_LEN).ok_or_else(|| Response::error(400, &format!("a name is at most {} letters", notes::CALLED_LEN)))?); }
+        }
+        _ => {
+            let h = j.get("hidden").and_then(|x| x.bool()).ok_or_else(|| Response::error(400, "body {\"hidden\": true}"))?;
+            if h { notes.hidden.insert(id.into()); } else { notes.hidden.remove(id); }
+        }
+    }
+    notes.save(&sv.home).map_err(|e| Response::error(500, &e))?;
+    let cx = ctx(sv, who, ix.clone(), vec![]);
+    Ok(ok(long(sv, &ix, &notes, &ix.rec(n), &cx)))
+}
+
+fn find(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let n = num(r, "n", 12, 1, 60)?;
+    let qs = crate::questions(&[r.q("q").unwrap_or("").to_string()]);
+    if qs.is_empty() && r.q("kind").is_none() { return Err(Response::error(400, "q: what to find, questions between commas")); }
+    if qs.len() > 12 { return Err(Response::error(400, "at most 12 questions at once")); }
+    let a = args(vec![], &[("kind", r.q("kind")), ("size", r.q("size")), ("tris", r.q("tris")), ("pack", r.q("pack")), ("near", r.q("near")), ("with", r.q("with"))]);
+    let cx = ctx(sv, who, ix.clone(), vec![]);
+    let mut f = crate::filter(&a, &cx, &ix).map_err(|e| Response::error(400, &e))?;
+    hide(&ix, &sv.home, &mut f);
+    let notes = Notes::read(&sv.home);
+    let qs = if qs.is_empty() { vec![String::new()] } else { qs };
+    let mut groups = Vec::new();
+    for q in &qs {
+        let mut ans = if q.is_empty() { ix.every(&f, n * 2) } else { ix.find(q, &f, n * 2) };
+        crate::once(&ix, &mut ans, n);
+        let (mut m, mut o, mut say) = (Vec::new(), Vec::new(), Vec::new());
+        for h in &ans.hits {
+            let rec = ix.rec(h.rec);
+            if h.lacks.is_empty() && (h.near.is_empty() || h.kin) && h.sting == 0 { m.push(thing(&notes, &rec)); continue; }
+            let mut why: Vec<String> = h.near.iter().map(|(w, t)| if w == t { format!("only in it: {w}") } else { format!("{t} for {w}") }).collect();
+            if !h.lacks.is_empty() { why.push(format!("no {}", h.lacks.join(", no "))); }
+            if h.sting > 0 { why.push("a sting".into()); }
+            let s = says(&rec);
+            if !s.is_empty() { why.push(s); }
+            o.push(thing_says(&notes, &rec, &why.join("; ")));
+        }
+        match ans.verdict {
+            "none" if ans.hits.is_empty() => say.push("no good match".to_string()),
+            "none" => say.push("no good match; the closest follow".into()),
+            "near" => say.push("nothing has every word itself".into()),
+            "fair" => say.push("nothing has every word".into()),
+            _ => {}
+        }
+        if !ans.unknown.is_empty() { say.push(format!("no asset has: {}", ans.unknown.iter().map(|(w, s)| match s { Some(s) => format!("{w} (is it {s}?)"), None => w.clone() }).collect::<Vec<_>>().join(", "))); }
+        let printed: Vec<u32> = ans.hits.iter().map(|h| h.rec).collect();
+        say.extend(crate::folder_hints(&ix, &printed, q));
+        if !q.is_empty() && !matches!(ans.verdict, "strong" | "all") && crate::theme::named_by_packs(&ix, q) { say.push(format!("a theme? afk theme \"{q}\"")); }
+        groups.push(format!("{{\"question\":{},\"match\":[{}],\"other\":[{}],\"say\":[{}]}}", json_str(q), m.join(","), o.join(","), list(&say)));
+    }
+    Ok(ok(format!("{{\"groups\":[{}]}}", groups.join(","))))
+}
+
+/// Runs a drawing command for a caller and hands back its first sheet, deleted after.
+fn drawn(sv: &Server, who: &Who, cmd: &str, a: &Args) -> Result<Response, Response> {
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let cx = ctx(sv, who, ix, vec![]);
+    let mut out = String::new();
+    crate::run(cmd, a, &cx, &mut out).map_err(|e| Response::error(400, &e))?;
+    let files = cx.drew.take();
+    let first = files.first().ok_or_else(|| Response::error(404, "nothing to draw"))?;
+    let b = std::fs::read(first).map_err(|e| Response::error(500, &e.to_string()))?;
+    for f in &files { let _ = std::fs::remove_file(f); }
+    Ok(Response::bytes("image/png", b))
+}
+fn sheet(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
+    let ids: Vec<String> = r.q("ids").unwrap_or("").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    if ids.is_empty() || ids.len() > 36 { return Err(Response::error(400, "ids: 1 to 36 ids between commas")); }
+    if let Some(b) = ids.iter().find(|i| !notes::id_ok(i)) { return Err(Response::error(400, &format!("{b}: an id is 8 hex digits"))); }
+    if yes(r, "variants") && ids.len() != 1 { return Err(Response::error(400, "variants=1 draws one id's family")); }
+    let on = r.q("on").unwrap_or("auto");
+    if !matches!(on, "auto" | "dark" | "mid" | "light" | "check") { return Err(Response::error(400, "on: dark, light or check")); }
+    let cell = num(r, "cell", 160, 48, 512)?.to_string();
+    let a = args(ids, &[("on", Some(on)), ("cell", Some(&cell)), ("to-scale", yes(r, "to_scale").then_some("")), ("variants", yes(r, "variants").then_some("")), ("brief", Some(""))]);
+    drawn(sv, who, "sheet", &a)
+}
+/// A sheet a command drew for `run`, by its address, while it is kept.
+fn kept_sheet(sv: &Server, name: &str) -> Result<Response, Response> {
+    let ok_name = name.strip_prefix("afk-sheet-").and_then(|n| n.strip_suffix(".png")).is_some_and(|h| h.len() == 32 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    if !ok_name { return Err(Response::error(404, "no such sheet")); }
+    let f = sv.dir.join("sheets").join(name);
+    let young = std::fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() < SHEET_SECS);
+    if !young { return Err(Response::error(404, "no such sheet; they are kept ten minutes")); }
+    Ok(Response::bytes("image/png", std::fs::read(&f).map_err(|_| Response::error(404, "no such sheet"))?).with("Cache-Control", "private, max-age=600"))
+}
+
+fn counts(s: &str) -> String {
+    let v: Vec<String> = s.split(", ").filter_map(|c| { let (n, k) = c.trim().split_once(' ')?; Some(format!("{}:{}", json_str(k), n.parse::<u64>().ok()?)) }).collect();
+    format!("{{{}}}", v.join(","))
+}
+fn theme(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
+    let q = r.q("q").unwrap_or("").trim().to_string();
+    if q.is_empty() { return Err(Response::error(400, "q: the theme's words")); }
+    let n = num(r, "n", 5, 1, 20)?.to_string();
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let cx = ctx(sv, who, ix.clone(), vec![]);
+    let a = args(vec![q], &[("n", Some(&n)), ("no-sheet", Some(""))]);
+    let mut got = Some((Vec::new(), Vec::new()));
+    let mut out = String::new();
+    crate::theme::run_into(&a, &cx, &mut out, &mut got).map_err(|e| Response::error(400, &e))?;
+    let (packs, also) = got.unwrap_or_default();
+    let notes = Notes::read(&sv.home);
+    let p: Vec<String> = packs.iter().map(|p| format!("{{\"pack\":{},\"has\":[{}],\"lacks\":[{}],\"label\":[{}],\"holds\":{},\"count\":{},\"goes_with\":[{}],\"look\":[{}]}}",
+        json_str(&p.pack), list(&p.has), list(&p.lacks), list(&p.label), json_str(&p.holds.iter().map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(", ")), counts(&p.counts), list(&p.goes_with),
+        p.look.iter().map(|x| thing(&notes, &ix.rec(*x))).collect::<Vec<_>>().join(","))).collect();
+    let al: Vec<String> = also.iter().map(|x| format!("{{\"kind\":{},\"count\":{},\"words\":[{}]}}", json_str(x.kind), x.count, list(&x.words))).collect();
+    Ok(ok(format!("{{\"packs\":[{}],\"also\":[{}]}}", p.join(","), al.join(","))))
+}
+fn about(p: &[String; 4]) -> String { p[3].split("; ").find_map(|l| l.strip_prefix("about: ")).unwrap_or("").to_string() }
+fn packs(r: &Request) -> Result<Response, Response> {
+    let words: Vec<String> = r.q("q").unwrap_or("").split_whitespace().map(String::from).collect();
+    let m = if words.is_empty() { crate::pack_table() } else { crate::matching(&words) };
+    let v: Vec<String> = m.iter().map(|p| format!("{{\"pack\":{},\"count\":{},\"labels\":{},\"about\":{}}}", json_str(&p[0]), counts(&p[1]), json_str(&p[2]), json_str(&about(p)))).collect();
+    Ok(ok(format!("{{\"packs\":[{}]}}", v.join(","))))
+}
+fn pack(sv: &Server, r: &Request, name: &str) -> Result<Response, Response> {
+    let t = crate::pack_table();
+    let p = t.iter().find(|p| p[0] == name).ok_or_else(|| Response::error(404, &format!("no pack {name}")))?;
+    let from = num(r, "from", 0, 0, usize::MAX)?;
+    let n = num(r, "n", 200, 1, 500)?;
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let mut rows = ix.rows_of(name);
+    rows.sort();
+    let mut seen = std::collections::HashSet::new();
+    let mut recs: Vec<Rec> = rows.into_iter().filter(|x| seen.insert(ix.row(*x).design)).map(|x| ix.rec(x)).filter(|x| x.pack == name).collect();
+    recs.sort_by(|a, b| a.paths.first().cmp(&b.paths.first()));
+    let total = recs.len();
+    let notes = Notes::read(&sv.home);
+    let mut folders: Vec<(String, Vec<String>)> = Vec::new();
+    for rec in recs.into_iter().skip(from).take(n) {
+        let f = rec.folders().join("/");
+        let j = thing(&notes, &rec);
+        match folders.last_mut() { Some((k, v)) if *k == f => v.push(j), _ => folders.push((f, vec![j])) }
+    }
+    let goes = crate::style::Styles::open().map(|s| s.near(name, 8, &[])).unwrap_or_default();
+    let fs: Vec<String> = folders.iter().map(|(k, v)| format!("{{\"folder\":{},\"things\":[{}]}}", json_str(k), v.join(","))).collect();
+    Ok(ok(format!("{{\"pack\":{},\"count\":{},\"goes_with\":[{}],\"things\":{total},\"folders\":[{}]}}", json_str(name), counts(&p[1]), list(&goes), fs.join(","))))
+}
+
+fn sets_list(sv: &Server) -> Response {
+    let v: Vec<String> = notes::sets(&sv.home).iter().map(|s| format!("{{\"name\":{},\"roles\":{},\"filled\":{},\"changed\":{},\"by\":{}}}", json_str(&s.name), s.roles.len(), s.roles.iter().filter(|r| r.id.is_some()).count(), s.changed(), json_str(&s.by()))).collect();
+    ok(format!("{{\"sets\":[{}]}}", v.join(",")))
+}
+/// A set as the doc says it: each role's thing, or `gone` for one that left the library, and what pick says of it.
+pub fn set_json(sv: &Server, ix: &Index, s: &notes::Set) -> String {
+    let notes = Notes::read(&sv.home);
+    let mut picked = Vec::new();
+    let roles: Vec<String> = s.roles.iter().map(|r| {
+        let t = match &r.id {
+            None => "null".to_string(),
+            Some(id) => match ix.by_id(id).first() {
+                Some(n) => { let rec = ix.rec(*n); let j = thing(&notes, &rec); picked.push((r.role.clone(), rec)); j }
+                None => format!("{{\"id\":\"{id}\",\"gone\":true}}"),
+            },
+        };
+        format!("{{\"role\":{},\"thing\":{t},\"none\":{},\"by\":{},\"when\":{},\"note\":{}}}", json_str(&r.role), r.none, json_str(&r.by), r.when, json_str(&r.note))
+    }).collect();
+    let nones: Vec<String> = s.roles.iter().filter(|r| r.none).map(|r| r.role.clone()).collect();
+    let odd: Vec<String> = crate::odd_ones(ix, &picked).into_iter().map(|l| {
+        let role = l.strip_prefix("odd one out: ").and_then(|x| x.split_once(" is from ")).map(|x| x.0.to_string()).unwrap_or_default();
+        format!("{{\"role\":{},\"say\":{}}}", json_str(&role), json_str(&l))
+    }).collect();
+    let mut lacking: Vec<String> = s.roles.iter().filter(|r| r.id.is_none() && !r.none).map(|r| r.role.clone()).collect();
+    if let Some(l) = crate::lacking(ix, &picked, &nones) {
+        if let Some(x) = l.strip_prefix("nothing picked for: ").and_then(|x| x.split(" (add them").next()) { lacking.extend(x.split(", ").map(|w| w.split(" (").next().unwrap_or(w).to_string())); }
+    }
+    format!("{{\"name\":{},\"changed\":{},\"by\":{},\"roles\":[{}],\"odd\":[{}],\"lacking\":[{}]}}", json_str(&s.name), s.changed(), json_str(&s.by()), roles.join(","), odd.join(","), list(&lacking))
+}
+fn set_said(sv: &Server, name: &str) -> Result<Response, Response> {
+    if !notes::set_ok(name) { return Err(Response::error(400, "a set's name is letters, digits, - and _, at most 60")); }
+    let s = notes::set(&sv.home, name).ok_or_else(|| Response::error(404, &format!("no set {name}")))?;
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    Ok(ok(set_json(sv, &ix, &s)))
+}
+fn put_role(sv: &Server, r: &Request, who: &Who, name: &str, role: &str) -> Result<Response, Response> {
+    if !notes::set_ok(name) { return Err(Response::error(400, "a set's name is letters, digits, - and _, at most 60")); }
+    let role = notes::role_ok(role).ok_or_else(|| Response::error(400, &format!("a role is 1 to {} letters, without / or =", notes::ROLE_LEN)))?;
+    let j = body(r)?;
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let id = match j.get("id") { None | Some(Json::Null) => None, Some(x) => { let id = x.str().ok_or_else(|| Response::error(400, "id: 8 hex digits"))?; row(&ix, id)?; Some(id.to_string()) } };
+    let none = j.get("none").and_then(|x| x.bool()).unwrap_or(false);
+    if none && id.is_some() { return Err(Response::error(400, "a role holds a thing or none, not both")); }
+    let note = match j.get("note").and_then(|x| x.str()) { None => String::new(), Some(t) if t.trim().is_empty() => String::new(), Some(t) => notes::said(t, notes::NOTE_LEN).ok_or_else(|| Response::error(400, &format!("a note is at most {} letters", notes::NOTE_LEN)))? };
+    let _g = sv.lock();
+    let s = notes::put_role(&sv.home, name, notes::Role { role, id, none, by: who.name.clone(), when: keys::now(), note }).map_err(|e| Response::error(400, &e))?;
+    Ok(ok(set_json(sv, &ix, &s)))
+}
+fn set_sheet(sv: &Server, r: &Request, who: &Who, name: &str) -> Result<Response, Response> {
+    if !notes::set_ok(name) { return Err(Response::error(400, "a set's name")); }
+    let s = notes::set(&sv.home, name).ok_or_else(|| Response::error(404, &format!("no set {name}")))?;
+    let ids: Vec<String> = s.roles.iter().filter_map(|r| r.id.clone()).take(36).collect();
+    if ids.is_empty() { return Err(Response::error(404, "nothing in the set to draw")); }
+    let on = r.q("on").unwrap_or("auto");
+    if !matches!(on, "auto" | "dark" | "mid" | "light" | "check") { return Err(Response::error(400, "on: dark, light or check")); }
+    let a = args(ids, &[("on", Some(on)), ("to-scale", yes(r, "to_scale").then_some("")), ("brief", Some(""))]);
+    drawn(sv, who, "sheet", &a)
+}
+
+/// The files of these things, as `afk get` writes them, in a tar.
+fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
+    let j = body(r)?;
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let ids: Vec<String> = match (j.get("ids"), j.get("set").and_then(|s| s.str())) {
+        (Some(v), None) => v.arr().iter().map(|x| x.str().map(String::from)).collect::<Option<Vec<_>>>().ok_or_else(|| Response::error(400, "ids: a list of ids"))?,
+        (None, Some(s)) => { if !notes::set_ok(s) { return Err(Response::error(400, "a set's name")); } notes::set(&sv.home, s).ok_or_else(|| Response::error(404, &format!("no set {s}")))?.roles.into_iter().filter_map(|r| r.id).collect() }
+        _ => return Err(Response::error(400, "body {\"ids\": [...]} or {\"set\": NAME}, and \"for\"")),
+    };
+    if ids.is_empty() || ids.len() > 200 { return Err(Response::error(400, "1 to 200 ids")); }
+    for i in &ids { row(&ix, i)?; }
+    let to = j.get("for").and_then(|x| x.str());
+    if to.is_some_and(|t| !matches!(t, "godot" | "unity" | "unreal")) { return Err(Response::error(400, "for: godot, unity or unreal, or left out")); }
+    let dest = sv.dir.join("get").join(crate::util::random_hex(16).map_err(|e| Response::error(500, &e))?);
+    std::fs::create_dir_all(&dest).map_err(|e| Response::error(500, &e.to_string()))?;
+    struct Gone(PathBuf);
+    impl Drop for Gone { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _gone = Gone(dest.clone());
+    let mut words = ids;
+    words.push(dest.display().to_string());
+    let a = args(words, &[("for", to)]);
+    let cx = ctx(sv, who, ix, vec![]);
+    let mut out = String::new();
+    crate::run("get", &a, &cx, &mut out).map_err(|e| Response::error(400, &e.replace(&dest.display().to_string(), "DEST")))?;
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    walk(&dest, &dest, &mut files, &mut total).map_err(|e| Response::error(413, &e))?;
+    files.sort();
+    let t = crate::tar::write(&files).map_err(|e| Response::error(500, &e))?;
+    Ok(Response::bytes("application/x-tar", t))
+}
+fn walk(base: &Path, d: &Path, out: &mut Vec<(String, Vec<u8>)>, total: &mut u64) -> Result<(), String> {
+    for e in std::fs::read_dir(d).map_err(|e| e.to_string())?.flatten() {
+        let p = e.path();
+        let m = std::fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
+        if m.is_dir() { walk(base, &p, out, total)?; continue; }
+        if !m.is_file() { continue; }
+        *total += m.len();
+        if *total > MOST_TAR { return Err(format!("more than {} MB at once; get fewer", MOST_TAR >> 20)); }
+        let rel = p.strip_prefix(base).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+        out.push((rel, std::fs::read(&p).map_err(|e| e.to_string())?));
+    }
+    Ok(())
+}
+
+/// What the server says of `run`'s arguments before it runs them: a reading command, options that name no file.
+pub fn runnable(argv: &[String]) -> Result<(String, Args), String> {
+    let (cmd, rest) = argv.split_first().ok_or("argv: the command and its words")?;
+    if !RUNS.contains(&cmd.as_str()) { return Err(format!("{cmd} does not run here; these do: {}", RUNS.join(", "))); }
+    let a = Args::parse(rest.to_vec())?;
+    if let Some(k) = a.opts.keys().find(|k| !RUN_OPTS.contains(&k.as_str())) { return Err(format!("--{k} does not run here: it names a file, or changes something")); }
+    if let Some(on) = a.get("on") { if !matches!(on, "auto" | "dark" | "mid" | "light" | "check") { return Err("--on: auto, dark, mid, light or check".into()); } }
+    if cmd == "collider" && !a.words.iter().all(|w| notes::id_ok(w)) { return Err("collider takes an id here".into()); }
+    if a.words.iter().map(|w| w.len()).sum::<usize>() > 4000 || a.words.len() > 100 { return Err("too many words".into()); }
+    Ok((cmd.clone(), a))
+}
+/// Runs a command for a caller: what it printed, and the sheets it drew by address.
+pub fn run_for(sv: &Server, who: &Who, argv: &[String], rejected: Vec<String>) -> Result<(i32, String, String, Vec<String>), Response> {
+    let (cmd, a) = runnable(argv).map_err(|e| Response::error(400, &e))?;
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let cx = ctx(sv, who, ix, rejected);
+    let mut out = String::new();
+    let code = if a.on("help") { out.push_str(crate::HELP); 0 } else {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::run(&cmd, &a, &cx, &mut out))) {
+            Ok(Ok(c)) => c,
+            Ok(Err(e)) => { cx.say(&format!("afk: {e}\n")); 2 }
+            Err(_) => { cx.say("afk: the command failed\n"); 2 }
+        }
+    };
+    let sheets = cx.drew.take().iter().map(|f| cx.sheet_said(f)).collect();
+    Ok((code, out, cx.err.take(), sheets))
+}
+fn run(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
+    let j = body(r)?;
+    let argv: Vec<String> = j.list("argv").iter().map(|x| x.str().map(String::from)).collect::<Option<_>>().ok_or_else(|| Response::error(400, "argv: a list of words"))?;
+    let rejected: Vec<String> = j.list("rejected").iter().filter_map(|x| x.str().map(String::from)).take(100_000).collect();
+    let (code, out, err, sheets) = run_for(sv, who, &argv, rejected)?;
+    Ok(ok(format!("{{\"code\":{code},\"out\":{},\"err\":{},\"sheets\":[{}]}}", json_str(&out), json_str(&err), list(&sheets))))
+}
+
+fn status(sv: &Server) -> Result<Response, Response> {
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let mut by: HashMap<String, usize> = HashMap::new();
+    for n in 0..ix.n as u32 {
+        let src = ix.raw(n).split(|b| *b == b'\t').nth(17).unwrap_or(&[]);
+        *by.entry(String::from_utf8_lossy(src).into_owned()).or_default() += 1;
+    }
+    let src: Vec<String> = crate::index::sources().iter().map(|s| format!("{{\"name\":{},\"things\":{}}}", json_str(&s.name), by.get(&s.name).copied().unwrap_or(0))).collect();
+    let log = std::fs::read_to_string(sv.home.join("import.log")).unwrap_or_default();
+    let tail: Vec<&str> = log.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
+    Ok(ok(format!("{{\"things\":{},\"indexed\":{},\"sources\":[{}],\"import\":[{}]}}", ix.n, sv.indexed(), src.join(","), list(&tail))))
+}
+
+/// `POST /mcp`: the Model Context Protocol, answered in mcp.rs once it is there.
+pub fn mcp(_sv: &Server, _r: &Request) -> Response { Response::error(404, "MCP is not served yet") }

@@ -87,7 +87,13 @@ pub fn named_by_packs(ix: &Index, q: &str) -> bool {
     ws.iter().all(|w| { let h = ix.held_by(w, &groups, false); table.iter().any(|p| p.contains(w) || h.words.iter().any(|m| p.contains(m))) })
 }
 
-pub fn run(a: &Args, cx: &crate::ctx::Ctx, out: &mut String) -> Result<i32, String> {
+/// A pack a theme found, as the server says it.
+pub struct Pack { pub pack: String, pub has: Vec<String>, pub lacks: Vec<String>, pub label: Vec<String>, pub holds: Vec<(String, usize)>, pub counts: String, pub goes_with: Vec<String>, pub look: Vec<u32> }
+/// What has a word of the theme outside the packs found: a kind, how many, the words.
+pub struct Also { pub kind: &'static str, pub count: usize, pub words: Vec<String> }
+pub fn run(a: &Args, cx: &crate::ctx::Ctx, out: &mut String) -> Result<i32, String> { run_into(a, cx, out, &mut None) }
+/// The same, and what it found gathered into `got` when it is given.
+pub fn run_into(a: &Args, cx: &crate::ctx::Ctx, out: &mut String, got: &mut Option<(Vec<Pack>, Vec<Also>)>) -> Result<i32, String> {
     let ix = cx.index()?;
     let want: usize = a.get("n").map(|s| s.parse().ok().filter(|n| *n > 0).ok_or(format!("-n {s}: a number from 1"))).transpose()?.unwrap_or(5);
     let kind = crate::kind(a)?;
@@ -173,9 +179,15 @@ pub fn run(a: &Args, cx: &crate::ctx::Ctx, out: &mut String) -> Result<i32, Stri
             if !held.is_empty() { let _ = writeln!(out, "   holds: {}", held.iter().take(FOLDERS).map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(", ")); }
             // the packs of its look not already shown
             let above: Vec<&str> = fits[..=rank].iter().map(|f| table[f.pack][0].as_str()).collect();
-            if let Some(g) = styles.as_ref().map(|s| s.near(&p[0], GOES, &above)).filter(|v| !v.is_empty()) { let _ = writeln!(out, "   goes with: {}", g.join(", ")); }
+            let goes = styles.as_ref().map(|s| s.near(&p[0], GOES, &above)).unwrap_or_default();
+            if !goes.is_empty() { let _ = writeln!(out, "   goes with: {}", goes.join(", ")); }
+            let themed: Vec<Vec<u32>> = f.has.iter().map(|m| { let mut v: Vec<(u32, bool)> = m.values().copied().collect(); v.sort_by_key(|x| (!x.1, x.0)); v.into_iter().map(|x| x.0).collect() }).collect();
+            if let Some((v, _)) = got.as_mut() {
+                let row = choose(&items, &folders, &themed, kind.as_deref());
+                v.push(Pack { pack: p[0].clone(), has: ws.iter().enumerate().filter(|(i, _)| f.label[*i] || !f.has[*i].is_empty()).map(|(_, w)| w.w.clone()).collect(), lacks: no.clone(),
+                    label: ws.iter().enumerate().filter(|(i, _)| f.label[*i]).map(|(_, w)| w.w.clone()).collect(), holds: held.iter().take(FOLDERS).cloned().collect(), counts: p[1].clone(), goes_with: goes.clone(), look: row.into_iter().take(6).collect() });
+            }
             if !a.on("no-sheet") {
-                let themed: Vec<Vec<u32>> = f.has.iter().map(|m| { let mut v: Vec<(u32, bool)> = m.values().copied().collect(); v.sort_by_key(|x| (!x.1, x.0)); v.into_iter().map(|x| x.0).collect() }).collect();
                 let row = choose(&items, &folders, &themed, kind.as_deref());
                 if row.len() < ROW_MIN { let _ = writeln!(out, "   (nothing to draw)"); continue; }
                 rows.push((format!("{}{} {}", if themes.len() > 1 { format!("{t}: ") } else { String::new() }, rank + 1, p[0]), row));
@@ -194,6 +206,7 @@ pub fn run(a: &Args, cx: &crate::ctx::Ctx, out: &mut String) -> Result<i32, Stri
         for (k, v) in also.iter().take(3) {
             let mut said: Vec<(usize, &str)> = v.iter().zip(&ws).filter(|x| *x.0 > 0).map(|(n, w)| (*n, w.w.as_str())).collect();
             said.sort_by_key(|x| std::cmp::Reverse(x.0));
+            if let Some((_, al)) = got.as_mut() { al.push(Also { kind: KINDS[*k as usize], count: v.iter().sum(), words: said.iter().map(|x| x.1.to_string()).collect() }); }
             let _ = writeln!(out, "also: {} {}  (afk find \"{}\" -k {})", KINDS[*k as usize], said.iter().map(|(n, w)| format!("{n} with {w}")).collect::<Vec<_>>().join(", "), said[0].1, KINDS[*k as usize]);
         }
         let _ = writeln!(out, "{}", words::SCENE_NEEDS);

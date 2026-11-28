@@ -219,6 +219,9 @@ pub fn json_str(s: &str) -> String {
 pub enum Json { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<Json>), Obj(Vec<(String, Json)>) }
 impl Json {
     pub fn parse(b: &[u8]) -> Option<Json> { let mut p = 0; val(b, &mut p, 0) }
+    /// One value and nothing after it but space: what a request's body must be.
+    pub fn whole(b: &[u8]) -> Option<Json> { let mut p = 0; let v = val(b, &mut p, 0)?; ws(b, &mut p); (p == b.len()).then_some(v) }
+    pub fn bool(&self) -> Option<bool> { if let Json::Bool(x) = self { Some(*x) } else { None } }
     pub fn get(&self, k: &str) -> Option<&Json> {
         if let Json::Obj(v) = self { v.iter().find(|(n, _)| n == k).map(|(_, j)| j) } else { None }
     }
@@ -228,6 +231,7 @@ impl Json {
     pub fn list(&self, k: &str) -> &[Json] { self.get(k).map(|j| j.arr()).unwrap_or(&[]) }
     pub fn index(&self, k: &str) -> Option<usize> { self.get(k)?.num().map(|n| n as usize) }
 }
+fn lit(b: &[u8], p: &mut usize, w: &[u8]) -> Option<()> { if b.get(*p..*p + w.len())? != w { return None; } *p += w.len(); Some(()) }
 fn ws(b: &[u8], p: &mut usize) { while *p < b.len() && b[*p].is_ascii_whitespace() { *p += 1; } }
 fn val(b: &[u8], p: &mut usize, depth: usize) -> Option<Json> {
     if depth > 128 { return None; }
@@ -290,9 +294,9 @@ fn val(b: &[u8], p: &mut usize, depth: usize) -> Option<Json> {
                 }
             }
         }
-        b't' => { *p += 4; Some(Json::Bool(true)) }
-        b'f' => { *p += 5; Some(Json::Bool(false)) }
-        b'n' => { *p += 4; Some(Json::Null) }
+        b't' => { lit(b, p, b"true")?; Some(Json::Bool(true)) }
+        b'f' => { lit(b, p, b"false")?; Some(Json::Bool(false)) }
+        b'n' => { lit(b, p, b"null")?; Some(Json::Null) }
         _ => {
             let s = *p;
             while *p < b.len() && matches!(b[*p], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') { *p += 1; }

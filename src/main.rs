@@ -23,6 +23,10 @@ mod same;
 mod style;
 mod theme;
 mod search;
+mod serve;
+mod notes;
+#[allow(dead_code)] // unpack is for the remote get
+mod tar;
 mod util;
 mod words;
 use index::{Rec, Source, KINDS};
@@ -159,7 +163,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by", "near"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by", "near", "port", "bind", "web", "can"];
         let flags = ["collider", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet", "real-size"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -196,6 +200,26 @@ fn main() {
     }
 }
 
+/// `afk token new NAME --can look,get`, `afk token list`, `afk token drop NAME`: keys for the server on this machine.
+fn token(a: &Args, cx: &Ctx, out: &mut String) -> Result<(), String> {
+    let dir = serve::keys::folder(&cx.home)?;
+    let name = a.words.get(1).map(|s| s.as_str());
+    match (a.words.first().map(|s| s.as_str()), name) {
+        (Some("new"), Some(n)) => {
+            let t = serve::keys::make(&dir, n, a.get("can").unwrap_or("look"))?;
+            let _ = writeln!(out, "{t}\nkept only as a hash: it is not said again. afk login URL on the other machine asks for it");
+        }
+        (Some("list"), None) => {
+            let all = serve::keys::read_tokens(&dir);
+            if all.is_empty() { out.push_str("no tokens; afk token new NAME --can look,get,note\n"); }
+            for t in all { let _ = writeln!(out, "{}\t{}\tmade {}\tused {}", t.name, t.can.join(","), t.made, if t.used == 0 { "never".into() } else { t.used.to_string() }); }
+        }
+        (Some("drop"), Some(n)) => { if !serve::keys::drop_token(&dir, n)? { return Err(format!("no token {n}")); } let _ = writeln!(out, "dropped {n}; its sessions end with it"); }
+        _ => return Err("usage: afk token new NAME --can look,get,note,run | afk token list | afk token drop NAME".into()),
+    }
+    Ok(())
+}
+
 fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
     let need = |n: usize, what: &str| if a.words.len() < n { Err(format!("usage: afk {what}")) } else { Ok(()) };
     // paths are handed out for what was looked at
@@ -203,6 +227,11 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
     match cmd {
         "describe" => return describe_cmd(a, cx, out),
         "help" | "--help" | "-h" => out.push_str(if a.words.first().is_some_and(|w| w == "all") { REST } else { HELP }),
+        "serve" => {
+            let port = a.get("port").map(|p| p.parse::<u16>().map_err(|_| format!("--port {p}: a port"))).transpose()?.unwrap_or(7345);
+            serve::run(cx.home.clone(), a.get("bind").unwrap_or("127.0.0.1"), port, a.get("web").map(PathBuf::from), out)?;
+        }
+        "token" => token(a, cx, out)?,
         "version" | "--version" | "-V" => { let _ = writeln!(out, "afk {}", env!("CARGO_PKG_VERSION")); }
         "add" => { need(1, "add FOLDER|FILE.unitypackage... [--name N] [--game]")?; add(a, out)?; }
         "remove" => {

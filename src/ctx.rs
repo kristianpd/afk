@@ -45,6 +45,10 @@ impl Ctx {
         let sheets = std::path::absolute(&sheets).unwrap_or(sheets);
         Ctx { home, seen, seen_hours, project, rejected, sheets, keep_secs: 24 * 3600, sheet_url: None, top: None, ix: None, err: RefCell::default(), drew: RefCell::default() }
     }
+    /// A server's, for one caller: nothing from the folder the server runs in or its environment but afk's home.
+    pub fn server(home: &Path) -> Ctx {
+        Ctx { home: home.to_path_buf(), seen: home.join("seen.tsv"), seen_hours: 2.0, project: None, rejected: Default::default(), sheets: home.join("serve").join("sheets"), keep_secs: 600, sheet_url: None, top: None, ix: None, err: RefCell::default(), drew: RefCell::default() }
+    }
     /// The index: the one held open, else opened now.
     pub fn index(&self) -> Result<Arc<Index>, String> {
         match &self.ix { Some(i) => Ok(i.clone()), None => Index::open().map(Arc::new) }
