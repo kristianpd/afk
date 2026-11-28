@@ -136,10 +136,16 @@ fn requests_are_read_within_limits() {
         assert_eq!(s.ask("GET", "/a/out.txt", &[], "").status, 404, "a link out of the pages' folder");
     }
     assert_eq!(s.ask("POST", "/", &[], "").status, 405);
-    // a caller that says nothing holds one place, not the server
-    let quiet: Vec<TcpStream> = (0..5).map(|_| TcpStream::connect(&s.at).unwrap()).collect();
-    assert_eq!(s.ask("GET", "/api/v1/me", &[&bearer(&t)], "").status, 200);
+    // a name the server is not asked by is a page of another site that took over a name (DNS rebinding)
+    assert_eq!(s.raw(format!("GET /api/v1/me HTTP/1.1\r\nHost: evil.example:1\r\n{}\r\n\r\n", bearer(&t)).as_bytes()).status, 421);
+    assert_eq!(s.raw(format!("GET /api/v1/me HTTP/1.1\r\nHost: localhost\r\n{}\r\n\r\n", bearer(&t)).as_bytes()).status, 200);
+    // callers that say nothing hold a few places of their address's, not the server
+    let quiet: Vec<TcpStream> = (0..8).map(|_| TcpStream::connect(&s.at).unwrap()).collect();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(s.ask("GET", "/api/v1/me", &[&bearer(&t)], "").status, 429, "eight from one address at most");
     drop(quiet);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(s.ask("GET", "/api/v1/me", &[&bearer(&t)], "").status, 200);
 }
 
 #[test]
@@ -219,6 +225,14 @@ fn routes_answer_as_the_doc_says() {
     for argv in ["[\"get\",\"x\",\"/tmp\"]", "[\"index\"]", "[\"add\",\"/\"]", "[\"find\",\"x\",\"-o\",\"/tmp/a\"]", "[\"sheet\",\"x\",\"--on\",\"/etc/passwd\"]", "[\"label\",\"x\"]", "[\"reject\",\"x\"]", "[\"describe\"]"] {
         assert_eq!(run(argv).status, 400, "{argv}: {}", run(argv).text());
     }
+    assert_eq!(run("[\"find\",\"crate\",\"-n\",\"18446744073709551615\"]").status, 400, "a count past what the routes allow");
+    // the server's own folders are never said
+    std::fs::remove_file(l.dir.join("lib/models/fort-pack/FBX/SM_Bld_GuardTower_02.fbx")).unwrap();
+    let tsv = std::fs::read_to_string(l.dir.join("home/index.tsv")).unwrap();
+    let gone = tsv.lines().find(|x| x.contains("\tSM_Bld_GuardTower_02\t")).unwrap()[..8].to_string();
+    for t in [run(&format!("[\"collider\",\"{gone}\"]")), s.ask("POST", "/api/v1/get", &[&a], &format!("{{\"ids\":[\"{gone}\"]}}"))] {
+        assert!(t.text().contains("GuardTower_02") && !t.text().contains(l.dir.to_str().unwrap()), "{}", t.text());
+    }
     // get: the files as a tar, written nowhere but a folder of the server's own that is gone after
     let tar = s.ask("POST", "/api/v1/get", &[&a], &format!("{{\"ids\":[\"{id}\"]}}"));
     assert_eq!(tar.status, 200, "{}", tar.text());
@@ -235,4 +249,48 @@ fn routes_answer_as_the_doc_says() {
     assert!(get(&format!("/api/v1/things/{id}/like")).status == 200);
     assert_eq!(get("/api/v1/nothing").status, 404);
     assert_eq!(s.ask("DELETE", "/api/v1/find", &[&a], "").status, 405);
+}
+
+#[test]
+fn sets_tags_and_hiding_work_from_the_command_line_and_the_server_alike() {
+    let l = Lib::new("sets");
+    let crate_id = l.id("crate");
+    let tower = l.id("guard tower");
+    // a picture must have been on a sheet before it is picked
+    l.ok(&["sheet", &crate_id, &tower]);
+    let o = l.cmd(&["pick", &format!("box={crate_id}"), &format!("lookout={tower}"), "fire=none", "--save", "camp"]).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stderr).contains("saved in set camp"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(l.ok(&["set"]).contains("camp\t3 roles, 2 filled\tby here"));
+    let dest = l.dir.join("dest");
+    l.ok(&["get", "--set", "camp", dest.to_str().unwrap()]);
+    let got: Vec<String> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(got.iter().any(|f| f.starts_with("SM_Prop_Crate_01")) && got.iter().any(|f| f.starts_with("SM_Bld_GuardTower_01")), "every thing of the set: {got:?}");
+    let s = l.ok(&["set", "camp", "fire=", &format!("box={tower}")]);
+    assert!(s.contains(&format!("box\t{tower}\tmodel\tfort-pack\tSM_Bld_GuardTower")) && !s.contains("fire"), "{s}");
+    assert!(l.cmd(&["pick", "x", "--save", "../up"]).output().unwrap().status.code() != Some(0));
+    // the server reads and changes the same sets
+    let t = l.token("pc", "look,note");
+    let sv = l.serve(&[]);
+    let a = bearer(&t);
+    let g = sv.ask("GET", "/api/v1/sets/camp", &[&a], "");
+    assert!(g.status == 200 && g.text().contains("\"role\":\"lookout\""), "{}", g.text());
+    let put = sv.ask("PUT", "/api/v1/sets/camp/roles/fire%20pit", &[&a], &format!("{{\"id\":\"{crate_id}\",\"note\":\"by the gate\"}}"));
+    assert!(put.status == 200 && put.text().contains("\"by\":\"pc\"") && put.text().contains("by the gate"), "{}", put.text());
+    assert!(l.ok(&["set", "camp"]).contains(&format!("fire pit\t{crate_id}")));
+    assert!(matches!(sv.ask("PUT", "/api/v1/sets/camp/roles/a%2Fb", &[&a], "{\"none\":true}").status, 400 | 404));
+    assert!(!std::fs::read_to_string(l.dir.join("home/serve/sets.tsv")).unwrap().contains("a/b"));
+    assert!(matches!(sv.ask("PUT", "/api/v1/sets/..%2Fx/roles/a", &[&a], "{\"none\":true}").status, 400 | 404));
+    // a name of one's own is searched as a name is, on the command line too; what is hidden is found by neither
+    sv.ask("PUT", &format!("/api/v1/things/{crate_id}/called"), &[&a], "{\"name\":\"treasure chest\"}");
+    assert!(l.ok(&["find", "treasure chest"]).contains(&crate_id), "{}", l.ok(&["find", "treasure chest"]));
+    sv.ask("PUT", &format!("/api/v1/things/{tower}/tags"), &[&a], "{\"tags\":[\"lighthouse\"]}");
+    assert!(sv.ask("GET", "/api/v1/find?q=lighthouse", &[&a], "").text().contains(&format!("\"match\":[{{\"id\":\"{tower}\"")));
+    sv.ask("PUT", &format!("/api/v1/things/{crate_id}/hidden"), &[&a], "{\"hidden\":true}");
+    let said = |q: &str| String::from_utf8_lossy(&l.cmd(&["find", q]).output().unwrap().stdout).into_owned();
+    assert!(!said("crate").contains(&crate_id) && !said("treasure chest").contains(&crate_id));
+    assert!(l.ok(&["show", &crate_id]).contains("SM_Prop_Crate_01"), "a hidden thing is still there by its id");
+    // pick --save through run needs note
+    let look = l.token("ro", "look");
+    let r = sv.ask("POST", "/api/v1/run", &[&bearer(&look)], &format!("{{\"argv\":[\"pick\",\"a={tower}\",\"--save\",\"camp\"]}}"));
+    assert_eq!(r.status, 403, "{}", r.text());
 }

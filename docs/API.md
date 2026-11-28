@@ -4,7 +4,7 @@ One server beside the library answers the command line, agents and a browser fro
 the agreement between the server and whatever calls it: the routes, and the shape of each answer. A change to a
 shape goes in this file in the same commit as the code.
 
-    afk serve [--port 2350] [--bind 127.0.0.1] [--web DIR]
+    afk serve [--port 2350] [--bind 127.0.0.1] [--host NAMES] [--web DIR]
 
 The server speaks plain HTTP/1.1 and never TLS; what faces a wider network is a proxy in front of it. Nothing in
 an asset file is run, the library is read only, and the server writes one folder of its own in afk's home
@@ -16,12 +16,20 @@ an asset file is run, the library is read only, and the server writes one folder
 - An id is 8 hex digits, the same id the command line prints. A route never takes a path.
 - A failure is a status and one plain sentence: `{"error": "no asset a955ac5e"}`. 400 a bad question, 401 no
   key, 403 a key that may not do this (`"needs": "get"` says which ability), 404 nothing of that name,
-  413 a body over the limit, 429 too many at once.
-- A request is refused past 16 KB of headers or 1 MB of body, and dropped after 30 s of silence.
+  405 a route that is not asked that way, 413 a body over the limit, 429 too many at once, 503 no index yet.
+- A request is asked for by an address, `localhost`, or a name given with `--host` (`--host nas.local`); any other
+  name in `Host` is answered 421, so a page of another site that took a name over reaches nothing.
+- At most 32 connections at once and 8 from one address. A request is refused past 16 KB of headers or 1 MB of
+  body, and dropped when its headers take more than 10 s, after 30 s of silence, or after 60 s in all.
+  A body is sent whole with a `Content-Length` (no chunks) and is one JSON value with
+  `Content-Type: application/json`; a form a page of another site could send is refused. One request a
+  connection.
 - Times are seconds since 1970. Sizes are metres, width height depth. Lengths of sounds and animations are
   milliseconds.
 - Pictures carry an `ETag` and `Cache-Control: private, max-age=86400`; an id's picture changes only when the
-  asset's facts do.
+  asset's facts do, and `If-None-Match` with its `ETag` answers 304.
+- What is said of a file (`paths`) starts at the library's top folder, never above it; no answer, error or
+  command's output says where the library or afk's home is on the server's disk.
 
 ## Keys and abilities
 
@@ -30,8 +38,11 @@ A caller shows one of two keys.
 - **A token afk made.** `Authorization: Bearer afk_...`. Made on the server's machine with
   `afk token new NAME --can look,get,note`, printed once, kept there only as a line in `serve/tokens.tsv`.
 - **A browser session.** `POST /api/v1/session` with `{"token": "afk_..."}` answers 204 and sets a cookie
-  (`HttpOnly`, `SameSite=Strict`); `DELETE /api/v1/session` ends it. A request that changes anything and comes
-  by cookie must carry the header `X-Afk: 1`, which a page of another site cannot send.
+  (`HttpOnly`, `SameSite=Strict`, 30 days); `DELETE /api/v1/session` ends it. Signing in, and every request by
+  cookie, is refused when its `Origin` is not this server's own address. A request that changes anything and
+  comes by cookie must carry the header `X-Afk: 1`, which a page of another site cannot send. A session belongs to
+  the token it was opened with: dropping that token ends it, and a token made again under the same name does not
+  open it again.
 
 A later step adds a third: the name a sign-in proxy in front vouches for. It is not built yet and no route
 depends on it.
@@ -78,13 +89,15 @@ variants. `paths` start at the library's top folder: the server's own disk layou
 |---|---|---|
 | `GET /things/ID` | look | the long form |
 | `GET /things/ID/like?n=12&near=PACK` | look | `{"of": THING, "like": [{"score": 0.89, "thing": THING}]}` |
-| `GET /things/ID/picture?side=320&on=dark` | look | a PNG, `side` 48 to 1024, `on` `dark`, `light` or `check`; `&person=1` draws a 1.8 m person beside a model |
+| `GET /things/ID/picture?side=320&on=dark` | look | a PNG, `side` one of 64, 128, 256, 320 or 512 (another is drawn at the next of them), `on` `dark`, `light` or `check`; `&person=1` draws a 1.8 m person beside a model |
 | `GET /things/ID/sound` | look | a WAV to listen to: one channel, 22 kHz, at most 30 s |
 | `PUT /things/ID/tags` | note | body `{"tags": ["getaway car"]}` replaces the person's tags; answers the long form |
 | `PUT /things/ID/called` | note | body `{"name": "hammer"}`, or `""` to take it back |
 | `PUT /things/ID/hidden` | note | body `{"hidden": true}`: out of every search until taken back |
 
-A tag is at most 40 letters and a thing holds at most 20. Tags and `called` are searched like names.
+A tag is at most 40 letters and a thing holds at most 20. Tags and `called` are searched like names, at once: a
+thing with every word of a question in them, or in them and its name, comes first. They are searched the same
+on the command line of the machine whose afk home holds them.
 
 ## Finding
 
@@ -151,6 +164,11 @@ browser or an agent saves what it picked. A name is letters, digits, `-` and `_`
      "odd": [{"role": "vehicle", "say": "from another pack than the rest; props has a pickup of its own"}],
      "lacking": ["ground", "fire sound"]}
 
+On the command line, `afk pick ROLE=ID... --save NAME` keeps a pick as a set (a role again is replaced),
+`afk set` lists the sets, `afk set NAME` says one role by role, `afk set NAME ROLE=ID ROLE=none ROLE=` changes
+it (`ROLE=` takes the role out), and `afk get --set NAME DEST` copies its things. Through `/run`, `pick --save`
+needs `note` as well.
+
 `none` is a role left empty on purpose. `odd` and `lacking` are what `afk pick` says about a set. A thing that
 has left the library stays in its role with `"gone": true` in place of its facts.
 
@@ -166,7 +184,7 @@ has left the library stays in its role with `"gone": true` in place of its facts
 `POST /api/v1/get` with `{"ids": ["b5c46cc9"], "for": "godot"}` or `{"set": "roadside-camp", "for": "godot"}`
 needs `get` and answers a tar (`application/x-tar`) of what `afk get` would have written into a folder: the
 files, what they need, and `CREDITS.md`. `for` is `godot`, `unity`, `unreal`, or left out for the files as they
-are. Who receives it treats it as untrusted: nothing is written outside the destination and nothing is
+are. One `get` runs at a time (429 to another) and sends at most 256 MB. Who receives it treats it as untrusted: nothing is written outside the destination and nothing is
 overwritten without being told to.
 
 ## The command line and agents
@@ -178,8 +196,9 @@ overwritten without being told to.
     {"code": 0, "out": "# tent: 1 match\n...", "err": "", "sheets": ["/api/v1/sheets/5f0c...png"]}
 
 Only `find`, `show`, `like`, `theme`, `packs`, `sheet`, `pick`, `collider`, `version` and `help` run, and no
-option that names a file on the server (`-o`, `--godot FILE`, `--credits`). A sheet the command drew is kept ten
-minutes at the address in `sheets` (needs `look`); `out` has no `sheet:` line, the caller writes its own.
+option that names a file on the server (`-o`, `--godot FILE`, `--credits`); `-n` is at most 200. A sheet the command drew is kept ten
+minutes at the address in `sheets` (needs `look`); `out` keeps its `sheet:` line with that address in place of
+a path, and the command line puts the path of the copy it fetched there.
 `rejected` are ids the caller's game turned down. What a sheet showed is remembered for each key, so `pick`
 refuses what this caller has not seen.
 
@@ -193,11 +212,14 @@ input and output, for an agent on the same machine as a signed-in afk.
 |---|---|---|
 | `GET /tokens` | run | `{"tokens": [{"name": "mac", "can": ["look", "get"], "made": 1795000000, "used": 1795800000}]}`; never the token |
 | `DELETE /tokens/NAME` | run | 204 |
-| `GET /status` | run | `{"things": 131204, "indexed": 1795800000, "sources": [{"name": "packs", "things": 98211}], "import": ["last lines of the import log"]}` |
+| `GET /status` | run | `{"things": 131204, "indexed": 1795800000, "sources": [{"name": "packs", "things": 98211}], "import": ["the last lines of import.log in afk's home"]}` |
 
 A token is made only by `afk token new` on the server's machine, never over the network.
 
 ## The pages
 
 With `--web DIR` the server also answers `GET /` and the files in that folder, and nothing above it. The pages
-call the routes on this page and nothing else.
+call the routes on this page and nothing else. Every page is sent with
+`Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`:
+scripts come from files in the folder, never inline. No answer may be framed or guessed at (`X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff`).

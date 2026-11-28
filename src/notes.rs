@@ -87,6 +87,9 @@ pub fn sets(home: &Path) -> Vec<Set> {
     }
     out
 }
+/// One writer of sets in this process at a time: the server's callers and a command it runs.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn writing() -> std::sync::MutexGuard<'static, ()> { WRITING.lock().unwrap_or_else(|e| e.into_inner()) }
 pub fn save_sets(home: &Path, all: &[Set]) -> Result<(), String> {
     let d = dir(home);
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
@@ -98,6 +101,7 @@ pub fn set(home: &Path, name: &str) -> Option<Set> { sets(home).into_iter().find
 /// Puts a role in a set (making the set), replacing what that role held.
 pub fn put_role(home: &Path, name: &str, r: Role) -> Result<Set, String> {
     if !set_ok(name) { return Err("a set's name is letters, digits, - and _, at most 60".into()); }
+    let _w = writing();
     let mut all = sets(home);
     let i = match all.iter().position(|s| s.name == name) { Some(i) => i, None => { all.push(Set { name: name.into(), roles: vec![] }); all.len() - 1 } };
     match all[i].roles.iter_mut().find(|x| x.role == r.role) { Some(x) => *x = r, None => all[i].roles.push(r) }
@@ -106,6 +110,7 @@ pub fn put_role(home: &Path, name: &str, r: Role) -> Result<Set, String> {
 }
 /// Takes a role out; None when there was no such set.
 pub fn drop_role(home: &Path, name: &str, role: &str) -> Result<Option<Set>, String> {
+    let _w = writing();
     let mut all = sets(home);
     let Some(s) = all.iter_mut().find(|s| s.name == name) else { return Ok(None) };
     s.roles.retain(|r| r.role != role);
@@ -114,6 +119,7 @@ pub fn drop_role(home: &Path, name: &str, role: &str) -> Result<Option<Set>, Str
     Ok(Some(s))
 }
 pub fn drop_set(home: &Path, name: &str) -> Result<bool, String> {
+    let _w = writing();
     let mut all = sets(home);
     let n = all.len();
     all.retain(|s| s.name != name);

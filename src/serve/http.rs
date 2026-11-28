@@ -8,8 +8,15 @@ use std::time::{Duration, Instant};
 pub const MOST_HEAD: usize = 16 * 1024;
 /// Past this a body is refused.
 pub const MOST_BODY: usize = 1024 * 1024;
-/// Silence for this long, or a request that takes longer than twice it to arrive, drops the connection.
+/// Silence for this long drops the connection, and so does a request whose headers take longer than `HEAD_TIME`
+/// or that takes longer than twice `QUIET` in all: a caller that dribbles holds its place only that long.
 pub const QUIET: Duration = Duration::from_secs(30);
+pub const HEAD_TIME: Duration = Duration::from_secs(10);
+/// The time left before a deadline, as a socket timeout (never zero, which would mean none).
+fn left(s: &TcpStream, start: Instant, most: Duration) -> bool {
+    let Some(l) = most.checked_sub(start.elapsed()).filter(|l| !l.is_zero()) else { return false };
+    s.set_read_timeout(Some(l.min(QUIET))).is_ok()
+}
 
 pub struct Request {
     pub method: String,
@@ -38,7 +45,7 @@ impl Response {
 fn reason(s: u16) -> &'static str {
     match s {
         200 => "OK", 202 => "Accepted", 204 => "No Content", 304 => "Not Modified", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden",
-        404 => "Not Found", 405 => "Method Not Allowed", 408 => "Request Timeout", 413 => "Content Too Large", 429 => "Too Many Requests",
+        404 => "Not Found", 405 => "Method Not Allowed", 408 => "Request Timeout", 413 => "Content Too Large", 421 => "Misdirected Request", 429 => "Too Many Requests",
         431 => "Request Header Fields Too Large", 500 => "Internal Server Error", 503 => "Service Unavailable", _ => "",
     }
 }
@@ -55,7 +62,7 @@ pub fn read(s: &mut TcpStream) -> Result<Request, Bad> {
     let end = loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break i; }
         if buf.len() > MOST_HEAD { return Err(Bad::Answer(Response::error(431, "headers over 16 KB"))); }
-        if start.elapsed() > QUIET * 2 { return Err(Bad::Gone); }
+        if !left(s, start, HEAD_TIME) { return Err(Bad::Gone); }
         match s.read(&mut chunk) {
             Ok(0) | Err(_) => return Err(Bad::Gone),
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
@@ -89,7 +96,7 @@ pub fn read(s: &mut TcpStream) -> Result<Request, Bad> {
     if body.len() > len { return Err(bad("more body than Content-Length says")); }
     body.reserve_exact(len - body.len());
     while body.len() < len {
-        if start.elapsed() > QUIET * 2 { return Err(Bad::Gone); }
+        if !left(s, start, QUIET * 2) { return Err(Bad::Gone); }
         let want = (len - body.len()).min(chunk.len());
         match s.read(&mut chunk[..want]) {
             Ok(0) | Err(_) => return Err(Bad::Gone),
@@ -135,9 +142,16 @@ pub fn write(s: &mut TcpStream, r: &Response) {
         h.push_str(&format!("{k}: {v}\r\n"));
     }
     h.push_str("\r\n");
+    // a caller that reads slowly has the answer for as long as it would take at 64 KB a second, and a minute more
+    let start = Instant::now();
+    let most = Duration::from_secs(60 + r.body.len() as u64 / 65536);
     let _ = s.set_write_timeout(Some(QUIET));
-    let _ = s.write_all(h.as_bytes());
-    let _ = s.write_all(&r.body);
+    if s.write_all(h.as_bytes()).is_err() { return; }
+    for c in r.body.chunks(64 * 1024) {
+        let Some(l) = most.checked_sub(start.elapsed()).filter(|l| !l.is_zero()) else { return };
+        let _ = s.set_write_timeout(Some(l.min(QUIET)));
+        if s.write_all(c).is_err() { return; }
+    }
     let _ = s.flush();
 }
 

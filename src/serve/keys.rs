@@ -48,6 +48,16 @@ pub fn write_private(p: &Path, b: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
+fn read_used(dir: &Path) -> HashMap<String, u64> {
+    std::fs::read_to_string(dir.join("used.tsv")).unwrap_or_default().lines().filter_map(|l| { let (h, u) = l.split_once('\t')?; Some((h.to_string(), u.parse().ok()?)) }).collect()
+}
+/// The tokens, with when each was last used.
+pub fn tokens(dir: &Path) -> Vec<Token> {
+    let used = read_used(dir);
+    let mut v = read_tokens(dir);
+    for t in v.iter_mut() { if let Some(u) = used.get(&t.hash) { t.used = t.used.max(*u); } }
+    v
+}
 pub fn read_tokens(dir: &Path) -> Vec<Token> {
     std::fs::read_to_string(dir.join("tokens.tsv")).unwrap_or_default().lines().filter_map(|l| {
         let c: Vec<&str> = l.split('\t').collect();
@@ -92,13 +102,16 @@ impl Who { pub fn may(&self, a: &str) -> bool { self.can.iter().any(|c| c == a) 
 
 /// The keys the server knows, read again when their file changes (`afk token` writes it from outside).
 pub struct Keys { dir: PathBuf, state: Mutex<State> }
+/// A session: its hash, the token's name, until when, and the hash of the token it was opened with (a token made
+/// again under the same name opens nothing an old cookie held).
+type Session = (String, String, u64, String);
 #[derive(Default)]
-struct State { stamp: Option<std::time::SystemTime>, tokens: Vec<Token>, sessions: Vec<(String, String, u64)>, saved_used: HashMap<String, u64> }
+struct State { stamp: Option<std::time::SystemTime>, tokens: Vec<Token>, sessions: Vec<Session>, saved_used: HashMap<String, u64> }
 impl Keys {
     pub fn new(dir: PathBuf) -> Keys {
         let sessions = std::fs::read_to_string(dir.join("sessions.tsv")).unwrap_or_default().lines().filter_map(|l| {
             let c: Vec<&str> = l.split('\t').collect();
-            (c.len() == 3 && c[0].len() == 32).then(|| Some((c[0].to_string(), c[1].to_string(), c[2].parse().ok()?))).flatten()
+            (c.len() == 4 && c[0].len() == 32 && c[3].len() == 32).then(|| Some((c[0].to_string(), c[1].to_string(), c[2].parse().ok()?, c[3].to_string()))).flatten()
         }).filter(|s| s.2 > now()).collect();
         Keys { dir, state: Mutex::new(State { sessions, ..Default::default() }) }
     }
@@ -106,7 +119,10 @@ impl Keys {
         let stamp = std::fs::metadata(self.dir.join("tokens.tsv")).and_then(|m| m.modified()).ok();
         if stamp != s.stamp || s.stamp.is_none() {
             s.tokens = read_tokens(&self.dir);
-            s.saved_used = s.tokens.iter().map(|t| (t.name.clone(), t.used)).collect();
+            // when each was last used is the server's own file: tokens.tsv is only ever written by afk token
+            let used = read_used(&self.dir);
+            for t in s.tokens.iter_mut() { if let Some(u) = used.get(&t.hash) { t.used = t.used.max(*u); } }
+            s.saved_used = s.tokens.iter().map(|t| (t.hash.clone(), t.used)).collect();
             s.stamp = stamp;
         }
     }
@@ -124,19 +140,13 @@ impl Keys {
         t.used = now();
         let who = Who { name: t.name.clone(), can: t.can.clone(), by_cookie: false };
         // when it was last used is written at most once a minute
-        let name = t.name.clone();
-        if s.saved_used.get(&name).is_none_or(|u| now() >= u + 60) { self.keep_used(&mut s); }
+        let h = t.hash.clone();
+        if s.saved_used.get(&h).is_none_or(|u| now() >= u + 60) { self.keep_used(&mut s); }
         Some(who)
     }
     fn keep_used(&self, s: &mut State) {
-        // what is on disk may have been changed by afk token since: only the times are carried over to it
-        let mut disk = read_tokens(&self.dir);
-        for d in disk.iter_mut() { if let Some(t) = s.tokens.iter().find(|t| t.name == d.name && t.hash == d.hash) { d.used = d.used.max(t.used); } }
-        if save_tokens(&self.dir, &disk).is_ok() {
-            s.stamp = std::fs::metadata(self.dir.join("tokens.tsv")).and_then(|m| m.modified()).ok();
-            s.saved_used = disk.iter().map(|t| (t.name.clone(), t.used)).collect();
-            s.tokens = disk;
-        }
+        let t: String = s.tokens.iter().filter(|t| t.used > 0).map(|t| format!("{}\t{}\n", t.hash, t.used)).collect();
+        if write_private(&self.dir.join("used.tsv"), t.as_bytes()).is_ok() { s.saved_used = s.tokens.iter().map(|t| (t.hash.clone(), t.used)).collect(); }
     }
     /// The holder of a browser session, whose token is still there.
     pub fn session(&self, sid: &str) -> Option<Who> {
@@ -145,18 +155,20 @@ impl Keys {
         self.fresh(&mut s);
         let t = now();
         let mut found = None;
-        for (k, name, until) in &s.sessions { if same(k, &h) && *until > t { found = Some(name.clone()); } }
-        let name = found?;
-        let tok = s.tokens.iter().find(|x| x.name == name)?;
+        for (k, name, until, by) in &s.sessions { if same(k, &h) && *until > t { found = Some((name.clone(), by.clone())); } }
+        let (name, by) = found?;
+        let tok = s.tokens.iter().find(|x| x.name == name && same(&x.hash, &by))?;
         Some(Who { name, can: tok.can.clone(), by_cookie: true })
     }
     /// A new session for a token's holder: the cookie's value.
     pub fn open(&self, who: &Who) -> Result<String, String> {
         let sid = random_hex(32)?;
         let mut s = self.lock();
+        self.fresh(&mut s);
+        let by = s.tokens.iter().find(|x| x.name == who.name).map(|x| x.hash.clone()).ok_or("no such token")?;
         let t = now();
         s.sessions.retain(|x| x.2 > t);
-        s.sessions.push((hash(&sid), who.name.clone(), t + SESSION_SECS));
+        s.sessions.push((hash(&sid), who.name.clone(), t + SESSION_SECS, by));
         self.save_sessions(&s)?;
         Ok(sid)
     }
@@ -167,7 +179,7 @@ impl Keys {
         let _ = self.save_sessions(&s);
     }
     fn save_sessions(&self, s: &State) -> Result<(), String> {
-        let t: String = s.sessions.iter().map(|x| format!("{}\t{}\t{}\n", x.0, x.1, x.2)).collect();
+        let t: String = s.sessions.iter().map(|x| format!("{}\t{}\t{}\t{}\n", x.0, x.1, x.2, x.3)).collect();
         write_private(&self.dir.join("sessions.tsv"), t.as_bytes())
     }
     pub fn list(&self) -> Vec<Token> { let mut s = self.lock(); self.fresh(&mut s); s.tokens.clone() }
@@ -205,6 +217,11 @@ mod tests {
         assert!(k.drop("mac").unwrap());
         assert_eq!(k.token(&t), None);
         assert_eq!(k.session(&sid), None, "a dropped token's sessions end");
+        let sid = k.open(&k.token(&make(&d, "pc", "look").unwrap()).unwrap()).unwrap();
+        drop_token(&d, "pc").unwrap();
+        // made again from outside while the server holds the old session in memory
+        make(&d, "pc", "look,get,note,run").unwrap();
+        assert_eq!(k.session(&sid), None, "a token made again under the same name is not the old one");
         assert!(same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab"));
         let _ = std::fs::remove_dir_all(&d);
     }

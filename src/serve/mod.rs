@@ -11,15 +11,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Connections answered at once; past this one is turned away with 429.
+/// Connections answered at once, and from one address; past these one is turned away with 429.
 pub const MOST_AT_ONCE: usize = 32;
+pub const MOST_FROM_ONE: usize = 8;
 
 pub struct Server {
     pub home: PathBuf,
     /// `serve/` in afk's home: the server's only folder of its own.
     pub dir: PathBuf,
     pub web: Option<PathBuf>,
+    /// Names the server may be asked by besides an address and localhost (`--host`): a name of another's
+    /// (DNS rebinding) is refused.
+    pub hosts: Vec<String>,
     pub keys: Keys,
+    /// One `get` at a time: it holds the files in memory.
+    pub getting: Mutex<()>,
     ix: Mutex<Option<(Stamp, Arc<Index>)>>,
     /// One writer of notes and sets at a time.
     writing: Mutex<()>,
@@ -27,9 +33,9 @@ pub struct Server {
 type Stamp = (Option<std::time::SystemTime>, u64);
 
 impl Server {
-    pub fn new(home: PathBuf, web: Option<PathBuf>) -> Result<Server, String> {
+    pub fn new(home: PathBuf, web: Option<PathBuf>, hosts: Vec<String>) -> Result<Server, String> {
         let dir = keys::folder(&home)?;
-        Ok(Server { keys: Keys::new(dir.clone()), home, dir, web, ix: Mutex::new(None), writing: Mutex::new(()) })
+        Ok(Server { keys: Keys::new(dir.clone()), home, dir, web, hosts, getting: Mutex::new(()), ix: Mutex::new(None), writing: Mutex::new(()) })
     }
     fn stamp(&self) -> Stamp {
         let m = std::fs::metadata(self.home.join("index.bin")).ok();
@@ -46,11 +52,18 @@ impl Server {
     }
     /// Held while notes or sets are read and written again.
     pub fn lock(&self) -> std::sync::MutexGuard<'_, ()> { self.writing.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// An address, localhost, or a name given with `--host`.
+    pub fn host_ok(&self, h: &str) -> bool {
+        let name = if let Some(v6) = h.strip_prefix('[') { v6.split(']').next().unwrap_or("") } else { h.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map_or(h, |x| x.0) };
+        let name = name.to_ascii_lowercase();
+        !name.is_empty() && (name.parse::<std::net::IpAddr>().is_ok() || name == "localhost" || self.hosts.iter().any(|x| x.eq_ignore_ascii_case(&name)))
+    }
     /// When the index was last made.
     pub fn indexed(&self) -> u64 { self.stamp().0.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()) }
 
     /// One request, whole: who asks, then what.
     pub fn answer(&self, r: &Request) -> Response {
+        if !self.host_ok(r.header("host").unwrap_or("")) { return Response::error(421, "not a name this server answers to; afk serve --host NAME"); }
         if r.path == "/api/v1" || r.path.starts_with("/api/v1/") { return self.api(r); }
         if r.path == "/mcp" { return routes::mcp(self, r); }
         match &self.web {
@@ -149,9 +162,9 @@ pub fn connection(mut s: std::net::TcpStream, answer: &(dyn Fn(&Request) -> Resp
 }
 
 /// Listens until killed.
-pub fn run(home: PathBuf, bind: &str, port: u16, web: Option<PathBuf>, out: &mut String) -> Result<(), String> {
+pub fn run(home: PathBuf, bind: &str, port: u16, web: Option<PathBuf>, hosts: Vec<String>, out: &mut String) -> Result<(), String> {
     if let Some(w) = &web { if !w.is_dir() { return Err(format!("--web {}: not a folder", w.display())); } }
-    let server = Arc::new(Server::new(home, web)?);
+    let server = Arc::new(Server::new(home, web, hosts)?);
     // the index is opened before the first caller, so a missing one is said at once
     if let Err(e) = server.index() { eprintln!("afk serve: {e}"); }
     let l = std::net::TcpListener::bind((bind, port)).map_err(|e| format!("{bind}:{port}: {e}"))?;
@@ -160,22 +173,31 @@ pub fn run(home: PathBuf, bind: &str, port: u16, web: Option<PathBuf>, out: &mut
     println!("afk serve: listening on http://{at}");
     let _ = out;
     let active = Arc::new(AtomicUsize::new(0));
+    let from: Arc<Mutex<std::collections::HashMap<std::net::IpAddr, usize>>> = Arc::default();
     for s in l.incoming() {
         let Ok(mut s) = s else { continue };
-        if active.fetch_add(1, Ordering::SeqCst) >= MOST_AT_ONCE {
-            active.fetch_sub(1, Ordering::SeqCst);
+        let ip = s.peer_addr().map(|a| a.ip()).unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]));
+        let mine = { let mut m = from.lock().unwrap_or_else(|e| e.into_inner()); let n = m.entry(ip).or_default(); *n += 1; *n };
+        let full = active.fetch_add(1, Ordering::SeqCst) >= MOST_AT_ONCE || mine > MOST_FROM_ONE;
+        struct Done(Arc<AtomicUsize>, Arc<Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>, std::net::IpAddr);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+                let mut m = self.1.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(n) = m.get_mut(&self.2) { *n -= 1; if *n == 0 { m.remove(&self.2); } }
+            }
+        }
+        let d = Done(active.clone(), from.clone(), ip);
+        if full {
             let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(2)));
             http::write(&mut s, &Response::error(429, "too many at once; try again"));
             continue;
         }
-        let (sv, n) = (server.clone(), active.clone());
-        let spawned = std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
-            struct Done(Arc<AtomicUsize>);
-            impl Drop for Done { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); } }
-            let _d = Done(n);
+        let sv = server.clone();
+        let _ = std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
+            let _d = d;
             connection(s, &|r| sv.answer(r));
         });
-        if spawned.is_err() { active.fetch_sub(1, Ordering::SeqCst); }
     }
     Ok(())
 }

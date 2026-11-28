@@ -17,11 +17,15 @@ use std::sync::Arc;
 /// A sheet handed out by address is kept this long.
 pub const SHEET_SECS: u64 = 600;
 /// What `get` sends at most in one tar.
-pub const MOST_TAR: u64 = 512 << 20;
+pub const MOST_TAR: u64 = 256 << 20;
+/// The sides a picture is drawn at: a few, so the cache of them stays small.
+pub const SIDES: [usize; 5] = [64, 128, 256, 320, 512];
+/// Past this many pictures the cache is emptied.
+const MOST_PICTURES: usize = 20_000;
 /// What `run` may run, and the options it may be given: none names a file on the server.
 pub const RUNS: [&str; 10] = ["find", "show", "like", "theme", "packs", "sheet", "pick", "collider", "version", "help"];
-const RUN_OPTS: [&str; 27] = ["kind", "size", "tris", "pack", "n", "collider", "in-game", "all", "plain", "json", "sheet", "near", "with", "from", "cell", "variants", "brief",
-    "to-scale", "no-sheet", "for", "paths", "on", "fit", "max", "within", "limbs", "still"];
+const RUN_OPTS: [&str; 28] = ["kind", "size", "tris", "pack", "n", "collider", "in-game", "all", "plain", "json", "sheet", "near", "with", "from", "cell", "variants", "brief",
+    "to-scale", "no-sheet", "for", "paths", "on", "fit", "max", "within", "limbs", "still", "save"];
 
 /// A JSON body, declared as one: a page of another site can send a form, never a typed JSON request.
 pub fn body(r: &Request) -> Result<Json, Response> {
@@ -48,6 +52,7 @@ pub fn ctx(sv: &Server, who: &Who, ix: Arc<Index>, rejected: Vec<String>) -> Ctx
     cx.sheet_url = Some("/api/v1/sheets/".into());
     cx.top = crate::ctx::top(&crate::index::sources());
     cx.ix = Some(ix);
+    cx.by = who.name.clone();
     cx
 }
 /// Arguments made from a query, as the command line would have them.
@@ -153,20 +158,18 @@ fn like(sv: &Server, r: &Request, who: &Who, id: &str) -> Result<Response, Respo
     let n = num(r, "n", 12, 1, 60)?;
     let cx = ctx(sv, who, ix.clone(), vec![]);
     let a = args(vec![], &[("near", r.q("near"))]);
-    let mut f = crate::filter(&a, &cx, &ix).map_err(|e| Response::error(400, &e))?;
-    hide(&ix, &sv.home, &mut f);
+    let f = crate::filter(&a, &cx, &ix).map_err(|e| Response::error(400, &e))?;
     let v = ix.like(row, &f, n).ok_or_else(|| Response::error(404, "nothing is known of what it is like"))?;
     let notes = Notes::read(&sv.home);
     let l: Vec<String> = v.into_iter().map(|(o, d)| format!("{{\"score\":{:.2},\"thing\":{}}}", (1.0 - d * 4.0).max(0.0), thing(&notes, &ix.rec(o)))).collect();
     Ok(ok(format!("{{\"of\":{},\"like\":[{}]}}", thing(&notes, &ix.rec(row)), l.join(","))))
 }
-/// What a person hid is out of every search.
-pub fn hide(ix: &Index, home: &Path, f: &mut crate::search::Filter) { for id in Notes::read(home).hidden { f.hide.extend(ix.by_id(&id)); } }
 
 fn picture(sv: &Server, r: &Request, id: &str) -> Result<Response, Response> {
     let ix = sv.index().map_err(|e| Response::error(503, &e))?;
     let n = row(&ix, id)?;
-    let side = num(r, "side", 320, 48, 1024)?;
+    let side = num(r, "side", 320, 1, 4096)?;
+    let side = *SIDES.iter().find(|s| **s >= side).unwrap_or(&512);
     let on = r.q("on").unwrap_or("dark");
     if !matches!(on, "dark" | "light" | "check") { return Err(Response::error(400, "on: dark, light or check")); }
     let person = yes(r, "person");
@@ -189,7 +192,10 @@ fn picture(sv: &Server, r: &Request, id: &str) -> Result<Response, Response> {
     if let Some(k) = ppm { crate::facts::solid::person(&mut p, k); }
     let back = crate::art::back(on).map_err(|e| Response::error(400, &e))?;
     let b = crate::art::encode(&crate::art::alone(&p, side, &back));
-    if std::fs::create_dir_all(&dir).is_ok() { let _ = crate::util::write_atomic(&file, &b); }
+    if std::fs::create_dir_all(&dir).is_ok() {
+        if std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0) >= MOST_PICTURES { let _ = std::fs::remove_dir_all(&dir); let _ = std::fs::create_dir_all(&dir); }
+        let _ = crate::util::write_atomic(&file, &b);
+    }
     Ok(cached(b))
 }
 
@@ -238,8 +244,7 @@ fn find(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     if qs.len() > 12 { return Err(Response::error(400, "at most 12 questions at once")); }
     let a = args(vec![], &[("kind", r.q("kind")), ("size", r.q("size")), ("tris", r.q("tris")), ("pack", r.q("pack")), ("near", r.q("near")), ("with", r.q("with"))]);
     let cx = ctx(sv, who, ix.clone(), vec![]);
-    let mut f = crate::filter(&a, &cx, &ix).map_err(|e| Response::error(400, &e))?;
-    hide(&ix, &sv.home, &mut f);
+    let f = crate::filter(&a, &cx, &ix).map_err(|e| Response::error(400, &e))?;
     let notes = Notes::read(&sv.home);
     let qs = if qs.is_empty() { vec![String::new()] } else { qs };
     let mut groups = Vec::new();
@@ -431,6 +436,7 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     for i in &ids { row(&ix, i)?; }
     let to = j.get("for").and_then(|x| x.str());
     if to.is_some_and(|t| !matches!(t, "godot" | "unity" | "unreal")) { return Err(Response::error(400, "for: godot, unity or unreal, or left out")); }
+    let _one = sv.getting.try_lock().map_err(|_| Response::error(429, "one get at a time; try again"))?;
     let dest = sv.dir.join("get").join(crate::util::random_hex(16).map_err(|e| Response::error(500, &e))?);
     std::fs::create_dir_all(&dest).map_err(|e| Response::error(500, &e.to_string()))?;
     struct Gone(PathBuf);
@@ -441,7 +447,7 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let a = args(words, &[("for", to)]);
     let cx = ctx(sv, who, ix, vec![]);
     let mut out = String::new();
-    crate::run("get", &a, &cx, &mut out).map_err(|e| Response::error(400, &e.replace(&dest.display().to_string(), "DEST")))?;
+    crate::run("get", &a, &cx, &mut out).map_err(|e| Response::error(400, &unsaid(&cx, &e.replace(&dest.display().to_string(), "DEST"))))?;
     let mut files = Vec::new();
     let mut total = 0u64;
     walk(&dest, &dest, &mut files, &mut total).map_err(|e| Response::error(413, &e))?;
@@ -472,11 +478,24 @@ pub fn runnable(argv: &[String]) -> Result<(String, Args), String> {
     if let Some(on) = a.get("on") { if !matches!(on, "auto" | "dark" | "mid" | "light" | "check") { return Err("--on: auto, dark, mid, light or check".into()); } }
     if cmd == "collider" && !a.words.iter().all(|w| notes::id_ok(w)) { return Err("collider takes an id here".into()); }
     if a.words.iter().map(|w| w.len()).sum::<usize>() > 4000 || a.words.len() > 100 { return Err("too many words".into()); }
+    if a.get("n").is_some_and(|n| n.parse::<usize>().map_or(true, |n| n > 200)) { return Err("-n: at most 200 here".into()); }
     Ok((cmd.clone(), a))
+}
+/// What a command said, with the library's top folder and afk's home taken out of it: no caller learns where
+/// they are on the server's disk.
+fn unsaid(cx: &Ctx, s: &str) -> String {
+    let mut s = s.to_string();
+    for (p, say) in [(cx.top.as_ref(), ""), (Some(&cx.home), "AFK_HOME/")] {
+        let Some(p) = p else { continue };
+        let p = p.display().to_string().trim_end_matches('/').to_string();
+        if p.len() > 1 { s = s.replace(&format!("{p}/"), say).replace(&p, say.trim_end_matches('/')); }
+    }
+    s
 }
 /// Runs a command for a caller: what it printed, and the sheets it drew by address.
 pub fn run_for(sv: &Server, who: &Who, argv: &[String], rejected: Vec<String>) -> Result<(i32, String, String, Vec<String>), Response> {
     let (cmd, a) = runnable(argv).map_err(|e| Response::error(400, &e))?;
+    if a.on("save") && !who.may("note") { return Err(Response::json(403, format!("{{\"error\":\"pick --save changes a set; this key needs note\",\"needs\":\"note\"}}\n"))); }
     let ix = sv.index().map_err(|e| Response::error(503, &e))?;
     let cx = ctx(sv, who, ix, rejected);
     let mut out = String::new();
@@ -488,7 +507,7 @@ pub fn run_for(sv: &Server, who: &Who, argv: &[String], rejected: Vec<String>) -
         }
     };
     let sheets = cx.drew.take().iter().map(|f| cx.sheet_said(f)).collect();
-    Ok((code, out, cx.err.take(), sheets))
+    Ok((code, unsaid(&cx, &out), unsaid(&cx, &cx.err.take()), sheets))
 }
 fn run(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let j = body(r)?;

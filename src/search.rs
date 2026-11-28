@@ -13,7 +13,9 @@ pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u
 #[derive(Default)]
 /// `near`: packs whose look comes first, 0 for those named, 1 for the packs that go with them, `SAME` for the other
 /// packs of their style.
-pub struct Filter { pub kind: Option<String>, pub kinds: u32, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>>, pub near: Option<HashMap<String, u8>> }
+pub struct Filter { pub kind: Option<String>, pub kinds: u32, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>>, pub near: Option<HashMap<String, u8>>,
+    /// What people called things or tagged them with (serve/), a row and its words: found as a name is.
+    pub mine: Vec<(u32, Vec<String>)> }
 /// Of the style of the packs asked to come first, but not among those that go with them: after them, unmarked.
 pub const SAME: u8 = 2;
 /// Of another style than the packs asked to come first (or of none measured): last, and marked.
@@ -554,7 +556,7 @@ impl Index {
         let mine_like = |x: &(u32, f32, f32, u32)| looks.is_some_and(|c| c[0] > 0) && x.0 == 1 && tiers.get(&x.3) == Some(&0) && (own[x.3 as usize] | name_like[x.3 as usize]) & need == need;
         v.sort_by_key(|x| !whole(x.3) && !mine_like(x));
         let kin: HashSet<u32> = v.iter().filter(|x| mine_like(x)).map(|x| x.3).collect();
-        let hits: Vec<Hit> = v.into_iter().map(|(_, _, score, rec)| {
+        let mut hits: Vec<Hit> = v.into_iter().map(|(_, _, score, rec)| {
             let (mut lacks, mut near, mut part) = (vec![], vec![], vec![]);
             for (i, w) in q.iter().enumerate().take(31).filter(|(i, _)| need >> i & 1 == 1 && own[rec as usize] >> i & 1 == 0) {
                 if held[rec as usize] >> i & 1 == 0 { lacks.push(w.clone()); continue; }
@@ -576,6 +578,25 @@ impl Index {
         // kinds to say were left out, when the question may have asked for too much
         let mut without: Vec<(&'static str, String, usize)> = without.into_iter().filter(|((k, _), _)| kind.is_none() && !matches!(*k, "texture" | "material" | "scene" | "font")).map(|((k, b), n)| (k, q[b as usize].clone(), n)).collect();
         without.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
+        // a thing a person named or tagged with every word comes first, whatever its files are called
+        let mut verdict = verdict;
+        let mut lifted: Vec<u32> = Vec::new();
+        for (r, ws) in &f.mine {
+            if q.is_empty() || lifted.contains(r) { continue; }
+            let named: Vec<String> = crate::util::words(&self.name_of(*r)).iter().map(|w| singular(w)).collect();
+            if !q.iter().all(|w| ws.contains(w) || named.contains(w)) { continue; }
+            let row = self.row(*r);
+            if !keep(&row, f, kind) || f.hide.contains(r) || f.pack.as_ref().is_some_and(|p| !p.contains(r)) || f.with.as_ref().is_some_and(|w| !w.contains(r)) { continue; }
+            lifted.push(*r);
+        }
+        if !lifted.is_empty() {
+            let top = hits.first().map_or(1.0, |h| h.score) + 1.0;
+            hits.retain(|h| !lifted.contains(&h.rec));
+            let mine: Vec<Hit> = lifted.iter().map(|r| Hit { rec: *r, score: top, lacks: vec![], near: vec![], part: vec![], said: None, from: None, lent: false, other: false, kin: false, sting: 0 }).collect();
+            hits.splice(0..0, mine);
+            hits.truncate(want.max(lifted.len()));
+            if matches!(verdict, "none" | "near" | "fair") { verdict = "all"; }
+        }
         Answer { hits, verdict, unknown, slips, designs, kinds, without, looks, head: q.get(head).cloned() }
     }
     /// How near a row's packs are to those asked for: 0 theirs, 1 of the packs that go with them, `OTHER` else.

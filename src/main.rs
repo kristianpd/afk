@@ -135,6 +135,9 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       -p PACK that pack's copy   -o FILE.png   --json   AFK_SEEN=FILE where the seen log is (else seen.tsv in AFK_HOME)
       --for godot   the file that engine reads as it is, wherever the library keeps it: its own scene or prefab,
           else a model file it reads; when there is none, the best file and that afk get ID DEST --for ENGINE makes one
+      --save NAME   keep the picks as a set: a role each, the same role again replaced
+  afk set [NAME [ROLE=ID|ROLE=none|ROLE=...]]   the sets kept, one set role by role, or one changed (ROLE= takes it out)
+  afk get --set NAME DEST   copy a set's things
   afk want \"TEXT\"         note something no pack has
   afk log                 what this game rejected and wanted
 
@@ -152,6 +155,10 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk index [--names]     read what changed (--names: skip measuring)
   afk label PACK WORDS    theme or style words for a pack, searched at once (below names and folders) and by -p
   afk where               the index file: one asset a line, tab separated, made for grep
+  afk serve [--port 2350] [--bind 127.0.0.1] [--host NAMES] [--web DIR]   answer docs/API.md over HTTP for the command line, agents
+      and pages on other machines; plain HTTP, so a wider network reaches it only through a proxy in front;
+      --host: the names it is asked by besides addresses and localhost (nas.local,afk.example)
+  afk token new NAME --can look,get,note,run | list | drop NAME   the server's keys, made on its machine: a token is said once
 
 experimental:
   afk get ID... DEST --for unity|unreal|gltf   made ready for that engine, converted where it must be; never opened in it
@@ -163,7 +170,7 @@ struct Args { words: Vec<String>, opts: HashMap<String, String> }
 impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
-        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by", "near", "port", "bind", "web", "can"];
+        let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by", "near", "port", "bind", "web", "can", "save", "set", "host"];
         let flags = ["collider", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet", "real-size"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
@@ -200,6 +207,41 @@ fn main() {
     }
 }
 
+/// `afk set`: the sets; `afk set NAME`: one, role by role; `afk set NAME ROLE=ID ROLE=none ROLE=`: changed.
+fn set_cmd(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
+    let Some(name) = a.words.first() else {
+        let all = notes::sets(&cx.home);
+        if all.is_empty() { out.push_str("no sets; afk pick ROLE=ID... --save NAME makes one\n"); }
+        for s in all { let _ = writeln!(out, "{}\t{} roles, {} filled\tby {}", s.name, s.roles.len(), s.roles.iter().filter(|r| r.id.is_some()).count(), s.by()); }
+        return Ok(0);
+    };
+    if !notes::set_ok(name) { return Err(format!("{name}: a set's name is letters, digits, - and _, at most 60")); }
+    let ix = cx.index()?;
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    for w in &a.words[1..] {
+        let (r, v) = w.split_once('=').ok_or(format!("{w}: ROLE=ID, ROLE=none, or ROLE= to take it out"))?;
+        let role = notes::role_ok(r).ok_or(format!("{r}: not a role a set can hold"))?;
+        if v.is_empty() { notes::drop_role(&cx.home, name, &role)?.ok_or(format!("no set {name}"))?; continue; }
+        let (id, none) = if v.eq_ignore_ascii_case("none") { (None, true) } else { (Some(format!("{:08x}", ix.rec(named(a, &ix, v)?).id)), false) };
+        notes::put_role(&cx.home, name, notes::Role { role, id, none, by: cx.by.clone(), when, note: String::new() })?;
+    }
+    let s = notes::set(&cx.home, name).ok_or(format!("no set {name}; afk set lists them"))?;
+    let mut picked = Vec::new();
+    for r in &s.roles {
+        match &r.id {
+            None => { let _ = writeln!(out, "{}\t{}", r.role, if r.none { "none" } else { "-" }); }
+            Some(id) => match ix.by_id(id).first() {
+                Some(n) => { let rec = ix.rec(*n); let _ = writeln!(out, "{}\t{id}\t{}\t{}\t{}", r.role, rec.kind, rec.pack, rec.name); picked.push((r.role.clone(), rec)); }
+                None => { let _ = writeln!(out, "{}\t{id}\tgone from the library", r.role); }
+            },
+        }
+    }
+    let nones: Vec<String> = s.roles.iter().filter(|r| r.none).map(|r| r.role.clone()).collect();
+    for l in odd_ones(&ix, &picked) { cx.say(&format!("{l}\n")); }
+    if let Some(l) = lacking(&ix, &picked, &nones) { cx.say(&format!("{l}\n")); }
+    Ok(0)
+}
+
 /// `afk token new NAME --can look,get`, `afk token list`, `afk token drop NAME`: keys for the server on this machine.
 fn token(a: &Args, cx: &Ctx, out: &mut String) -> Result<(), String> {
     let dir = serve::keys::folder(&cx.home)?;
@@ -210,7 +252,7 @@ fn token(a: &Args, cx: &Ctx, out: &mut String) -> Result<(), String> {
             let _ = writeln!(out, "{t}\nkept only as a hash: it is not said again. afk login URL on the other machine asks for it");
         }
         (Some("list"), None) => {
-            let all = serve::keys::read_tokens(&dir);
+            let all = serve::keys::tokens(&dir);
             if all.is_empty() { out.push_str("no tokens; afk token new NAME --can look,get,note\n"); }
             for t in all { let _ = writeln!(out, "{}\t{}\tmade {}\tused {}", t.name, t.can.join(","), t.made, if t.used == 0 { "never".into() } else { t.used.to_string() }); }
         }
@@ -228,10 +270,12 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         "describe" => return describe_cmd(a, cx, out),
         "help" | "--help" | "-h" => out.push_str(if a.words.first().is_some_and(|w| w == "all") { REST } else { HELP }),
         "serve" => {
-            let port = a.get("port").map(|p| p.parse::<u16>().map_err(|_| format!("--port {p}: a port"))).transpose()?.unwrap_or(7345);
-            serve::run(cx.home.clone(), a.get("bind").unwrap_or("127.0.0.1"), port, a.get("web").map(PathBuf::from), out)?;
+            let port = a.get("port").map(|p| p.parse::<u16>().map_err(|_| format!("--port {p}: a port"))).transpose()?.unwrap_or(2350);
+            let hosts = a.get("host").unwrap_or("").split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).collect();
+            serve::run(cx.home.clone(), a.get("bind").unwrap_or("127.0.0.1"), port, a.get("web").map(PathBuf::from), hosts, out)?;
         }
         "token" => token(a, cx, out)?,
+        "set" => return set_cmd(a, cx, out),
         "version" | "--version" | "-V" => { let _ = writeln!(out, "afk {}", env!("CARGO_PKG_VERSION")); }
         "add" => { need(1, "add FOLDER|FILE.unitypackage... [--name N] [--game]")?; add(a, out)?; }
         "remove" => {
@@ -291,9 +335,20 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         "packs" => packs(a, cx, out)?,
         "theme" => { need(1, "theme \"WORDS\"... [-n 5] [-k KIND] [--no-sheet]")?; return theme::run(a, cx, out); }
         "get" => {
-            need(2, "get ID... DEST")?;
+            need(if a.on("set") { 1 } else { 2 }, "get ID... DEST | afk get --set NAME DEST")?;
             let ix = cx.index()?;
             let (dest, ids) = a.words.split_last().ok_or("where to?")?;
+            let from_set: Vec<String>;
+            let ids = match a.get("set") {
+                None => ids,
+                Some(n) => {
+                    if !ids.is_empty() { return Err("--set NAME DEST: the set's things, and no ids besides".into()); }
+                    let s = notes::set(&cx.home, n).ok_or(format!("no set {n}; afk set lists them"))?;
+                    from_set = s.roles.into_iter().filter_map(|r| r.id).collect();
+                    if from_set.is_empty() { return Err(format!("set {n} holds nothing yet")); }
+                    &from_set[..]
+                }
+            };
             let dest = Path::new(dest);
             let all = side(a)?;
             let mut todo: Vec<Todo> = Vec::new();
@@ -1003,6 +1058,16 @@ fn pick_words(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         for (role, r) in &picked { let (p, made) = for_engine(r, to); let _ = writeln!(out, "{role}\t{:08x}\t{}\t{}\t{}{}", r.id, r.kind, r.pack, cx.shown(&p), made.map(|m| format!("\t{m}")).unwrap_or_default()); }
         for role in &nones { let _ = writeln!(out, "{role}\tnone"); }
     }
+    if let Some(name) = a.get("save") {
+        if !notes::set_ok(name) { return Err(format!("--save {name}: a set's name is letters, digits, - and _, at most 60")); }
+        let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let role = |r: &str| notes::role_ok(r).ok_or(format!("--save: {r} is not a role a set can hold (pick ROLE=ID)"));
+        let mut roles = Vec::new();
+        for (r, rec) in &picked { if r == "-" { return Err("--save needs ROLE=ID for each pick".into()); } roles.push(notes::Role { role: role(r)?, id: Some(format!("{:08x}", rec.id)), none: false, by: cx.by.clone(), when, note: String::new() }); }
+        for r in &nones { roles.push(notes::Role { role: role(r)?, id: None, none: true, by: cx.by.clone(), when, note: String::new() }); }
+        for r in roles { notes::put_role(&cx.home, name, r)?; }
+        cx.say(&format!("saved in set {name}: afk set {name}\n"));
+    }
     if !a.on("json") {
         for l in odd_ones(&ix, &picked) { cx.say(&format!("{l}\n")); }
         if let Some(l) = lacking(&ix, &picked, &nones) { cx.say(&format!("{l}\n")); }
@@ -1221,6 +1286,12 @@ fn filter(a: &Args, cx: &Ctx, ix: &Index) -> Result<Filter, String> {
     if let Some(s) = a.get("size") { f.size = Some(range(s)?); }
     if let Some(t) = a.get("tris") { f.tris = Some(t.parse().map_err(|_| format!("tris {t}: a number"))?); }
     if !a.on("all") { for id in &cx.rejected { f.hide.extend(ix.by_id(id)); } }
+    // what a person hid is out of every search; what they called a thing or tagged it with is a name of it
+    let n = notes::Notes::read(&cx.home);
+    for id in &n.hidden { f.hide.extend(ix.by_id(id)); }
+    let mut mine: BTreeMap<&String, Vec<String>> = BTreeMap::new();
+    for (id, v) in n.tags.iter().map(|(k, v)| (k, v.join(" "))).chain(n.called.iter().map(|(k, v)| (k, v.clone()))) { mine.entry(id).or_default().extend(util::words(&v).iter().map(|w| singular(w))); }
+    for (id, ws) in mine { for r in ix.by_id(id) { f.mine.push((r, ws.clone())); } }
     Ok(f)
 }
 
