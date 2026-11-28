@@ -288,6 +288,7 @@ impl Index {
                 let (mut a, mut b) = (0, self.terms());
                 while a < b { let m = (a + b) / 2; if start(m) <= pos { a = m + 1 } else { b = m } }
                 if start(a - 1) == pos { continue; }
+                if crate::index::two_word_tag(self.term(a - 1).0) { continue; }
                 // a guardtower is a tower; what only starts with it or has it in the middle may not be
                 let end = names.get(at) == Some(&b'\n');
                 if !end && w.len() < 4 { continue; }
@@ -834,7 +835,7 @@ fn alike<T: Terms>(t: &T, w: &str, groups: &HashMap<String, Vec<String>>, plain:
             let rest = &t.name(i)[w.len()..];
             // three letters start too many words (war, warning) for one to stand for them unless it goes on as one
             let close = if w.len() < 4 && !goes_on(t, w.as_bytes(), rest) { STARTS } else if rest.len() <= 3 { 0.75 } else { 0.6 };
-            if !rest.is_empty() { put(i, close, true); }
+            if !rest.is_empty() && !crate::index::two_word_tag(t.name(i)) { put(i, close, true); }
             i += 1;
         }
     }

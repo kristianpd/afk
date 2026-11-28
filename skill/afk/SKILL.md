@@ -32,6 +32,7 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
 4. **Throw out wrong sizes.** Text: width x height x depth; sheet: the longest side (`-s 1..4` keeps that). Compare
    with the real thing (a tent 2-4 m long, a lantern 0.3 m, a door 2 m high); several times off is wrong, unless the
    line says `(small for a cow: x5 to fit)`: that model is only authored small, so keep it and `get --real-size`.
+   A size asked for ("a car-sized rock") is a size, not a word: `afk find rock -s 2..7`. A car is never found by its size.
 5. **Choose on the picture, from 4-6 candidates a role.** A name shows neither style nor truth (a "Bar" may be a
    cable). Never pick what you have not seen. `afk like ID`: more in the same look; `afk packs PACK WORDS`: what it holds.
 6. **Answer with `afk pick ROLE=ID ROLE=ID ... --for ENGINE`** (`wall=d7037c0e`): role, id, kind, pack and the real

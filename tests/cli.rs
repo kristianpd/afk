@@ -2552,6 +2552,9 @@ fn a_hyphened_tag_is_one_word() {
     let (c, o) = b.afk(&["find", "car"]);
     assert_eq!(c, 1, "a car-sized cube is no car: {o}");
     assert!(b.ok(&["find", "car-sized"]).starts_with("# car-sized: 2 match"), "{}", b.ok(&["find", "car-sized"]));
+    // nor half a car: with another word of the question it is still only that word's
+    let (c, o) = b.afk(&["find", "yard car"]);
+    assert!(c == 1 && o.contains("(no asset has: car)") && o.lines().skip(1).all(|l| l.contains("(no car)")), "{o}");
 }
 
 #[test]

@@ -729,6 +729,18 @@ fn sized(r: &Rec) -> Vec<&'static str> {
     if most >= 0.45 { match h { x if (0.3..0.65).contains(&x) => v.push("knee-high"), x if (0.75..1.35).contains(&x) => v.push("waist-high"), x if (1.5..2.2).contains(&x) => v.push("head-high"), x if x < 0.12 && side > 0.9 => v.push("ground-level"), _ => {} } }
     v
 }
+/// afk's own tags of two words (`sized`, `STYLE` and the facts readers'). The index has each as one word (carsized),
+/// and only the whole of it answers: never one half (a car-sized table is no car, a see-through window no see).
+pub const TWO_WORD_TAGS: &[&str] = &[
+    "coin-sized", "hand-sized", "furniture-sized", "person-sized", "car-sized", "building-sized", "terrain-sized",
+    "knee-high", "waist-high", "head-high", "ground-level", "flat-coloured", "see-through", "custom-shader", "double-sided",
+    "part-metal", "arms-raised", "gets-up", "in-place", "left-handed", "right-handed", "upper-body",
+];
+/// Whether an index word is one of `TWO_WORD_TAGS`.
+pub fn two_word_tag(term: &[u8]) -> bool {
+    static JOINED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    JOINED.get_or_init(|| TWO_WORD_TAGS.iter().map(|t| singular(&crate::util::words(t).concat())).collect()).iter().any(|j| j.as_bytes() == term)
+}
 /// Tags of a model's style, from what is measured of it and of the materials and pictures it wears. Tags, not a genre.
 pub const STYLE: &[&str] = &["flat-coloured", "detailed", "vivid", "muted", "dark", "light"];
 /// A model's style, worked out at index time from facts already measured, so nothing is measured again:
