@@ -181,7 +181,7 @@ export async function thing({ main, arg, params }) {
     const bg = ['dark', 'light', 'check'].includes(here.on) ? here.on : 'dark';
     const withPerson = model && here.person !== '0';
     stage.style.background = bg === 'light' ? '#eef1f4' : bg === 'check' ? '#ffffff' : '';
-    clear(stage, h('img', { src: src('/things/' + t.id + '/picture?side=640&on=' + bg + (withPerson ? '&person=1' : '')),
+    clear(stage, h('img', { src: src('/things/' + t.id + '/picture?side=512&on=' + bg + (withPerson ? '&person=1' : '')),
       alt: label(t) + (withPerson ? ', beside a person 1.8 metres tall' : '') }),
     t.kind === 'sound' ? h('audio', { controls: true, preload: 'none', src: src('/things/' + t.id + '/sound'), 'aria-label': 'Listen to ' + t.name }) : null);
     for (const b of bgRow.querySelectorAll('[data-on]')) b.setAttribute('aria-pressed', b.dataset.on === bg ? 'true' : 'false');
@@ -493,7 +493,7 @@ function roleCard(r, i, hooks) {
         r.all.filter((x) => x.id !== t.id).map((x) => h('button', { type: 'button', class: 'alt', title: 'Use ' + x.name, onclick: () => {
           if (hooks.chosen.has(t.id)) { hooks.chosen.delete(t.id); hooks.chosen.set(x.id, pickOf(x)); hooks.keep(); hooks.drawBar(); }
           r.thing = x; draw(); box.querySelector('.alt, .name').focus();
-        } }, h('img', { src: src('/things/' + x.id + '/picture?side=160&on=dark'), alt: 'Use ' + label(x), loading: 'lazy' })))) : null);
+        } }, h('img', { src: src('/things/' + x.id + '/picture?side=128&on=dark'), alt: 'Use ' + label(x), loading: 'lazy' })))) : null);
   };
   draw();
   return box;
@@ -553,7 +553,7 @@ function packArticle(p, words) {
         style: 'align-self: flex-start' }, 'Search inside ' + p.pack)),
     h('div', { class: 'look', role: 'list', 'aria-label': 'Six things that show the look of ' + p.pack },
       p.look.map((t) => h('a', { href: link('thing/' + t.id), role: 'listitem' },
-        h('img', { src: src('/things/' + t.id + '/picture?side=160&on=dark'), alt: label(t), loading: 'lazy' })))));
+        h('img', { src: src('/things/' + t.id + '/picture?side=256&on=dark'), alt: label(t), loading: 'lazy' })))));
 }
 
 export async function packList_({ main, params }) {

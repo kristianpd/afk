@@ -91,7 +91,7 @@ export function card(t, opts = {}) {
   if (t.gone) return h('div', { class: 'card' }, h('span', { class: 'dim' }, 'gone from the library: ' + t.id));
   const to = link('thing/' + t.id);
   const frame = h('a', { class: 'frame', href: to, tabindex: '-1', 'aria-hidden': 'true' },
-    picture(t, opts.small ? 160 : 320),
+    picture(t, opts.small ? 256 : 320),
     opts.num ? h('span', { class: 'num' }, opts.num) : null,
     opts.score !== undefined ? h('span', { class: 'num' }, Math.round(opts.score * 100) + '%') : null,
     !opts.small && longest(t.size) ? h('span', { class: 'len' }, longest(t.size)) : null);

@@ -1,6 +1,6 @@
 // Walks the pages in a headless Chrome against the fake (or a real server) and checks what a person would do.
 //   node web/test/walk.mjs http://127.0.0.1:8123/        (the pages served from web/, ?fake is added)
-//   node web/test/walk.mjs http://127.0.0.1:2350/ real   (a real afk serve; only reading steps, the session must exist)
+//   AFK_TOKEN=... node web/test/walk.mjs http://127.0.0.1:2350/ real   (a real afk serve; signs in, then only reading steps)
 // Needs Google Chrome; talks to it over the DevTools protocol with Node's own WebSocket. Not part of the pages.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -73,8 +73,17 @@ async function step(name, body) {
 }
 
 await connect();
+if (real) {
+  // A real server: sign in through the page with a token from the environment (afk token new NAME --can look,run).
+  if (!process.env.AFK_TOKEN) { console.log('FAIL set AFK_TOKEN to a token afk made'); process.exit(1); }
+  await open('find');
+  await step('sign in by pasting a token', `
+    fill(await until(() => $('#token')), ${JSON.stringify(process.env.AFK_TOKEN)}); submit($('#token').form);
+    await until(() => $('#q'));
+    return 'ok';`);
+}
 
-await open('find?q=tent,fire,backpack,pickup%20truck&near=props');
+await open('find?q=tent,fire,backpack,pickup%20truck' + (real ? '' : '&near=props'));
 await step('find answers a row a question', `
   await until(() => $$('.group').length === 4);
   return $$('.group h2').map(h => h.textContent).join(' | ');`);
@@ -127,8 +136,8 @@ if (!real) {
     return 'ok';`);
 }
 
-await open('find?q=label');
-await step('names are set as text, never as HTML', `
+if (!real) await open('find?q=label');
+if (!real) await step('names are set as text, never as HTML', `
   const a = await until(() => $$('.card .name').find(n => n.textContent.includes('<b>')));
   if ($('main b')) throw new Error('a <b> element was made');
   return a.textContent;`);
