@@ -7,6 +7,9 @@ sounds, animations, effects) built for AI agents. It measures what file names ca
 metres, triangles, colours, shape, loudness, length, looping) and draws numbered picture sheets an
 agent can look at in one call.
 
+One library can also be served to other machines on the home network: to the command line, to agents over the Model
+Context Protocol, and to a person in a browser. See [The server](#the-server-other-machines-agents-and-a-browser).
+
 The sheet on the right is one call: `afk find "tent, fire, backpack, pickup truck" -k model -n 4 --sheet`.
 A row per question, a number per picture, the longest side above it. Note number 2: a "fire" hydrant.
 
@@ -87,7 +90,7 @@ $ afk get b5c46cc9 art/vehicles                                         # the fi
 - **Generic.** afk knows file formats, not stores, vendors or packs. Packs are folders.
 - **Two small dependencies**: `miniz_oxide` and `ruzstd`, for compressed data inside files.
 - **Files are untrusted.** Readers return an error on damage and never panic, run anything, or allocate by an unchecked length.
-- **Fast.** A search stays under 50 ms, tested at two million assets.
+- **Fast.** The bar is 50 ms for a search at two million assets. A few searches for common words are over it at that size today.
 - **Text first, pictures on demand.** Every answer is short lines an agent can read; a sheet is drawn only when asked.
 - **Deterministic.** The same library gives the same ids, facts and sheets.
 
@@ -113,13 +116,74 @@ mkdir -p ~/.claude/skills && cp -r skill/afk ~/.claude/skills/afk
 36 assets costs about as much as two single pictures, so looking at candidates is cheap. Too many for one
 sheet go on several, each saying which numbers it holds.
 
-**From another machine.** `afk serve` on the machine that holds the library (on a NAS, the `afk-serve`
-service in `nas/compose.yaml`, see `nas/README.md`) answers over plain HTTP on the home network. On a laptop,
-`afk login http://HOST:2350` asks for a token made there with `afk token new`; after it the same commands ask
-the server, sheets land in the local sheet folder, and `get` unpacks under DEST. `reject`, `want` and `log`
-stay with the game's `.afk`. `afk where` says the server, `afk logout` forgets it. Agents that speak the Model
-Context Protocol use `afk mcp` (standard input and output) or `POST /mcp` with the token; no tool hands out
-files. `docs/API.md` has every route.
+**From another machine, or over MCP**, the same loop works against a server: see below.
+
+## The server: other machines, agents and a browser
+
+`afk serve` runs on the machine that holds the library and answers three callers from the one index: the command
+line elsewhere, agents that speak the Model Context Protocol (MCP), and a person in a browser. It is optional.
+
+```
+afk token new laptop --can look,get,note     # on the library's machine; the token is printed once
+afk serve --bind ADDRESS --web web           # port 2350, its address on the home network; web/ is in this repository
+```
+
+Without `--bind` only that machine reaches it; without `--web` there are no pages. Add `--host NAMES` (a comma list)
+if it is asked by a name besides its address. To run it in a container on a NAS, see [nas/README.md](nas/README.md).
+
+**It is for a home network.** It speaks plain HTTP and keeps no passwords, and nothing here makes it reachable from
+outside. A wider network would need a proxy in front that adds TLS and sign-in; afk has no support for one yet, and
+its command line speaks `http://` only.
+
+**Keys.** Every caller over the network shows a token made on the library's machine. `afk token list` names them and
+`afk token drop NAME` ends one, with any browser signed in with it.
+
+| Ability | Allows |
+|---|---|
+| `look` | search, facts, pictures, sound previews, reading sets |
+| `get` | the files themselves |
+| `note` | tags, corrections, hiding, changing sets |
+| `run` | seeing and ending tokens, the server's state |
+
+**The command line on another machine.**
+
+```
+afk login http://ADDRESS:2350    # reads the token from standard input
+afk where                        # which server, and under which key
+afk logout
+```
+
+After it, `find`, `show`, `like`, `theme`, `packs`, `sheet`, `pick`, `collider` and `set` ask the server. Sheets land
+in the local sheet folder and `get` unpacks under DEST (ids or `--set`, with `--for` and `--force`). `reject`, `want`
+and `log` stay with the game's own `.afk` folder.
+
+**Agents over MCP.** `afk mcp` speaks it over standard input and output, using this machine's library or the server it
+is signed in to. An agent elsewhere can use `POST /mcp` with a token that has `look`. The tools are `theme`, `packs`,
+`find`, `show`, `like`, `sheet`, `pick` and `sets`; sheets come back as pictures, and no tool hands out files. For
+Claude Code:
+
+```
+claude mcp add afk -- afk mcp
+claude mcp add --transport http afk http://ADDRESS:2350/mcp --header "Authorization: Bearer TOKEN"
+```
+
+(one of the two; the first keeps the token out of the agent's settings).
+
+**In a browser**, open `http://ADDRESS:2350` and paste a token. The pages search the library or draft a scene said in
+words, show a thing with what is like it, let you tag, rename or hide it, compare picks side by side or to one scale,
+keep them as sets, browse packs and themes, and download files if the key has `get` (with `run`, also see and end
+keys).
+
+**Sets** are named picks, one thing a role, shared by the command line, agents and the pages:
+
+```
+afk pick shelter=a955ac5d fire=4ea54fa7 --save camp
+afk set camp                      # role by role
+afk get --set camp DEST --for godot
+```
+
+A name or tag a person gave a thing is searched like its own name, and what they hid leaves every search.
+[docs/API.md](docs/API.md) has every route.
 
 ## Bring your own describer
 
@@ -211,16 +275,21 @@ small, clearly named library, which suits file tools; a larger library was not t
 | `afk score GOLD.tsv [--accept]` | a search benchmark: queries with the right answers, hit@5, recall@10 and MRR; against the kept base it says better or worse and exits 1 if it fell |
 | `afk like ID` | what looks, sounds or is shaped most like it |
 | `afk show ID...` | everything known, with full paths; `--paths` one line each; `--for ENGINE` adds the file that engine reads |
-| `afk pick ROLE=ID...` | the answer: role, id, kind, pack and real path of each, one sheet of the set; `--for godot\|unity\|unreal` prints the file that engine reads as it is (its own scene or prefab, else a model file it reads), wherever the library keeps it, or says that `afk get ID DEST --for ENGINE` makes one; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
+| `afk pick ROLE=ID...` | the answer (`--save NAME` keeps it as a set): role, id, kind, pack and real path of each, one sheet of the set; `--for godot\|unity\|unreal` prints the file that engine reads as it is (its own scene or prefab, else a model file it reads), wherever the library keeps it, or says that `afk get ID DEST --for ENGINE` makes one; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
 | `afk packs [WORDS]` / `afk packs PACK` | the packs; what one named in full holds, variants folded, and the 8 packs nearest its look (`goes with:`) |
 | `afk sheet ID\|"QUESTION"...` | numbered pictures: `--on dark\|light\|check`, `--cell`, `--variants`, `--to-scale`, `-p PACK` |
-| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--related`, sound and texture shaping, `--for godot` (other engines experimental); `--real-size` scales a model several times off its real thing (a cow saved half a metre long) in its import settings; a TIFF or PSD picture the engine does not read comes as a PNG; `--for godot --collider` gives a model with no collision shapes a body of fitted ones |
+| `afk set [NAME [ROLE=ID...]]` | the sets kept; one role by role, or changed (`ROLE=` takes a role out) |
+| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--set NAME` copies a set's things; `--related`, sound and texture shaping, `--for godot` (other engines experimental); `--real-size` scales a model several times off its real thing (a cow saved half a metre long) in its import settings; a TIFF or PSD picture the engine does not read comes as a PNG; `--for godot --collider` gives a model with no collision shapes a body of fitted ones |
 | `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |
 | `afk learn FILE.unitypackage` | which picture each model of a pack wears |
 | `afk collider ID` | fit simple collision shapes to an FBX, glTF or OBJ; `--json` or `--godot FILE.tscn` |
 | `afk describe todo\|add\|help` | words from a describer of your choice |
 | `afk reject`, `unreject`, `want`, `log` | per game: what was turned down and wanted, in `.afk/log.tsv` |
-| `afk remove`, `sources`, `label`, `where` | manage folders, label packs, print the index path |
+| `afk remove`, `sources`, `label` | manage folders, label packs |
+| `afk where` | the index file's path, or the server signed in to |
+| `afk serve`, `token` | answer other machines, agents and browsers; make, list and drop their keys ([above](#the-server-other-machines-agents-and-a-browser)) |
+| `afk login URL`, `logout` | use a server's library from this machine, or stop |
+| `afk mcp` | the MCP tools over standard input and output |
 
 ## Formats it reads
 
@@ -233,13 +302,35 @@ small, clearly named library, which suits file tools; a larger library was not t
 | Sounds | `.wav` (`.ogg`, `.flac`: length only) | loudness, length, pitch, brightness, loops, hits |
 | Animations | clips in FBX and glTF | length, looping, movement, pose |
 | Packages | `.unitypackage` | unpacked once into afk's own folder |
-| Anything else | `.mp3`, `.psd`, fonts and the rest | name only |
+| Anything else | `.mp3`, `.psd`, `.tif`, fonts and the rest | name only (`get` writes a TIFF or PSD picture as a PNG for an engine that does not read it) |
 
 ## Files
 
 Everything lives in `$AFK_HOME`, else `~/.afk`. `index.tsv` is one asset a line with every fact, made for
 grep (`afk where` prints its path); `index.bin` is the word index a search maps into memory.
+A server keeps its tokens (as hashes), browser sessions, tags, sets and picture cache in `serve/`; a machine signed in
+to one keeps the address and token in `remote`, readable by its owner alone.
 A sheet with no `-o` goes in `afk-sheets` in the temp folder; afk deletes its own sheets there a day later.
+
+## In this repository
+
+| Path | What is there |
+|---|---|
+| `src/`, `tests/` | the program and its tests |
+| `web/` | the browser pages: plain HTML, CSS and JavaScript, no build step; `web/test/walk.mjs` walks them in a headless Chrome |
+| `skill/afk` | the skill that teaches an agent to pick assets |
+| `nas/` | containers that import new packages and run the server on the library's machine |
+| `docs/` | [API.md](docs/API.md): the server's routes; [INDEX.md](docs/INDEX.md): how files are grouped and read |
+| `tools/trial.py` | tries a new build on a copy of afk's home and says what changed |
+| `tools/rebuild` | builds a Godot project from each of a folder's Unity packages and checks that every scene loads |
+
+## Developing
+
+```
+env -u AFK_WORDS cargo test --release
+python3 -I tools/trial_test.py
+python3 -I tools/rebuild/rebuild_test.py
+```
 
 ## License
 
