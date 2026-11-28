@@ -250,9 +250,24 @@ owner alone. From then on:
 
 It speaks `http://` only: a sign-in proxy in front of the server is not afk's to speak to.
 
-`POST /mcp` is the same for agents that speak the Model Context Protocol: one tool a reading command and one for
-sets, each answering the command's text and its sheet as a picture. `afk mcp` is that server over standard
-input and output, for an agent on the same machine as a signed-in afk.
+`POST /mcp` is the same for agents that speak the Model Context Protocol, and `afk mcp` is that server over
+standard input and output (a message a line) for an agent on the same machine as afk: this machine's library,
+or the server it is signed in to.
+
+- **Key:** a bearer token with `look`, never a session cookie. An `Origin` of another address is 403.
+- **Messages:** one JSON-RPC message a POST (`Content-Type: application/json`; a batch is 400). A notification is
+  202 with nothing back; GET is 405, since no stream is offered.
+- **Versions:** `2025-06-18` and `2025-11-25` start with `initialize`, which answers the tools capability, the
+  server's name and version, and instructions: a short form of the skill's loop. `2026-07-28` has no initialize:
+  `server/discover` says the versions, and every message carries `_meta` with
+  `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. Over HTTP it also
+  sends `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name` (plain or `=?base64?...?=`). A
+  header that disagrees with the message is 400 `-32020`; an unknown version is 400 `-32022`.
+- **Tools:** `theme`, `packs`, `find`, `show`, `like`, `sheet`, `pick` and `sets`, each run as `/run` runs the
+  command. Each takes `rejected`, the ids the game turned down. A tool answers the command's text, then each
+  sheet it drew as an `image` block (PNG), and `isError` when the command failed or `pick` refused.
+- **No files:** no tool hands out files. They are copied with `afk get` on a machine that has the library or is
+  signed in to it.
 
 ## Looking after it
 

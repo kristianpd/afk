@@ -674,4 +674,34 @@ fn status(sv: &Server) -> Result<Response, Response> {
 }
 
 /// `POST /mcp`: the Model Context Protocol, answered in mcp.rs once it is there.
-pub fn mcp(_sv: &Server, _r: &Request) -> Response { Response::error(404, "MCP is not served yet") }
+/// `POST /mcp`: the tools over this server, for an agent with a bearer token (docs/API.md).
+pub fn mcp(sv: &Server, r: &Request) -> Response {
+    if r.method != "POST" { return Response::error(405, "POST one JSON-RPC message; no stream is offered").with("Allow", "POST"); }
+    // a page of another site may not speak to it through the browser of someone on the home network
+    if !super::same_origin(r) { return Response::error(403, "an Origin of another address"); }
+    if r.header("authorization").is_none() { return Response::error(401, "Authorization: Bearer afk_...").with("WWW-Authenticate", "Bearer"); }
+    let who = match sv.who(r) { Ok(w) => w, Err(e) => return e };
+    if let Some(e) = needs(&who, "look") { return e; }
+    if !r.header("content-type").is_some_and(|c| c.split(';').next().is_some_and(|c| c.trim().eq_ignore_ascii_case("application/json"))) { return Response::error(415, "Content-Type: application/json"); }
+    struct Here<'a> { sv: &'a Server, who: &'a Who }
+    impl super::mcp::Runner for Here<'_> {
+        fn run(&self, argv: Vec<String>, rejected: Vec<String>) -> Result<(i32, String, String, Vec<Vec<u8>>), String> {
+            let (code, out, err, sheets) = run_for(self.sv, self.who, &argv, rejected).map_err(|e| Json::whole(&e.body).and_then(|j| j.get("error").and_then(|x| x.str()).map(String::from)).unwrap_or_else(|| "refused".into()))?;
+            let pics = sheets.iter().filter_map(|s| s.strip_prefix("/api/v1/sheets/")).filter(|n| n.starts_with("afk-sheet-") && !n.contains(['/', '\\'])).take(20)
+                .filter_map(|n| std::fs::read(self.sv.dir.join("sheets").join(n)).ok()).collect();
+            Ok((code, out, err, pics))
+        }
+    }
+    let sets = |name: Option<&str>| -> Result<String, String> {
+        let ix = sv.index()?;
+        let cx = ctx(sv, &who, ix, vec![]);
+        let mut out = String::new();
+        crate::set_cmd(&Args { words: name.map(|n| vec![n.to_string()]).unwrap_or_default(), opts: Default::default() }, &cx, &mut out)?;
+        Ok(format!("{out}{}", cx.err.take()))
+    };
+    let header = |k: &str| r.header(k).map(String::from);
+    match super::mcp::handle(&r.body, Some(&super::mcp::Came { header: &header }), &Here { sv, who: &who }, &sets) {
+        None => Response::empty(202),
+        Some((status, body)) => { let mut a = Response::json(status, body); a.status = status; a }
+    }
+}

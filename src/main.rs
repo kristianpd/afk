@@ -160,6 +160,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       and pages on other machines; plain HTTP, so a wider network reaches it only through a proxy in front;
       --host: the names it is asked by besides addresses and localhost (nas.local,afk.example)
   afk token new NAME --can look,get,note,run | list | drop NAME   the server's keys, made on its machine: a token is said once
+  afk mcp   the MCP tools over standard input and output, for an agent on this machine (this library, or the server it is signed in to)
   afk login http://HOST:2350   ask that server's library from here (the token on standard input); afk logout, afk where
 
 experimental:
@@ -249,6 +250,52 @@ fn run_far(rm: &remote::Remote, cmd: &str, raw: &[String], a: &Args, cx: &Ctx, o
     }
 }
 
+/// `afk mcp`: the MCP tools over standard input and output, a message a line; this machine's library, or the
+/// server it is signed in to. Nothing but answers goes to standard output.
+fn mcp_stdio(cx: &Ctx) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    struct Here<'a> { cx: &'a Ctx, far: Option<remote::Remote> }
+    impl serve::mcp::Runner for Here<'_> {
+        fn run(&self, argv: Vec<String>, rejected: Vec<String>) -> Result<(i32, String, String, Vec<Vec<u8>>), String> {
+            let (cmd, a) = serve::routes::runnable(&argv)?;
+            let mut rej: Vec<String> = self.cx.rejected.iter().cloned().collect();
+            rej.extend(rejected);
+            let (code, out, err) = match &self.far {
+                Some(rm) => { let (mut out, mut err) = (String::new(), String::new()); let c = remote::run(rm, &argv, &rej, &self.cx.sheets, &mut err, &mut out)?; (c, out, err) }
+                None => {
+                    let mut cx = Ctx::local();
+                    cx.rejected.extend(rej);
+                    let mut out = String::new();
+                    let c = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&cmd, &a, &cx, &mut out))) { Ok(Ok(c)) => c, Ok(Err(e)) => { cx.say(&format!("afk: {e}\n")); 2 } Err(_) => { cx.say("afk: the command failed\n"); 2 } };
+                    (c, out, cx.err.take())
+                }
+            };
+            // only afk's own sheets, from its sheet folder
+            let pics = serve::mcp::named_sheets(&format!("{out}\n{err}")).into_iter().map(PathBuf::from)
+                .filter(|p| p.parent() == Some(self.cx.sheets.as_path()) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("afk-sheet-")))
+                .take(20).filter_map(|p| std::fs::read(p).ok()).collect();
+            Ok((code, out, err, pics))
+        }
+    }
+    let here = Here { cx, far: remote::load(&cx.home) };
+    let sets = |name: Option<&str>| -> Result<String, String> {
+        let mut out = String::new();
+        let words: Vec<String> = name.map(|n| vec![n.to_string()]).unwrap_or_default();
+        match &here.far { Some(rm) => { remote::set(rm, &words, &mut out)?; } None => { set_cmd(&Args { words, opts: HashMap::new() }, cx, &mut out)?; out.push_str(&cx.err.take()); } }
+        Ok(out)
+    };
+    let mut o = std::io::stdout().lock();
+    for line in std::io::BufReader::new(std::io::stdin().lock()).split(b'\n') {
+        let line = line.map_err(|e| e.to_string())?;
+        if line.iter().all(|b| b.is_ascii_whitespace()) { continue; }
+        if line.len() > 4 << 20 { continue; }
+        if let Some((_, a)) = serve::mcp::handle(&line, None, &here, &sets) {
+            o.write_all(a.as_bytes()).and_then(|_| o.write_all(b"\n")).and_then(|_| o.flush()).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// `afk set`: the sets; `afk set NAME`: one, role by role; `afk set NAME ROLE=ID ROLE=none ROLE=`: changed.
 fn set_cmd(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
     let Some(name) = a.words.first() else {
@@ -319,6 +366,7 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         "token" => token(a, cx, out)?,
         "login" => { need(1, "login http://HOST:PORT (the token is read from standard input)")?; remote::login(&cx.home, &a.words[0], out)?; }
         "logout" => remote::logout(&cx.home, out)?,
+        "mcp" => mcp_stdio(cx)?,
         "set" => return set_cmd(a, cx, out),
         "version" | "--version" | "-V" => { let _ = writeln!(out, "afk {}", env!("CARGO_PKG_VERSION")); }
         "add" => { need(1, "add FOLDER|FILE.unitypackage... [--name N] [--game]")?; add(a, out)?; }

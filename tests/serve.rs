@@ -416,3 +416,59 @@ fn what_a_server_answers_is_read_within_bounds() {
     assert!(!home.join("remote").exists());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn agents_speak_mcp_over_http_and_standard_input() {
+    let l = Lib::new("mcp");
+    let t = l.token("agent", "look");
+    let sv = l.serve(&[]);
+    let a = bearer(&t);
+    let rpc = |headers: &[&str], body: &str| sv.ask("POST", "/mcp", headers, body);
+    // 2025: initialize, then tools
+    let i = rpc(&[&a], r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#);
+    assert!(i.status == 200 && i.text().contains("\"protocolVersion\":\"2025-06-18\"") && i.text().contains("\"instructions\":\"afk finds"), "{}", i.text());
+    assert_eq!(rpc(&[&a, "MCP-Protocol-Version: 2025-06-18"], r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).status, 202);
+    let v = "MCP-Protocol-Version: 2025-11-25";
+    let tl = rpc(&[&a, v], r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).text();
+    for n in ["theme", "packs", "find", "show", "like", "sheet", "pick", "sets"] { assert!(tl.contains(&format!("\"name\":\"{n}\"")), "{n}: {tl}"); }
+    assert!(!tl.contains("\"name\":\"get\""), "no tool hands out files");
+    let f = rpc(&[&a, v], r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find","arguments":{"what":"crate"}}}"#).text();
+    assert!(f.contains("SM_Prop_Crate_01") && f.contains("\"type\":\"image\",\"data\":\"iVBORw0KGgo") && f.contains("\"isError\":false"), "{f}");
+    let crate_id = f.split("SM_Prop_Crate_01").next().unwrap().rsplit("\\n").next().unwrap()[..8].to_string();
+    let tower = l.id("guard tower");
+    let p = rpc(&[&a, v], &format!(r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pick","arguments":{{"roles":{{"box":"{crate_id}","lookout":"{tower}"}}}}}}}}"#)).text();
+    assert!(p.contains("\"isError\":true"), "pick refuses what no sheet showed this key: {p}");
+    let p = rpc(&[&a, v], &format!(r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pick","arguments":{{"roles":{{"box":"{crate_id}"}}}}}}}}"#)).text();
+    assert!(p.contains("\"isError\":false") && p.contains("\"type\":\"image\""), "a pick of what was seen, with the set's sheet: {p}");
+    let bad = rpc(&[&a, v], r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"find","arguments":{"what":"--godot /etc/x"}}}"#).text();
+    assert!(bad.contains("\"isError\":true") && !bad.contains("SM_"), "{bad}");
+    assert!(rpc(&[&a, v], r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get","arguments":{}}}"#).text().contains("-32602"));
+    assert!(rpc(&[&a, v], r#"{"jsonrpc":"2.0","id":7,"method":"nope"}"#).text().contains("-32601"));
+    // 2026: no initialize; the version, method and tool are said in headers and _meta alike
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let n = "MCP-Protocol-Version: 2026-07-28";
+    let d = rpc(&[&a, n, "Mcp-Method: server/discover"], &format!(r#"{{"jsonrpc":"2.0","id":8,"method":"server/discover","params":{{{meta}}}}}"#)).text();
+    assert!(d.contains("\"supportedVersions\":[\"2025-06-18\",\"2025-11-25\",\"2026-07-28\"]") && d.contains("\"resultType\":\"complete\""), "{d}");
+    let c = rpc(&[&a, n, "Mcp-Method: tools/call", "Mcp-Name: =?base64?c2hvdw==?="], &format!(r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"show","arguments":{{"ids":["{tower}"]}},{meta}}}}}"#));
+    assert!(c.status == 200 && c.text().contains("SM_Bld_GuardTower_01") && c.text().contains("\"resultType\":\"complete\""), "{}", c.text());
+    let c = rpc(&[&a, n, "Mcp-Method: tools/call", "Mcp-Name: find"], &format!(r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"show","arguments":{{"ids":["{tower}"]}},{meta}}}}}"#));
+    assert!(c.status == 400 && c.text().contains("-32020"), "{}", c.text());
+    let c = rpc(&[&a, n, "Mcp-Method: tools/list", "Mcp-Name: show"], &format!(r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"show","arguments":{{"ids":["{tower}"]}},{meta}}}}}"#));
+    assert!(c.status == 400 && c.text().contains("-32020"), "{}", c.text());
+    assert!(rpc(&[&a, n, "Mcp-Method: tools/list"], r#"{"jsonrpc":"2.0","id":11,"method":"tools/list"}"#).text().contains("-32602"), "_meta is needed");
+    let u = rpc(&[&a, "MCP-Protocol-Version: 1999-01-01"], r#"{"jsonrpc":"2.0","id":12,"method":"tools/list"}"#);
+    assert!(u.status == 400 && u.text().contains("-32022") && u.text().contains("\"requested\":\"1999-01-01\""), "{}", u.text());
+    // the key, the page's address and the method
+    assert_eq!(rpc(&[], r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).status, 401);
+    assert_eq!(rpc(&[&bearer(&l.token("files", "get"))], r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).status, 403, "the tools need look");
+    assert_eq!(rpc(&[&a, "Origin: http://evil.example"], r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).status, 403);
+    assert_eq!(sv.ask("GET", "/mcp", &[&a], "").status, 405);
+    assert_eq!(rpc(&[&a], r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#).status, 400);
+    // standard input: the same tools on this machine's library, nothing on stdout but answers
+    let mut p = l.cmd(&["mcp"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    p.stdin.take().unwrap().write_all(format!("{}\n{}\n\n{}\n", r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}"#, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find","arguments":{"what":"crate"}}}"#).as_bytes()).unwrap();
+    let o = p.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(o.status.success() && lines.len() == 2 && lines[0].contains("\"id\":1,\"result\"") && lines[1].contains("SM_Prop_Crate_01") && lines[1].contains("\"type\":\"image\""), "{out}");
+}

@@ -2,6 +2,7 @@
 //! A thread a connection, at most `MOST_AT_ONCE`; a request that panics is answered 500 and harms no other.
 pub mod http;
 pub mod keys;
+pub mod mcp;
 pub mod routes;
 
 use crate::search::Index;
