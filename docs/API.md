@@ -236,6 +236,20 @@ a path, and the command line puts the path of the copy it fetched there.
 `rejected` are ids the caller's game turned down. What a sheet showed is remembered for each key, so `pick`
 refuses what this caller has not seen.
 
+On another machine, `afk login http://HOST:2350` reads a token from standard input (not echoed when typed),
+checks it with `/me`, and keeps the address and token in `remote` in that machine's afk home, readable by its
+owner alone. From then on:
+
+- `find`, `show`, `like`, `theme`, `packs`, `sheet`, `pick` and `collider` go through `/run`, with the game's
+  rejected ids sent along. A sheet is fetched into the local sheet folder and its `sheet:` line says that path.
+- `get ID... DEST` and `get --set NAME DEST` go through `/get`, and the tar is unpacked under DEST alone, keeping
+  what is there unless `--force`. Ids only, and no `--related` or other option besides `--for`.
+- `set` reads and changes the server's sets.
+- `reject`, `unreject`, `want` and `log` stay with the game's own `.afk` folder.
+- `afk where` says the server and the key's name; `afk logout` forgets them.
+
+It speaks `http://` only: a sign-in proxy in front of the server is not afk's to speak to.
+
 `POST /mcp` is the same for agents that speak the Model Context Protocol: one tool a reading command and one for
 sets, each answering the command's text and its sheet as a picture. `afk mcp` is that server over standard
 input and output, for an agent on the same machine as a signed-in afk.

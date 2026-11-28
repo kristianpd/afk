@@ -25,6 +25,7 @@ mod theme;
 mod search;
 mod serve;
 mod notes;
+mod remote;
 #[allow(dead_code)] // unpack is for the remote get
 mod tar;
 mod util;
@@ -159,6 +160,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       and pages on other machines; plain HTTP, so a wider network reaches it only through a proxy in front;
       --host: the names it is asked by besides addresses and localhost (nas.local,afk.example)
   afk token new NAME --can look,get,note,run | list | drop NAME   the server's keys, made on its machine: a token is said once
+  afk login http://HOST:2350   ask that server's library from here (the token on standard input); afk logout, afk where
 
 experimental:
   afk get ID... DEST --for unity|unreal|gltf   made ready for that engine, converted where it must be; never opened in it
@@ -197,13 +199,53 @@ fn main() {
     let cmd = if v.is_empty() { "help".into() } else { v.remove(0) };
     let mut out = String::new();
     let cx = Ctx::local();
-    let r = Args::parse(v).and_then(|a| if a.on("help") { out.push_str(HELP); Ok(0) } else { run(&cmd, &a, &cx, &mut out) });
+    let far = remote::load(&cx.home);
+    let r = Args::parse(v.clone()).and_then(|a| if a.on("help") { out.push_str(HELP); Ok(0) } else {
+        match &far { Some(rm) if far_cmd(&cmd) => run_far(rm, &cmd, &v, &a, &cx, &mut out), _ => run(&cmd, &a, &cx, &mut out) }
+    });
     use std::io::Write;
     eprint!("{}", cx.err.take());
     let _ = std::io::stdout().write_all(out.as_bytes());
     match r {
         Ok(c) => std::process::exit(c),
         Err(e) => { eprintln!("afk: {e}"); std::process::exit(2); }
+    }
+}
+
+/// What a signed-in machine asks its server: the reading commands, get and the sets. The game's own notes
+/// (reject, want, log) and everything that makes or looks after an index stay here.
+fn far_cmd(cmd: &str) -> bool { matches!(cmd, "get" | "set" | "where" | "reject" | "unreject") || (serve::routes::RUNS.contains(&cmd) && !matches!(cmd, "help" | "version")) }
+fn run_far(rm: &remote::Remote, cmd: &str, raw: &[String], a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
+    let away = |k: &str| format!("--{k}: not while signed in to {}; afk logout uses this machine's library", rm.url);
+    match cmd {
+        "get" => {
+            if let Some(k) = a.opts.keys().find(|k| !matches!(k.as_str(), "for" | "set" | "force")) { return Err(away(k)); }
+            let (dest, ids) = a.words.split_last().ok_or("usage: afk get ID... DEST | afk get --set NAME DEST")?;
+            if a.on("set") != ids.is_empty() { return Err("usage: afk get ID... DEST | afk get --set NAME DEST".into()); }
+            if let Some(i) = ids.iter().find(|i| !notes::id_ok(i)) { return Err(format!("{i}: an id here; afk find gives them")); }
+            remote::get(rm, ids, a.get("set"), a.get("for"), Path::new(dest), a.on("force"), out)
+        }
+        "set" => { if let Some(k) = a.opts.keys().next() { return Err(away(k)); } remote::set(rm, &a.words, out) }
+        "where" => { remote::where_(&cx.home, out)?; Ok(0) }
+        // the game's own note, of a thing the server names
+        "reject" | "unreject" => {
+            let id = a.words.first().filter(|w| notes::id_ok(w)).ok_or("usage: afk reject ID --why thing|look|size|broken|need [--note TEXT]; an id here")?;
+            let why = a.get("why").unwrap_or("");
+            if cmd == "reject" && !project::REASONS.contains(&why) { return Err(format!("say why: --why {}", project::REASONS.join("|"))); }
+            let name = remote::name_of(rm, id)?;
+            let p = project::note(cx, cmd, id, &name, why, a.get("note").unwrap_or(""), &[])?;
+            let _ = writeln!(out, "{cmd}ed {name} in {}", p.display());
+            Ok(0)
+        }
+        _ => {
+            let mut argv = vec![cmd.to_string()];
+            argv.extend_from_slice(raw);
+            let rejected: Vec<String> = cx.rejected.iter().cloned().collect();
+            let mut err = String::new();
+            let r = remote::run(rm, &argv, &rejected, &cx.sheets, &mut err, out);
+            cx.say(&err);
+            r
+        }
     }
 }
 
@@ -275,6 +317,8 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
             serve::run(cx.home.clone(), a.get("bind").unwrap_or("127.0.0.1"), port, a.get("web").map(PathBuf::from), hosts, out)?;
         }
         "token" => token(a, cx, out)?,
+        "login" => { need(1, "login http://HOST:PORT (the token is read from standard input)")?; remote::login(&cx.home, &a.words[0], out)?; }
+        "logout" => remote::logout(&cx.home, out)?,
         "set" => return set_cmd(a, cx, out),
         "version" | "--version" | "-V" => { let _ = writeln!(out, "afk {}", env!("CARGO_PKG_VERSION")); }
         "add" => { need(1, "add FOLDER|FILE.unitypackage... [--name N] [--game]")?; add(a, out)?; }

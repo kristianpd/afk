@@ -339,3 +339,80 @@ fn a_scene_is_drafted_from_the_packs_that_make_it_up() {
     assert_eq!(sv.ask("PUT", "/api/v1/sets/night-camp", &[&a], "{\"roles\":[{\"role\":\"a\",\"id\":\"ffffffff\"}]}").status, 404);
     assert_eq!(sv.ask("PUT", "/api/v1/sets/night-camp", &[&bearer(&l.token("ro", "look"))], "{\"roles\":[]}").status, 403);
 }
+
+#[test]
+fn a_machine_signed_in_to_a_server_asks_it() {
+    let l = Lib::new("login");
+    let t = l.token("laptop", "look,get,note");
+    let sv = l.serve(&[]);
+    let url = format!("http://{}", sv.at);
+    // the other machine: a home of its own with no index, a game folder
+    let far = l.dir.join("far");
+    std::fs::create_dir_all(far.join("game")).unwrap();
+    let afk = |args: &[&str], input: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(far.join("game"));
+        let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = p.wait_with_output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    std::fs::create_dir_all(far.join("tmp")).unwrap();
+    // a wrong token, https and a path are refused, and nothing is kept
+    assert_ne!(afk(&["login", &url], "afk_wrong\n").0, 0);
+    assert_ne!(afk(&["login", &format!("https://{}", sv.at)], &format!("{t}\n")).0, 0);
+    assert_ne!(afk(&["login", &format!("{url}/api")], &format!("{t}\n")).0, 0);
+    assert!(!far.join("home/remote").exists());
+    let (c, o, e) = afk(&["login", &url], &format!("{t}\n"));
+    assert!(c == 0 && o.contains("as laptop (can look,get,note)") && !o.contains(&t) && !e.contains(&t), "{o}{e}");
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(far.join("home/remote")).unwrap().permissions().mode() & 0o777, 0o600); }
+    assert!(afk(&["where"], "").1.contains(&format!("{url} as laptop")));
+    // reading commands are the server's; the sheet is fetched here and said by its path
+    let (c, o, _) = afk(&["find", "crate", "--sheet"], "");
+    let crate_id = o.lines().find(|l| l.contains("SM_Prop_Crate_01")).map(|l| l[..8].to_string()).unwrap_or_else(|| panic!("{o}"));
+    let sheet = o.lines().next().and_then(|l| l.strip_prefix("sheet: ")).unwrap_or_else(|| panic!("{o}")).to_string();
+    assert!(c == 0 && std::fs::read(&sheet).unwrap().starts_with(b"\x89PNG") && sheet.starts_with(far.join("tmp").to_str().unwrap()), "{o}");
+    let tower = afk(&["find", "guard tower"], "").1.lines().nth(1).unwrap()[..8].to_string();
+    // pick refuses what this key has not seen, and takes what it has
+    assert_ne!(afk(&["pick", &format!("lookout={tower}")], "").0, 0);
+    let (c, _, e) = afk(&["pick", &format!("box={crate_id}"), "--save", "far-camp"], "");
+    assert!(c == 0 && e.contains("saved in set far-camp"), "{e}");
+    assert!(afk(&["set"], "").1.contains("far-camp\t1 roles, 1 filled\tby laptop"));
+    assert!(l.ok(&["set", "far-camp"]).contains(&crate_id), "the server's own sets");
+    // the files come as a tar, unpacked under DEST alone and never over what is there
+    let dest = far.join("game/assets");
+    let (c, o, e) = afk(&["get", "--set", "far-camp", dest.to_str().unwrap()], "");
+    assert!(c == 0 && dest.join("CREDITS.md").exists() && o.contains("copied"), "{o}{e}");
+    std::fs::write(dest.join("CREDITS.md"), "mine").unwrap();
+    let (_, o, _) = afk(&["get", &crate_id, dest.to_str().unwrap()], "");
+    assert!(o.contains("already there") && std::fs::read_to_string(dest.join("CREDITS.md")).unwrap() == "mine", "{o}");
+    assert_ne!(afk(&["get", &crate_id, dest.to_str().unwrap(), "--related"], "").0, 0);
+    // a reject is the game's own, and the server is told it with every search
+    let (c, o, _) = afk(&["reject", &crate_id, "--why", "look"], "");
+    assert!(c == 0 && o.contains("rejected SM_Prop_Crate_01") && far.join("game/.afk/log.tsv").exists(), "{o}");
+    assert!(!afk(&["find", "crate"], "").1.contains(&crate_id));
+    assert!(afk(&["logout"], "").1.contains("signed out") && !far.join("home/remote").exists());
+    assert!(afk(&["where"], "").1.contains("index.tsv"), "signed out, where says this machine's index");
+}
+
+#[test]
+fn what_a_server_answers_is_read_within_bounds() {
+    // a server that says a body past what afk will hold is refused before anything is read into memory
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = l.local_addr().unwrap();
+    std::thread::spawn(move || for s in l.incoming().flatten() {
+        let mut s = s;
+        let mut b = [0u8; 4096];
+        let _ = s.read(&mut b);
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99999999999\r\n\r\n{");
+    });
+    let home = std::env::temp_dir().join(format!("afk-far-{}", std::process::id()));
+    let mut p = Command::new(env!("CARGO_BIN_EXE_afk")).args(["login", &format!("http://{at}")]).env("AFK_HOME", &home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    p.stdin.take().unwrap().write_all(b"afk_0123456789abcdef\n").unwrap();
+    let o = p.wait_with_output().unwrap();
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && e.contains("past 300"), "{e}");
+    assert!(!home.join("remote").exists());
+    let _ = std::fs::remove_dir_all(&home);
+}
