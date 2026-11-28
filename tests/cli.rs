@@ -265,6 +265,25 @@ fn godot_get(name: &str, project: bool) {
 }
 
 #[test]
+fn get_finds_godot_paths_in_another_letter_case() {
+    for project in [true, false] {
+        let b = Box_::new(if project { "tscn-case" } else { "tscn-case-bare" });
+        if project { b.put("lib/models/p/project.godot", b""); }
+        b.put("lib/models/p/models/hut.res", b"RSRC");
+        b.put("lib/models/p/Prefabs/Hut.tscn", b"[gd_scene]\n[ext_resource type=\"Mesh\" path=\"res://Models/Hut.res\" id=\"1\"]\n");
+        b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+        b.ok(&["index"]);
+        let o = b.ok(&["get", &b.id("hut"), "art"]);
+        // it goes where the scene says, so Godot finds it where case matters too
+        let names: Vec<String> = std::fs::read_dir(b.dir.join("game/art")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.contains(&"Models".to_string()) && !names.contains(&"models".to_string()), "{names:?}: {o}");
+        let inside: Vec<String> = std::fs::read_dir(b.dir.join("game/art/Models")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(inside, ["Hut.res"], "{o}");
+        assert!(!o.contains("not found in the pack: "), "{o}");
+    }
+}
+
+#[test]
 fn get_deep_in_a_godot_project_says_where_its_paths_now_start() {
     let b = Box_::new("tscn-deep");
     b.put("lib/models/p/project.godot", b"");

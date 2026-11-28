@@ -55,12 +55,13 @@ impl Facts {
 }
 
 /// Raised when a reader learns to say more; files measured by an older one are read again.
-pub fn ver(ext: &str) -> u32 { match ext { "tres" | "wav" => 2, "mat" => 5, "png" | "tga" => 5, "jpg" | "jpeg" => 1, "anim" => 2, "glb" | "gltf" | "obj" => 5, "fbx" => 9, "tscn" => 7, "prefab" => 9, "unity" => 3, _ => 0 } }
+pub fn ver(ext: &str) -> u32 { match ext { "tres" => 3, "wav" => 2, "mat" => 5, "png" | "tga" => 5, "jpg" | "jpeg" => 1, "anim" => 2, "glb" | "gltf" | "obj" => 5, "fbx" => 9, "tscn" => 8, "prefab" => 9, "unity" => 3, _ => 0 } }
 /// Whether what an older reader measured must be measured again. A reader that learnt to say more of only some files
 /// leaves the others as they were: an FBX that draws nothing and has takes, is in text or is of version 6, a prefab
 /// whose meshes were not found, a picture with import
 /// settings beside it (`meta`), a Unity file saved as binary, a prefab that may be a screen piece (nothing drawn of it,
-/// or read only as a scene).
+/// or read only as a scene). Godot scenes and materials are all read again at tscn 8 and tres 3: a `res://` path in
+/// another letter case than its file was not found where case matters.
 pub fn stale(ext: &str, f: &Facts, meta: bool) -> bool {
     if f.ver >= ver(ext) { return false; }
     // FBX in its text form was not read before FBX 8
@@ -178,7 +179,7 @@ fn pic(path: &Path, t: &str, pack: &str, c: &godot::Cache) -> Option<std::sync::
         if let Some(i) = t.strip_prefix("image:") { return c.inside(path, i.parse().ok()?); }
         if let Some(g) = t.strip_prefix("guid:") { return c.pic(&c.guid(path, g)?); }
         if let Some(r) = t.strip_prefix("res://") {
-            let f = (!r.split('/').any(|x| x == "..")).then(|| godot::root(path, r, c).join(r)).filter(|f| f.is_file());
+            let f = godot::find(path, r, c);
             return c.pic(&f.or_else(|| c.texture(pack, t))?);
         }
         let beside = path.parent()?.join(t);
@@ -217,8 +218,7 @@ pub fn texture_of(material: &Path, pack: &str, t: &str, c: &godot::Cache) -> Opt
     if let Some(g) = t.strip_prefix("guid:") { return c.guid(material, g); }
     let Some(rel) = t.strip_prefix("res://") else { return c.texture(pack, t) };
     if rel.split('/').any(|x| x == "..") { return None; }
-    let p = godot::root(material, rel, c).join(rel);
-    if p.is_file() { Some(p) } else { c.texture(pack, t) }
+    godot::find(material, rel, c).or_else(|| c.texture(pack, t))
 }
 fn surface(path: &Path, pack: &str, c: &godot::Cache) -> Result<Facts, String> {
     let m = match material(path) {
@@ -251,8 +251,7 @@ pub fn worn_by(path: &Path, pack: &str, c: &godot::Cache) -> Option<std::sync::A
     let b = std::fs::metadata(path).ok().filter(|m| m.len() < 64 << 20).and_then(|_| std::fs::read(path).ok())?;
     let t = binary::said(&b).ok()?;
     let files: Vec<std::path::PathBuf> = if t.starts_with("[gd_") {
-        t.lines().filter(|l| l.starts_with("[ext_resource")).filter_map(|l| l.split_once("path=\"res://")?.1.split('"').next()).filter(|r| !r.split('/').any(|x| x == ".."))
-            .map(|r| godot::root(path, r, c).join(r)).collect()
+        t.lines().filter(|l| l.starts_with("[ext_resource")).filter_map(|l| l.split_once("path=\"res://")?.1.split('"').next()).filter_map(|r| godot::find(path, r, c)).collect()
     } else { unity::guids_in(&t).filter_map(|g| c.guid(path, &g)).collect() };
     for f in files.iter().take(200) {
         match f.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {

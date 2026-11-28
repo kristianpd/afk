@@ -23,6 +23,7 @@ pub struct Cache {
     solid: Mutex<HashMap<PathBuf, Arc<Vec<Surface>>>>,
     parts: Mutex<HashMap<PathBuf, Option<Arc<(Solid, Vec<fbx::Part>)>>>>,
     worn: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<super::worn::List>>>>>>,
+    names: Mutex<HashMap<PathBuf, Arc<Vec<(String, bool)>>>>,
 }
 impl Cache {
     /// The file a model or material means by a texture's name.
@@ -91,6 +92,15 @@ impl Cache {
             m.entry(p.to_path_buf()).or_default().clone()
         };
         cell.get_or_init(|| get().map(|p| Arc::new(art::points(&p, 256)))).clone()
+    }
+    /// A folder's names, and which are folders; each folder is listed once.
+    fn names(&self, d: &Path) -> Arc<Vec<(String, bool)>> {
+        if let Some(v) = self.names.lock().unwrap_or_else(|e| e.into_inner()).get(d) { return v.clone(); }
+        let v = Arc::new(crate::dir::list(d).into_iter().map(|e| (e.name, e.dir)).collect::<Vec<_>>());
+        let mut m = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        if m.len() > 4000 { m.clear(); }
+        m.insert(d.to_path_buf(), v.clone());
+        v
     }
     /// Every file of a Unity project by its guid.
     pub fn guids(&self, file: &Path) -> Arc<HashMap<String, PathBuf>> { self.project(file).map(|p| p.guid.clone()).unwrap_or_default() }
@@ -176,10 +186,31 @@ pub fn root(scene: &Path, rel: &str, c: &Cache) -> PathBuf {
     let dir = scene.parent().unwrap_or(Path::new("")).to_path_buf();
     if let Some(r) = c.root.lock().unwrap().get(&dir) { return r.clone(); }
     let up = || dir.ancestors().take(12);
-    let found = up().find(|a| a.join("project.godot").exists()).or_else(|| up().find(|a| a.join(rel).exists())).map(|p| p.to_path_buf());
+    let found = up().find(|a| a.join("project.godot").exists()).or_else(|| up().find(|a| a.join(rel).exists())).or_else(|| up().find(|a| under(a, rel, c).is_some())).map(|p| p.to_path_buf());
     let Some(r) = found else { return dir };
     c.root.lock().unwrap().insert(dir, r.clone());
     r
+}
+
+/// The file a scene's `res://` path (without `res://`) names.
+pub fn find(scene: &Path, rel: &str, c: &Cache) -> Option<PathBuf> { under(&root(scene, rel, c), rel, c) }
+/// The file a `res://` path names under the folder it stands for. A project saved where letter case does not matter
+/// may say `Models/Hut.res` of `models/hut.res`; then each folder is searched without case, the same spelling first.
+/// None for a path with `..` or one from the top of the disk: nothing outside `root` is named.
+pub fn under(root: &Path, rel: &str, c: &Cache) -> Option<PathBuf> {
+    if rel.is_empty() || rel.starts_with(['/', '\\']) || rel.split(['/', '\\']).any(|x| x == "..") { return None; }
+    let p = root.join(rel);
+    if p.is_file() { return Some(p); }
+    let parts: Vec<&str> = rel.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
+    let mut at = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        let dir = i + 1 < parts.len();
+        let names = c.names(&at);
+        let low = part.to_lowercase();
+        let hit = names.iter().filter(|n| n.1 == dir).map(|n| &n.0).filter(|n| n.to_lowercase() == low).min_by_key(|n| (*n != part, n.as_str()))?;
+        at.push(hit);
+    }
+    at.is_file().then_some(at)
 }
 
 /// A compressed or plain resource file as plain bytes.
@@ -344,7 +375,7 @@ fn whole(path: &Path, c: &Cache, by: &M, depth: u32, o: &mut Solid, mats: &mut H
     let text = String::from_utf8_lossy(&bytes);
     let tags = tags(&text);
     let ext: HashMap<&str, &str> = tags.iter().filter(|t| t.tag == "ext_resource").filter_map(|t| Some((attr(t.head, "id")?, attr(t.head, "path")?.trim_start_matches("res://")))).collect();
-    let file = |p: &str| (!p.split('/').any(|x| x == "..")).then(|| root(path, p, c).join(p));
+    let file = |p: &str| find(path, p, c);
     let mut own: HashMap<&str, Option<Arc<Vec<Surface>>>> = HashMap::new();
     let mut at = HashMap::<String, M>::new();
     for t in tags.iter().filter(|t| t.tag == "node") {
@@ -521,7 +552,7 @@ fn scene(path: &Path, c: &Cache, depth: u32) -> std::io::Result<Out> {
                 if get("visible") == Some("false") { continue; }
                 if let Some(v) = get("mesh").filter(|v| v.starts_with("ExtResource") && !fbx::is_collision(name)) {
                     if let Some(p) = quoted(v).and_then(|id| ext.get(id)) {
-                        if let Some((b, t)) = load_mesh(&root(path, p, c).join(p), c) { o.bb.add_box(&m, &b); o.tris += t; }
+                        if let Some((b, t)) = find(path, p, c).and_then(|f| load_mesh(&f, c)) { o.bb.add_box(&m, &b); o.tris += t; }
                     }
                 } else if let Some(i) = get("mesh").filter(|_| !fbx::is_collision(name)).and_then(inner) {
                     for s in own.entry(i).or_insert_with(|| within(&text, &tags, &ext, i)).iter().flat_map(|s| s.iter()) {
@@ -535,7 +566,7 @@ fn scene(path: &Path, c: &Cache, depth: u32) -> std::io::Result<Out> {
                     o.cols.push(match kind.trim_end_matches("Shape3D") { "ConvexPolygon" => "convex".into(), "ConcavePolygon" => "mesh".into(), k => k.to_lowercase() });
                 }
                 if let Some(p) = t.head.split_once("instance=ExtResource(").and_then(|(_, v)| quoted(v)).and_then(|id| ext.get(id)) {
-                    let full = root(path, p, c).join(p);
+                    let Some(full) = find(path, p, c) else { continue };
                     let low = p.to_ascii_lowercase();
                     if low.ends_with(".tscn") && depth < 4 {
                         if let Ok(k) = scene(&full, c, depth + 1) {
@@ -644,6 +675,27 @@ shape = SubResource("Box_1")
         std::fs::write(d.join("m/a.res"), super::super::res::tests::shadowed(9)).unwrap();
         assert_eq!(read(&d.join("m/a.tscn"), &Cache::default()).unwrap().tris, 4);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn paths_in_another_letter_case() {
+        // saved where case does not matter, read where it does
+        for project in [true, false] {
+            let d = crate::fixture::tmp(if project { "godot-case" } else { "godot-case-bare" });
+            std::fs::create_dir_all(d.join("models")).unwrap();
+            std::fs::create_dir_all(d.join("Scenes")).unwrap();
+            if project { std::fs::write(d.join("project.godot"), "").unwrap(); }
+            std::fs::write(d.join("models/hut.res"), mesh_bytes()).unwrap();
+            std::fs::write(d.join("Scenes/Hut.tscn"), "[gd_scene format=3]\n[ext_resource type=\"ArrayMesh\" path=\"res://Models/Hut.res\" id=\"1\"]\n[node name=\"A\" type=\"MeshInstance3D\"]\nmesh = ExtResource(\"1\")\n").unwrap();
+            let f = read(&d.join("Scenes/Hut.tscn"), &Cache::default()).unwrap();
+            assert_eq!((f.size, f.tris), ([2.0, 3.0, 4.0], 12), "project file: {project}");
+            let c = Cache::default();
+            // where case does not matter the path as written is the file too
+            let low = |p: PathBuf| p.to_string_lossy().to_lowercase();
+            assert_eq!(find(&d.join("Scenes/Hut.tscn"), "Models/Hut.res", &c).map(low), Some(low(d.join("models/hut.res"))));
+            for bad in ["../models/hut.res", "Models/../models/hut.res", "", "Models"] { assert_eq!(under(&d.join("Scenes"), bad, &c), None, "{bad}"); }
+            assert_eq!(under(&d, &d.join("models/hut.res").to_string_lossy(), &c), None, "a path from the top of the disk");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
     }
     #[test]
     fn unpacks_compressed_resources() {

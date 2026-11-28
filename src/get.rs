@@ -2,7 +2,7 @@
 use crate::facts::{binary, godot};
 use crate::index::{sources, Rec};
 use crate::search::Index;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// `at` is where the asset's main file went, under the destination.
@@ -28,16 +28,17 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
         // without a project file the root is where the first path the scene names exists
         let deps = res_paths(&full);
         let base = full.parent().unwrap_or(&full);
-        let first = deps.iter().find(|d| !d.starts_with('/') && !d.contains("..") && base.ancestors().take(12).any(|a| a.join(d).is_file()));
+        let first = deps.iter().find(|d| base.ancestors().take(12).any(|a| godot::under(a, d, &cache).is_some()));
         let root = godot::root(&full, first.map_or("", |d| d.as_str()), &cache);
-        let mut todo = vec![full.clone()];
-        while let Some(p) = todo.pop() {
-            let Ok(rel) = p.strip_prefix(&root) else { continue };
-            if !want.insert((p.clone(), rel.to_path_buf())) { continue; }
+        let Ok(rel) = full.strip_prefix(&root) else { return Err("its project folder could not be found".into()) };
+        // a file goes where the scene says it is, in the letter case the scene says: Godot on Linux minds it
+        let mut todo = vec![(full.clone(), rel.to_path_buf())];
+        let mut read = HashSet::new();
+        while let Some((p, at)) = todo.pop() {
+            if !want.insert((p.clone(), at)) || !read.insert(p.clone()) { continue; }
             for dep in res_paths(&p) {
-                let q = root.join(&dep);
                 if dep.split('/').any(|c| c == "..") { continue; }
-                if q.is_file() { todo.push(q); } else { missing.push(dep); }
+                match godot::under(&root, &dep, &cache) { Some(q) => todo.push((q, PathBuf::from(&dep))), None => missing.push(dep) }
             }
         }
     } else {
