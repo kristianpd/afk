@@ -30,14 +30,17 @@ as it is, delete its line from `home/import.failed`.
 `afk serve` (docs/API.md) answers the command line on other machines (`afk login`), agents (`/mcp`) and the
 pages in a browser. It is in the same `compose.yaml` as the service `serve`, which is left out unless asked for:
 
-1. Copy the pages (`web/` of this repository) to `AFK_ROOT/web`, and make `AFK_ROOT/home/serve` owned by
-   `AFK_USER` (mode 700).
+1. Copy the pages (`web/` of this repository) to `AFK_ROOT/web`, and make `AFK_ROOT/home/serve` as
+   `AFK_USER` (mode 700) before the first start: a folder Docker makes for it belongs to someone else, and the
+   server cannot write there.
 2. Make a token for each machine or agent, on the NAS, as `AFK_USER`, with `AFK_HOME=AFK_ROOT/home`:
    `afk token new laptop --can look,get,note`. It is said once. `afk token list` and `afk token drop NAME` look
    after them.
 3. Set `AFK_BIND` to the NAS's own address on the home network (the port is published there and nowhere else;
    left unset it is 127.0.0.1, which only the NAS itself reaches),
    and `AFK_HOSTS` to the names it is asked by besides its address (a comma list). `AFK_PORT` is 2350 by default.
+   Kept in a `.env` beside `compose.yaml`, they hold for every later `docker compose`; give the NAS a fixed
+   address on the router, or the port stays on the old one.
 4. Start it: `docker compose --profile serve up -d serve`, or in Portainer add the profile to the stack.
 
 On another machine: `afk login http://ADDRESS:2350`, then the skill works as it does beside the library. The
