@@ -3,6 +3,7 @@ import {
   h, clear, can, call, src, q, link, go, card, errorBox, cmdBox, dialog, sheetDialog, engineSelect, download,
   KINDS, metres, count, ago, plural, counts, secs, label,
 } from './ui.js';
+import { ApiError } from './api.js';
 
 const NAME = /^[A-Za-z0-9_-]{1,60}$/;
 let packList = null;      // every pack, for "keep to the look of"
@@ -82,12 +83,13 @@ export async function find({ main, bar, params }) {
   if (!words) { drawBar(); results.append(h('p', { class: 'say' }, 'Ask for several things at once: each question between commas gets its own row of pictures. Or describe a scene, and afk answers with the packs that make it up together.')); return; }
   // Words without commas read as a scene: the packs that make it up are asked for beside the things.
   const sceneLike = !forSet && !words.includes(',') && words.trim().split(/\s+/).length >= 3;
-  const sceneAsked = sceneLike ? scene(words, sceneBox).catch((e) => clear(sceneBox, errorBox(e))) : null;
+  const hooks = { chosen, keep, drawBar: () => drawBar() };
+  const sceneAsked = sceneLike ? scene(words, sceneBox, hooks).catch((e) => clear(sceneBox, errorBox(e))) : null;
   results.append(h('p', { class: 'say' }, 'Looking…'));
   const ask = new URLSearchParams({ q: words, n: params.get('n') || '12' });
   for (const k of ['kind', 'size', 'tris', 'pack', 'near', 'with']) if (all[k]) ask.set(k, all[k]);
   const answer = await call('GET', '/find?' + ask);
-  if (!forSet && !sceneAsked && answer.groups.length === 1 && answer.groups[0].say.includes('a theme?')) scene(words, sceneBox).catch(() => {});
+  if (!forSet && !sceneAsked && answer.groups.length === 1 && answer.groups[0].say.includes('a theme?')) scene(words, sceneBox, hooks).catch(() => {});
   let num = 0;
   clear(results);
   for (const g of answer.groups) {
@@ -446,7 +448,63 @@ const singular = (w) => w.replace(/^(a|an|the|some) /, '').replace(/ies$/, 'y').
 
 // A scene answered as the packs that make it up together: the first pack that has some of its words, then each
 // pack that adds words the others lack; and one search for what those packs hold, kept to their look.
-async function scene(words, box) {
+async function scene(words, box, hooks) {
+  let a;
+  try { a = await call('GET', '/scene?q=' + q(words) + '&n=8'); }
+  catch (e) { if (e instanceof ApiError && e.status === 404) return themeScene(words, box); throw e; }
+  if (!a.packs.length && !a.roles.some((r) => r.thing)) return;
+  const filled = a.roles.filter((r) => r.thing);
+  const roles = a.roles.map((r) => ({ ...r, all: r.thing ? [r.thing, ...r.other] : [] }));
+  clear(box, h('section', { class: 'scene', 'aria-labelledby': 'scene-head' },
+    h('h2', { id: 'scene-head' }, 'A scene: ' + words),
+    a.packs.length ? h('p', {}, a.packs.length > 1 ? 'No one pack has it all; together these do. ' : '',
+      a.packs.map((p, i) => [i ? '; ' : '', h('a', { href: link('pack/' + p.pack) }, p.pack),
+        p.words.length ? (i ? ' adds ' : ' has ') + p.words.join(', ') : ' comes closest']),
+      a.missing.length ? '. Nothing has ' + a.missing.join(', ') : '', '.') : null,
+    h('div', { class: 'cards roles' }, roles.map((r, i) => roleCard(r, i, hooks))),
+    h('div', { class: 'row' },
+      can('note') && filled.length ? h('button', { type: 'button', class: 'main', onclick: () =>
+        saveAsSet(new Map(roles.filter((r) => r.thing).map((r) => [r.thing.id, { id: r.thing.id, name: r.thing.name, question: r.role }]))) },
+      'Save the scene as a set') : null,
+      roles.length ? h('a', { class: 'button', href: link('find', { q: roles.map((r) => r.role).join(','), near: a.packs.length ? a.packs[0].pack : '' }) },
+        'More for each role') : null,
+      h('span', { class: 'say' }, plural(filled.length, 'role') + ' filled' + (filled.length < roles.length ? ' of ' + roles.length : '') + '. Choose the others from the row under each.')),
+    alsoLine(a.also, words)));
+}
+
+// One role of a scene: the thing that fills it, with the others that could, to swap in.
+function roleCard(r, i, hooks) {
+  const box = h('div', { class: 'role' });
+  const draw = () => {
+    const head = h('h3', { id: 'role-' + i }, r.role);
+    if (!r.thing) {
+      clear(box, head, h('p', { class: 'say' }, r.say || 'no good match'), h('a', { href: link('find', { q: r.role }) }, 'Find one'));
+      return;
+    }
+    const t = r.thing;
+    const pickOf = (x) => ({ id: x.id, name: x.name, question: r.role });
+    clear(box, head,
+      card(t, { small: true, chosen: hooks.chosen.has(t.id), pick: (on) => {
+        if (on) hooks.chosen.set(t.id, pickOf(t)); else hooks.chosen.delete(t.id); hooks.keep(); hooks.drawBar();
+      } }),
+      r.all.length > 1 ? h('div', { class: 'alts', role: 'group', 'aria-label': 'Others for ' + r.role },
+        r.all.filter((x) => x.id !== t.id).map((x) => h('button', { type: 'button', class: 'alt', title: 'Use ' + x.name, onclick: () => {
+          if (hooks.chosen.has(t.id)) { hooks.chosen.delete(t.id); hooks.chosen.set(x.id, pickOf(x)); hooks.keep(); hooks.drawBar(); }
+          r.thing = x; draw(); box.querySelector('.alt, .name').focus();
+        } }, h('img', { src: src('/things/' + x.id + '/picture?side=160&on=dark'), alt: 'Use ' + label(x), loading: 'lazy' })))) : null);
+  };
+  draw();
+  return box;
+}
+
+function alsoLine(also, words) {
+  return also.length ? h('p', { class: 'say' }, 'Elsewhere in the library for these words: ',
+    also.map((x, i) => [i ? ', ' : '', counts({ [x.kind]: x.count }) + (x.words.length ? ' (' + x.words.join(', ') + ')' : ''), ' ',
+      h('a', { href: link('find', { q: x.words.join(',') || words, kind: x.kind }) }, 'find them')]), '.') : null;
+}
+
+// Before the server has /scene: the packs that cover the scene, from /theme, and a search for what they hold.
+async function themeScene(words, box) {
   const a = await call('GET', '/theme?q=' + q(words) + '&n=5');
   if (!a.packs.length) return;
   const wanted = new Set(a.packs.flatMap((p) => [...p.has, ...p.lacks]));
@@ -476,9 +534,7 @@ async function scene(words, box) {
     cover.map(({ p }) => packArticle(p, words)),
     rest.length ? h('details', {}, h('summary', {}, 'Other packs that suit it: ' + rest.map((p) => p.pack).join(', ')),
       h('div', { class: 'col', style: 'gap: 12px; margin-top: 12px' }, rest.map((p) => packArticle(p, words)))) : null,
-    a.also.length ? h('p', { class: 'say' }, 'Elsewhere in the library for these words: ',
-      a.also.map((x, i) => [i ? ', ' : '', counts({ [x.kind]: x.count }) + (x.words.length ? ' (' + x.words.join(', ') + ')' : ''), ' ',
-        h('a', { href: link('find', { q: x.words.join(',') || words, kind: x.kind }) }, 'find them')]), '.') : null));
+    alsoLine(a.also, words)));
 }
 
 let articles = 0;

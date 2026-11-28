@@ -229,6 +229,27 @@ function theme(q, n) {
   }
   return { packs: res.sort((a, b) => b.s - a.s).slice(0, n).map(r => r.v), also };
 }
+// A scene: the packs that make it up together, then a role for each thing they hold, filled from those packs first.
+const singular = w => w.replace(/^(a|an|the|some) /, '').replace(/ies$/, 'y').replace(/(ch|sh|x)es$/, '$1').replace(/([^s])s$/, '$1');
+function scene(q, n, f) {
+  const th = theme(q, 8), wanted = new Set(words(q)), got = new Set(), packs = [];
+  for (const p of th.packs) {
+    const adds = p.has.filter(w => !got.has(w));
+    if (!adds.length) continue;
+    packs.push({ pack: p.pack, words: adds }); adds.forEach(w => got.add(w));
+  }
+  const inScene = packs.map(p => p.pack), roles = [];
+  for (const pack of inScene) for (const item of PACKS[pack].holds.split(',').map(x => singular(x.trim())).filter(Boolean).slice(0, 3)) {
+    if (roles.length >= n || roles.some(r => r.role === item)) continue;
+    const rw = words(item), rank = t => (inScene.includes(t.pack) ? 10 - inScene.indexOf(t.pack) : 0) - t.name.length * 0.1;
+    const hit = ALL.filter(t => passes(t, f) && rw.every(w => hasWord(hay(t), w))).sort((a, b) => rank(b) - rank(a));
+    const name = ALL.filter(t => t.pack === pack).every(t => t.kind === 'sound') ? item + ' sound' : item;
+    if (hit[0]) { const k = hit[0].kind; hit.splice(1, Infinity, ...hit.slice(1).filter(t => t.kind === k)); }
+    roles.push(hit.length ? { role: name, thing: short(hit[0]), other: hit.slice(1, 4).map(t => short(t)), say: '' }
+      : { role: name, thing: null, other: [], say: 'no good match' });
+  }
+  return { scene: q.trim(), packs, missing: [...wanted].filter(w => !got.has(w)), roles, also: th.also };
+}
 const packInfo = name => ({ pack: name, count: countOf(t => t.pack === name), labels: PACKS[name].labels, about: PACKS[name].about });
 function packPage(name, from, n) {
   const mine = [], folders = [];
@@ -385,6 +406,11 @@ function route(method, url, body) {
   if (s0 === 'theme' && method === 'GET') {
     const n = Math.max(1, Math.min(20, Number(q.get('n')) || 5));
     return ok(theme(q.get('q') || '', n));
+  }
+  if (s0 === 'scene' && method === 'GET' && !query.has('noscene')) {
+    if (!words(q.get('q') || '').length) return err(400, 'q is a scene in words');
+    const f = filters(q), n = Math.max(1, Math.min(20, Number(q.get('n')) || 8));
+    return ok(scene(q.get('q'), n, { ...f, near: null }));
   }
   if (s0 === 'packs' && method === 'GET') {
     if (!seg[1]) {

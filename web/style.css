@@ -191,3 +191,12 @@ pre.log { margin: 0; padding: 12px; background: var(--code); color: var(--code-i
   dl.facts { grid-template-columns: 90px minmax(0, 1fr); }
   h1 { font-size: 24px; }
 }
+.roles { gap: 18px; }
+.role { display: flex; flex-direction: column; gap: 6px; width: 140px; min-width: 0; }
+.role h3 { margin: 0; font-size: 14px; color: var(--dim); font-weight: 600; text-transform: none; overflow-wrap: anywhere; }
+.role .card.small { width: 100%; }
+.alts { display: flex; gap: 4px; }
+button.alt { padding: 0; width: 42px; height: 42px; background: var(--pic); border: 1px solid var(--line); border-radius: 3px; overflow: hidden; flex: 0 0 auto; }
+button.alt img { width: 100%; height: 100%; object-fit: contain; display: block; }
+button.alt:hover, button.alt:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 700px) { .role { width: calc(50% - 9px); } }

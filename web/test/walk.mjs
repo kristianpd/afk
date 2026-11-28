@@ -187,13 +187,39 @@ await step('a scene asked from the box at the top', `
   fill(await until(() => $('#nav-q')), 'roadside camp at night'); submit($('#nav-q').form);
   await until(() => location.hash.startsWith('#find?q=roadside'));
   const head = await until(() => $('section.scene p'));
+  const roles = await until(() => $$('section.scene .role').length && $$('section.scene .role'));
+  if (!roles.some(r => r.querySelector('.card'))) throw new Error('no role is filled');
+  return head.textContent + ' ' + roles.length + ' roles: ' + roles.map(r => r.querySelector('h3').textContent).join(', ');`);
+await step('a role of the scene takes another thing', `
+  const role = $$('section.scene .role').find(r => r.querySelector('.alt'));
+  if (!role) { if (${real}) return 'no role with others'; throw new Error('no role has others'); }
+  const was = role.querySelector('.card .name').textContent, alt = role.querySelector('.alt');
+  const to = alt.title.slice(4); click(alt);
+  await until(() => role.querySelector('.card .name').textContent === to);
+  if (!role.contains(document.activeElement)) throw new Error('focus left the role');
+  return was + ' -> ' + to;`);
+await step('a role chosen from the scene goes to the foot bar', `
+  const box = $('section.scene .role .pick input'); click(box);
+  await until(() => $('#bar .names') && location.hash.includes('pick='));
+  click(box); await until(() => !$('#bar .names'));
+  return 'ok';`);
+if (!real) await step('the scene is saved as a set', `
+  click(await until(() => byText('section.scene button', 'Save the scene as a set')));
+  const name = await until(() => $('#set-name')); fill(name, 'walk-scene');
+  const roles = $$('#dialog label.row input').map(i => i.value);
+  submit(name.form);
+  await until(() => location.hash === '#set/walk-scene' && $$('tbody tr').length);
+  return $$('tbody tr').length + ' roles: ' + roles.join(', ');`);
+await open('find?q=' + encodeURIComponent('roadside camp at night'), real ? '' : '&noscene');
+await step('without /scene a scene is the packs that cover it', `
+  const head = await until(() => $('section.scene article.pack') && $('section.scene p'));
   if ($$('section.scene > article.pack .look img').length !== 6 * $$('section.scene > article.pack').length) throw new Error('not six pictures a pack');
   return head.textContent;`);
-await step('a scene is filled from the packs that make it up', `
+if (!real) await step('a scene is filled from the packs that make it up', `
   click(await until(() => $$('section.scene a.button').find(a => a.textContent.startsWith('Fill the scene'))));
   await until(() => location.hash.includes('near=') && $$('.group').length > 1);
   const packs = new Set($$('.card').map(c => c.querySelector('.what')).filter(Boolean).map(w => w.textContent.split(' · ')[0]));
-  if (!(${real} || packs.size > 1)) throw new Error('only from ' + [...packs]);
+  if (packs.size < 2) throw new Error('only from ' + [...packs]);
   return $$('.group').length + ' rows from ' + [...packs].join(', ');`);
 await open('themes?q=roadside%20camp');
 await step('the old address of a scene opens Find', `await until(() => location.hash.startsWith('#find?q=roadside')); return 'ok';`);
