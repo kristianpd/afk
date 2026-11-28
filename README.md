@@ -172,21 +172,23 @@ Sheets lose nothing and take about ten times fewer calls (4 calls against 39).
 Sonnet is the sweet spot: Opus is no better for the same cost, and Haiku invents details. These are
 examples of one family's sizes; afk works the same with any model that can read a picture.
 
-**Picking.** An agent was given three broad game ideas and asked to pick a set of assets for each; 15
-runs, graded blind. Coverage of the roles asked for, quality of the picks, whether the set keeps one
-look (0-2), and tool calls:
+**Picking.** An agent (Claude Sonnet) was given six broad game ideas and asked to pick a set of assets for each,
+with one of three setups, from a library of 21 packs (about 34,000 assets). The descriptions, also Sonnet's, reached
+about nine models in ten and three interface pieces in four, and no sounds or animations. Graded blind by Claude
+Opus: coverage of what the idea needs, quality of the picks, whether the set keeps one look (0-2), and tool calls
+(at most 40):
 
 | Setup | Coverage | Pick quality | One look | Calls |
 |---|---|---|---|---|
-| plain file tools | 89% | 85% | 1.7 | 13 |
-| afk, no descriptions | 89% | 91% | 1.0 | 8 |
-| afk, described by Haiku | 83% | 95% | 2.0 | 9 |
-| afk, described by Sonnet | 98% | 91% | 1.3 | 9 |
-| afk, described by Opus | 86% | 93% | 2.0 | 10 |
+| plain file tools | 93% | 95% | 1.7 | 24 |
+| afk, no descriptions | 94% | 95% | 1.5 | 30 |
+| afk, described | 94% | 96% | 1.7 | 26 |
 
-This is a small sample (three prompts per setup). With plain file tools several picks were paths that
-did not exist. Descriptions mainly improved pick accuracy and keeping one look; which model described
-mattered little; afk took fewer calls than file tools.
+**The three setups came out level.** The plain-file picks, made in an earlier run and graded again here, scored
+96% coverage and 1.8 for one look the first time, so differences this small are within the grader's own spread.
+Descriptions saved afk 2 to 8 calls on every idea and did not measurably change how good the picks were. A run
+took about as many tokens either way (about 95,000 with afk, 100,000 with file tools). This is six ideas in a
+small, clearly named library, which suits file tools; a larger library was not tried.
 
 ## Commands
 
