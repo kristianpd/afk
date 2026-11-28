@@ -105,8 +105,31 @@ export function card(t, opts = {}) {
       h('input', { type: 'checkbox', checked: opts.chosen, onchange: (e) => {
         el.classList.toggle('chosen', e.target.checked); opts.pick(e.target.checked);
       } }), 'Choose', h('span', { class: 'sr' }, ' ' + t.name)) : null,
+    t.kind === 'sound' ? playButton(t) : null,
     opts.extra || null);
   return el;
+}
+
+// One sound plays at a time, from a small button under its picture.
+let player = null, playing = null;
+const reset = () => { if (playing) { playing.setAttribute('aria-pressed', 'false'); playing.textContent = '▶ Play'; } playing = null; };
+export function playButton(t) {
+  const b = h('button', { type: 'button', class: 'play', 'aria-pressed': 'false', onclick: () => {
+    if (playing === b) { player.pause(); reset(); return; }
+    if (!player) {
+      player = new Audio();
+      const stop = (e) => { if (e && e.type === 'pause' && !player.paused) return; reset(); };
+      player.addEventListener('pause', stop); player.addEventListener('ended', stop);
+      player.addEventListener('error', () => { const was = playing; stop(null); if (was) { was.textContent = 'Cannot play'; was.disabled = true; } });
+    }
+    reset();
+    player.pause();
+    player.src = src('/things/' + t.id + '/sound');
+    playing = b; b.setAttribute('aria-pressed', 'true'); b.textContent = '■ Stop';
+    player.play().catch((e) => { if (e.name !== 'AbortError') reset(); });
+  } }, '▶ Play');
+  b.setAttribute('aria-label', 'Play ' + t.name);
+  return b;
 }
 
 export function errorBox(e) {

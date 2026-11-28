@@ -35,6 +35,7 @@ export async function find({ main, bar, params }) {
   const words = params.get('q') || '';
   const kinds = (params.get('kind') || '').split(',').filter(Boolean);
   const pick = (params.get('pick') || '').split(',').filter(Boolean);
+  const used = new Set((params.get('use') || '').split(',').filter(Boolean));  // a scene's roles swapped to another thing
   const forSet = params.get('set') || '';
   const forRole = params.get('role') || '';
   const redo = (changes) => go('find', { ...Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')), ...changes });
@@ -43,7 +44,7 @@ export async function find({ main, bar, params }) {
 
   const input = h('input', { id: 'q', type: 'search', class: 'big', value: words, autocomplete: 'off',
     placeholder: 'tent, fire, backpack  or  roadside camp at night' });
-  const form = h('form', { class: 'col', role: 'search', onsubmit: (e) => { e.preventDefault(); redo({ q: input.value.trim(), pick: '' }); } },
+  const form = h('form', { class: 'col', role: 'search', onsubmit: (e) => { e.preventDefault(); redo({ q: input.value.trim(), pick: '', use: '' }); } },
     h('label', { class: 'lead', for: 'q' }, 'What do you need? Things between commas, or a scene in words.'),
     h('div', { class: 'row' }, input, h('button', { class: 'main big', type: 'submit' }, 'Find')));
 
@@ -78,13 +79,13 @@ export async function find({ main, bar, params }) {
 
   // What is chosen lives in the address (pick=id,id) without making a step for Back.
   const chosen = new Map(pick.map((id) => [id, { id, name: id, question: '' }]));
-  const keep = () => { go('find', { ...all, pick: [...chosen.keys()].join(',') }, true); lastFind = location.hash; };
+  const keep = () => { go('find', { ...all, pick: [...chosen.keys()].join(','), use: [...used].join(',') }, true); lastFind = location.hash; };
   const drawBar = () => footBar(bar, chosen, () => { chosen.clear(); keep(); drawBar(); for (const b of results.querySelectorAll('.pick input')) { b.checked = false; b.closest('.card').classList.remove('chosen'); } });
 
   if (!words) { drawBar(); results.append(h('p', { class: 'say' }, 'Ask for several things at once: each question between commas gets its own row of pictures. Or describe a scene, and afk answers with the packs that make it up together.')); return; }
   // Words without commas read as a scene: the packs that make it up are asked for beside the things.
   const sceneLike = !forSet && !words.includes(',') && words.trim().split(/\s+/).length >= 3;
-  const hooks = { chosen, keep, drawBar: () => drawBar() };
+  const hooks = { chosen, used, keep, drawBar: () => drawBar() };
   const sceneAsked = sceneLike ? scene(words, sceneBox, hooks).catch((e) => clear(sceneBox, errorBox(e))) : null;
   results.append(h('p', { class: 'say' }, 'Looking…'));
   const ask = new URLSearchParams({ q: words, n: params.get('n') || '12' });
@@ -455,7 +456,10 @@ async function scene(words, box, hooks) {
   catch (e) { if (e instanceof ApiError && e.status === 404) return themeScene(words, box); throw e; }
   if (!a.packs.length && !a.roles.some((r) => r.thing)) return;
   const filled = a.roles.filter((r) => r.thing);
-  const roles = a.roles.map((r) => ({ ...r, all: r.thing ? [r.thing, ...r.other] : [] }));
+  const roles = a.roles.map((r) => {
+    const all = r.thing ? [r.thing, ...r.other] : [];
+    return { ...r, all, thing: all.find((x) => hooks.used.has(x.id)) || r.thing };
+  });
   clear(box, h('section', { class: 'scene', 'aria-labelledby': 'scene-head' },
     h('h2', { id: 'scene-head' }, 'A scene: ' + words),
     a.packs.length ? h('p', {}, a.packs.length > 1 ? 'No one pack has it all; together these do. ' : '',
@@ -493,6 +497,7 @@ function roleCard(r, i, hooks) {
       r.all.length > 1 ? h('div', { class: 'alts', role: 'group', 'aria-label': 'Others for ' + r.role },
         r.all.filter((x) => x.id !== t.id).map((x) => h('button', { type: 'button', class: 'alt', title: 'Use ' + x.name, onclick: () => {
           if (hooks.chosen.has(t.id)) { hooks.chosen.delete(t.id); hooks.chosen.set(x.id, pickOf(x)); hooks.keep(); hooks.drawBar(); }
+          hooks.used.delete(t.id); if (x.id !== r.all[0].id) hooks.used.add(x.id); hooks.keep();
           r.thing = x; draw(); box.querySelector('.alt, .name').focus();
         } }, h('img', { src: src('/things/' + x.id + '/picture?side=128&on=dark'), alt: 'Use ' + label(x), loading: 'lazy' })))) : null);
   };

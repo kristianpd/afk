@@ -13,7 +13,7 @@ const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/M
 const profile = mkdtempSync(join(tmpdir(), 'afk-walk-'));
 const port = 9333 + Math.floor(Math.random() * 500);
 const proc = spawn(chrome, ['--headless=new', '--disable-gpu', `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`,
-  '--window-size=1280,1000', 'about:blank'], { stdio: 'ignore' });
+  '--window-size=1280,1000', '--autoplay-policy=no-user-gesture-required', 'about:blank'], { stdio: 'ignore' });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws, seq = 0;
@@ -211,6 +211,24 @@ await step('a role of the scene takes another thing', `
   await until(() => role.querySelector('.card .name').textContent === to);
   if (!role.contains(document.activeElement)) throw new Error('focus left the role');
   return was + ' -> ' + to;`);
+{
+  const before = await js(HELP + `await until(() => location.hash.includes('use=')); return JSON.stringify([location.hash, $$('section.scene .role .card .name').map(a => a.textContent)]);`).catch(() => null);
+  if (before) {
+    const [hash, names] = JSON.parse(before);
+    await send('Page.navigate', { url: 'about:blank' }); await sleep(200);  // a real reload, not a change of hash
+    await open(hash.slice(1));
+    await step('a swapped role is still swapped after a reload', `
+      await until(() => $$('section.scene .role .card .name').length === ${names.length});
+      const now = $$('section.scene .role .card .name').map(a => a.textContent);
+      if (now.join('|') !== ${JSON.stringify(names.join('|'))}) throw new Error(now.join(', '));
+      return 'ok';`);
+  } else if (!real) await step('a swapped role is kept in the address', `throw new Error('no use= in ' + location.hash);`);
+}
+await step('a sound plays from its card', `
+  const b = await until(() => $('section.scene .card button.play'));
+  click(b); await until(() => b.getAttribute('aria-pressed') === 'true');
+  click(b); await until(() => b.getAttribute('aria-pressed') === 'false');
+  return b.getAttribute('aria-label');`);
 await step('a role chosen from the scene goes to the foot bar', `
   const box = $('section.scene .role .pick input'); click(box);
   await until(() => $('#bar .names') && location.hash.includes('pick='));

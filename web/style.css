@@ -204,3 +204,4 @@ button.alt:hover, button.alt:focus-visible { outline: 2px solid var(--accent); o
 .pairs > label.row { display: contents; }
 @media (max-width: 1180px) { nav .state { display: none; } }
 .nopic { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 6px; font-size: 11px; color: var(--dim); text-align: center; overflow: hidden; overflow-wrap: anywhere; }
+.card button.play { align-self: flex-start; min-height: 30px; padding: 0 10px; font-size: 12px; }
