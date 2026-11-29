@@ -583,6 +583,8 @@ fn a_get_through_a_server_writes_what_a_get_here_writes() {
                 args.extend([dest.to_str().unwrap(), "--for", engine]);
                 args.extend_from_slice(extra);
                 if force { args.push("--force"); }
+                // kept as they were, the files keep the options their line has
+                if round == 2 && engine == "godot" { args.extend(["--fit", "loose"]); }
                 let o = if who == "here" { l.ok(&args) } else { afk(&args, "") };
                 let mut lines: Vec<String> = o.replace(game.to_str().unwrap(), "GAME").lines().map(String::from).collect();
                 lines.sort();

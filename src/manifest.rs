@@ -65,11 +65,15 @@ pub fn read(root: &Path) -> Result<Vec<Line>, String> { lines(root).map(|x| x.0)
 
 /// Adds these lines to the manifest of DEST's game: a line of the same id, engine and folder is replaced, a line afk
 /// cannot read is kept as it is, and the file is written whole or not at all, its lines in order of id (so two
-/// branches that each add one merge). Says where the manifest is.
-pub fn add(root: &Path, new: Vec<Line>) -> Result<PathBuf, String> {
+/// branches that each add one merge). An id in `same` had its files kept as they were, so the options its line
+/// had stay. Says where the manifest is.
+pub fn add(root: &Path, new: Vec<Line>, same: &[String]) -> Result<PathBuf, String> {
     let (mut all, kept) = lines(root)?;
-    for l in new {
-        match all.iter_mut().find(|x| x.id == l.id && x.engine == l.engine && x.dest == l.dest) { Some(x) => *x = l, None => all.push(l) }
+    for mut l in new {
+        match all.iter_mut().find(|x| x.id == l.id && x.engine == l.engine && x.dest == l.dest) {
+            Some(x) => { if same.contains(&l.id) { l.options = std::mem::take(&mut x.options); } *x = l }
+            None => all.push(l),
+        }
     }
     all.sort_by(|a, b| (&a.id, &a.engine, &a.dest).cmp(&(&b.id, &b.engine, &b.dest)));
     let mut t = format!("{HEAD}\n").into_bytes();
@@ -118,7 +122,7 @@ mod tests {
         was.extend_from_slice(b"\xff\xfe not text\n");
         was.extend_from_slice(format!("{}\n", l("0000000f", "a").text()).as_bytes());
         std::fs::write(root.join(FILE), &was).unwrap();
-        add(&root, vec![l("0000000f", "b"), l("00000001", "a")]).unwrap();
+        add(&root, vec![l("0000000f", "b"), l("00000001", "a")], &[]).unwrap();
         let b = std::fs::read(root.join(FILE)).unwrap();
         for keep in [&b"# ours: keep\n"[..], b"\textra\n", b"\xff\xfe not text\n"] { assert!(b.windows(keep.len()).any(|w| w == keep), "{}", String::from_utf8_lossy(&b)); }
         let got = read(&root).unwrap();

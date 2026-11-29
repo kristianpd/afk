@@ -53,7 +53,7 @@ borders and a sound, got with `get --for unity`; FBX, skeletons and clips are no
 neutral output for any other engine and has not been opened in one. There is no Unreal writer.
 
 **The manifest.** Every `afk get` adds a line to `.afk/assets.tsv` at the game's root: id, kind, name, pack, engine,
-the folder, the files, the options, the day. It is the game's memory of what it took. `afk get --again --for unity
+the folder, the files, the options that shaped them, the day. It is the game's memory of what it took. `afk get --again --for unity
 --into unity/Assets` hands the same art out again for another engine, each in the folder it had, with the options
 that engine takes, and says what it does not take. It is experimental, as Unity is.
 

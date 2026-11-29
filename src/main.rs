@@ -509,7 +509,7 @@ pub(crate) fn get_files(a: &Args, cx: &Ctx, out: &mut String, sent: &mut Vec<Pat
         if a.on("collider") { return Err("--collider goes with --for godot".into()); }
         let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && r.kind == "ui");
         for (r, ..) in plain {
-            match get_one(a, &ix, &r, dest, out) { Ok((wrote, kept)) => got.took.push(Took { r, wrote, kept }), Err(e) => failed.push(if e.starts_with(&format!("{}: ", r.name)) { e } else { format!("{}: {e}", r.name) }) }
+            match get_one(a, &ix, &r, dest, out) { Ok((wrote, kept)) => got.took.push(Took { r, wrote, kept, undone: vec![] }), Err(e) => failed.push(if e.starts_with(&format!("{}: ", r.name)) { e } else { format!("{}: {e}", r.name) }) }
         }
         if !ready.is_empty() { get_ready(a, &ready, dest, &mut got, out)?; }
     }
@@ -554,7 +554,7 @@ fn get_ready(a: &Args, todo: &[Todo], dest: &Path, got_all: &mut Got, out: &mut 
     let (mut n, mut have) = (0, Vec::new());
     for ((r, k, ..), g) in todo.iter().zip(got) {
         match g {
-            Ok(j) => { have.push((k.clone(), j)); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; got_all.took.push(Took { r: r.clone(), wrote: vec![dest.join(format!("{k}.png"))], kept: vec![] }); }
+            Ok(j) => { have.push((k.clone(), j)); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; got_all.took.push(Took { r: r.clone(), wrote: vec![dest.join(format!("{k}.png"))], kept: vec![], undone: vec![] }); }
             Err(e) => { let _ = writeln!(out, "{e}"); }
         }
     }
@@ -581,8 +581,9 @@ fn sprite_ready(r: &Rec, side: usize) -> Result<(Vec<u8>, String), String> {
     let (p, f) = art::ready(&p, side).ok_or("nothing is drawn in it")?;
     Ok((art::encode(&p), format!("{{\"id\":\"{:08x}\",\"of\":{},\"px\":[{},{}],{}}}", r.id, json_str(&r.name), p.w, p.h, f.json())))
 }
-/// What a get did for one asset: the files it wrote, and those it found there and kept.
-struct Took { r: Rec, wrote: Vec<PathBuf>, kept: Vec<PathBuf> }
+/// What a get did for one asset: the files it wrote, those it found there and kept, and the options that would
+/// shape it that its path did not do. What shaped it is noted only when it wrote something.
+struct Took { r: Rec, wrote: Vec<PathBuf>, kept: Vec<PathBuf>, undone: Vec<&'static str> }
 /// What a get did: each asset got, and afk's own lists it wrote besides (sprites.json).
 #[derive(Default)]
 struct Got { took: Vec<Took>, own: Vec<PathBuf> }
@@ -618,12 +619,17 @@ fn noted(a: &Args, dest: &Path, got: &Got, out: &mut String) -> Result<(), Strin
     let root = if a.on(serve::routes::IN_DEST) { std::fs::canonicalize(dest).map_err(|e| e.to_string())? } else { manifest::root(dest) };
     let (opts, engine, date) = (shaping(a), engine_name(a), manifest::today());
     let at = manifest::from_root(&root, dest).unwrap_or_default();
-    let lines = got.took.iter().map(|Took { r, wrote, kept }| {
+    let lines = got.took.iter().map(|Took { r, wrote, kept, undone }| {
         let mut paths: Vec<String> = wrote.iter().chain(kept).filter_map(|p| manifest::from_root(&root, p)).collect();
         paths.dedup();
-        manifest::Line { id: format!("{:08x}", r.id), kind: r.kind.clone(), name: r.name.clone(), pack: r.pack.clone(), engine: engine.clone(), dest: at.clone(), paths, options: opts.iter().filter(|o| applies(o.trim_start_matches('-').split('=').next().unwrap_or(""), &r.kind)).cloned().collect::<Vec<_>>().join(" "), date: date.clone() }
+        let id = format!("{:08x}", r.id);
+        let key = |o: &String| o.trim_start_matches('-').split('=').next().unwrap_or("").to_string();
+        // what shaped the files it wrote; files all kept as they were keep what their line said (manifest::add)
+        let options = if wrote.is_empty() { String::new() } else { opts.iter().filter(|o| applies(&key(o), &r.kind) && !undone.contains(&key(o).as_str())).cloned().collect::<Vec<_>>().join(" ") };
+        manifest::Line { id, kind: r.kind.clone(), name: r.name.clone(), pack: r.pack.clone(), engine: engine.clone(), dest: at.clone(), paths, options, date: date.clone() }
     }).collect();
-    let p = manifest::add(&root, lines)?;
+    let same: Vec<String> = got.took.iter().filter(|t| t.wrote.is_empty()).map(|t| format!("{:08x}", t.r.id)).collect();
+    let p = manifest::add(&root, lines, &same)?;
     let n = got.took.len();
     let _ = writeln!(out, "manifest {}: {} {}", p.display(), n, if n == 1 { "line" } else { "lines" });
     Ok(())
@@ -759,8 +765,11 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
     let mut marks = Vec::new();
     // one that cannot be got is said, and the rest are still got, credited and noted
     let mut failed_at = Vec::new();
+    // the options each one's path did not do
+    let mut undid: Vec<Vec<&'static str>> = Vec::new();
     for (i, (r, ..)) in todo.iter().enumerate() {
         marks.push((job.wrote.len(), job.kept.len()));
+        let mut undone = Vec::new();
         let credited = credits_of.len();
         let res = (|| -> Result<(), String> {
         let has = |e: &str| r.paths.iter().find(|p| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e)));
@@ -791,8 +800,11 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
         let place = project::file(main.rsplit('/').next().unwrap_or(main));
         // what is this engine's own is copied with what it needs, byte for byte
         let meta = { let mut m = from.as_os_str().to_owned(); m.push(".meta"); PathBuf::from(m).is_file() };
-        let native = match to { To::Godot => matches!(ext.as_str(), "tscn" | "tres"), To::Unity => meta, _ => false };
+        // a picture or sound asked to be changed is made as asked, not copied as it is
+        let reshaped = matches!(r.kind.as_str(), "texture" | "ui" | "sound") && ["side", "flip-green", "mono", "rate", "trim", "level"].iter().any(|k| a.get(k).is_some() && applies(k, &r.kind));
+        let native = match to { To::Godot => matches!(ext.as_str(), "tscn" | "tres"), To::Unity => meta && !reshaped, _ => false };
         if native {
+            if a.on("real-size") && r.kind == "model" { undone.push("real-size"); job.left.insert(format!("{}: --real-size, as its own scene is copied as it is", r.name)); }
             let g = if to == To::Unity { get::unity(&from, dest, &cache, a.on("force")).map_err(e)? } else { get::get(ix, r, dest, Some(&ext), a.on("force"))? };
             job.exact.insert(format!("{}: its own files, as they are", r.name));
             for m in g.missing { job.left.insert(format!("{}: {m} not found in the pack", r.name)); }
@@ -865,6 +877,7 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
         }
         Ok(())
         })();
+        undid.push(undone);
         if let Err(x) = res {
             credits_of.truncate(credited);
             failed_at.push(i);
@@ -887,7 +900,11 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
     marks.push((job.wrote.len(), job.kept.len()));
     for (i, (r, ..)) in todo.iter().enumerate().filter(|(i, _)| !failed_at.contains(i)) {
         let ((w0, k0), (w1, k1)) = (marks[i], marks[i + 1]);
-        got.took.push(Took { r: r.clone(), wrote: job.wrote[w0..w1].iter().map(|p| at(p)).collect(), kept: job.kept[k0..k1].iter().map(|p| at(p)).collect() });
+        let (wrote, kept): (Vec<PathBuf>, Vec<PathBuf>) = (job.wrote[w0..w1].iter().map(|p| at(p)).collect(), job.kept[k0..k1].iter().map(|p| at(p)).collect());
+        let mut undone = undid[i].clone();
+        // collision shapes are done where a body was made
+        if collide && !wrote.iter().chain(&kept).any(|p| p.to_string_lossy().ends_with("_body.tscn")) { undone.extend(["collider", "fit", "within", "max", "still"]); }
+        got.took.push(Took { r: r.clone(), wrote, kept, undone });
     }
     Ok(())
 }

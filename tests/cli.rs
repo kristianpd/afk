@@ -332,8 +332,10 @@ fn get_keeps_a_manifest_in_the_game_and_gets_it_again_for_another_engine() {
     let m = b.dir.join("game/.afk/assets.tsv");
     assert!(o.contains(&format!("manifest {}: 1 line", m.display())), "{o}");
     b.ok(&["get", &crate_id, "assets/props", "--as", "fbx"]);
-    // the same id and engine again replaces its line
+    // the same id and engine again replaces its line; kept as they were, the files keep the options they were made with
     b.ok(&["get", &tower, "assets/kit", "--for", "godot", "--collider", "--fit", "tight"]);
+    assert!(std::fs::read_to_string(&m).unwrap().contains("\t--collider\t"));
+    b.ok(&["get", &tower, "assets/kit", "--for", "godot", "--collider", "--fit", "tight", "--force"]);
     let t = std::fs::read_to_string(&m).unwrap();
     let rows: Vec<Vec<&str>> = t.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
     assert_eq!(rows.len(), 2, "{t}");
@@ -447,6 +449,35 @@ fn get_for_an_engine_shapes_what_it_is_asked_to_or_says_it_did_not() {
         let (c, o) = b.afk(&[&["get", &door, "s3"][..], bad].concat());
         assert!(c == 2 && (o.contains("goes with") || o.contains("collider's")), "{bad:?}: {o}");
     }
+}
+
+#[test]
+fn the_manifest_notes_the_shaping_that_was_done_and_no_other() {
+    let b = Box_::new("done");
+    // a sprite and a sound of Unity's own, each with its note
+    b.put("lib/ui/u-pack/Assets/Icons/ICON_Star.png", &fixture::png(64, 64, |x, y| if (8..56).contains(&x) && (8..56).contains(&y) { [200, 200, 40, 255] } else { [0; 4] }));
+    b.put("lib/ui/u-pack/Assets/Icons/ICON_Star.png.meta", b"fileFormatVersion: 2\nguid: 0123456789abcdef0123456789abcdef\n");
+    let st: Vec<i16> = (0..44100).map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16).collect();
+    b.put("lib/ui/u-pack/Assets/Sounds/door_slam.wav", &fixture::wav(44100, 2, &st));
+    b.put("lib/ui/u-pack/Assets/Sounds/door_slam.wav.meta", b"fileFormatVersion: 2\nguid: 1123456789abcdef0123456789abcdef\n");
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let star = b.ok(&["find", "star", "-k", "ui"]).lines().nth(1).unwrap()[..8].to_string();
+    let door = b.ok(&["find", "door slam", "-k", "sound"]).lines().nth(1).unwrap()[..8].to_string();
+    let o = b.ok(&["get", &star, &door, "u", "--for", "unity", "--side", "32", "--mono"]);
+    let png = std::fs::read(b.dir.join("game/u/ICON_Star.png")).unwrap_or_else(|_| panic!("{o}"));
+    let w = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let wav = std::fs::read(b.dir.join("game/u/door_slam.wav")).unwrap();
+    assert!(w <= 32 && u16::from_le_bytes([wav[22], wav[23]]) == 1, "what was asked is done, or not noted: {w} px {o}");
+    let m = b.dir.join("game/.afk/assets.tsv");
+    let opts = |id: &str, dest: &str| std::fs::read_to_string(&m).unwrap().lines().find(|l| l.starts_with(id) && l.contains(&format!("\t{dest}\t"))).unwrap().split('\t').nth(7).unwrap().to_string();
+    assert!(opts(&star, "u") == "--side=32" && opts(&door, "u") == "--mono", "{}", std::fs::read_to_string(&m).unwrap());
+    // a file kept as it was is not noted as shaped again
+    let o = b.ok(&["get", &door, "u", "--for", "unity", "--rate", "22050"]);
+    assert!(o.contains("already there") && opts(&door, "u") == "--mono", "{o}{}", std::fs::read_to_string(&m).unwrap());
+    b.ok(&["get", &door, "plain", "--mono"]);
+    b.ok(&["get", &door, "plain", "--rate", "22050"]);
+    assert_eq!(opts(&door, "plain"), "--mono");
 }
 
 #[test]

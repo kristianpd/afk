@@ -242,7 +242,10 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts
             l.date = crate::manifest::today();
             l
         }).collect();
-        if !lines.is_empty() { let p = crate::manifest::add(&root, lines.clone())?; let _ = writeln!(out, "manifest {}: {} {}", p.display(), lines.len(), if lines.len() == 1 { "line" } else { "lines" }); }
+        // one whose files were all kept here keeps the options its line had, as a get here does
+        let written: std::collections::HashSet<&Path> = done.iter().filter(|d| d.1).map(|d| d.0.as_path()).collect();
+        let same: Vec<String> = text(b).lines().filter_map(crate::manifest::Line::parse).filter(|l| !l.paths.iter().any(|p| written.contains(dest.join(p).as_path()))).map(|l| l.id).collect();
+        if !lines.is_empty() { let p = crate::manifest::add(&root, lines.clone(), &same)?; let _ = writeln!(out, "manifest {}: {} {}", p.display(), lines.len(), if lines.len() == 1 { "line" } else { "lines" }); }
     }
     if let Some((_, b)) = aside.iter().find(|x| x.0 == "CREDITS.md") {
         for l in text(b).lines().filter(|l| l.starts_with("- ")) { crate::dest::add_line(credits.1.then_some(dest), credits.0, &l.chars().filter(|c| !c.is_control()).collect::<String>())?; }
