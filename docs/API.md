@@ -235,6 +235,9 @@ the command line adds its lines to the game's with the paths from the game's roo
 to the caller, who knows where they went. A get that said nothing has no
 `.afk/get.txt`. It is not a file to write into DEST.
 
+A get that failed part way still answers its tar, of what was written, with `.afk/failed.txt` saying what failed
+(the command line says it and exits 2 once the rest is in place). One that wrote nothing is 400.
+
 One `get` runs at a time (429 to another) and sends at most 256 MB. Who receives it treats it as untrusted: nothing
 is written outside the destination and nothing is overwritten without being told to.
 

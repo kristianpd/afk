@@ -268,6 +268,26 @@ fn a_get_never_writes_into_a_source() {
     assert!(!b.dir.join("game/ok").exists(), "nothing written when one place is refused");
 }
 
+#[test]
+fn a_get_that_fails_part_way_says_and_notes_what_it_wrote() {
+    let b = Box_::new("part-way");
+    b.library();
+    let (tower, shot, crate_id) = (b.id("guard tower"), b.id("rifle shot"), b.ok(&["find", "skull", "-k", "ui"]).lines().nth(1).unwrap()[..8].to_string());
+    std::fs::remove_file(b.dir.join("lib/audio/noise-pack/rifle_shot_far.wav")).unwrap();
+    for (dest, extra) in [("a", &["--for", "godot"][..]), ("b", &[][..])] {
+        let (c, o) = b.afk(&[&["get", &tower, &shot, &crate_id, dest][..], extra].concat());
+        let d = b.dir.join("game").join(dest);
+        assert!(c == 2 && o.contains("not got rifle_shot_far: ") && o.contains("1 of 3 not got") && o.contains("SM_Bld_GuardTower_01.fbx") && o.contains("ICON_Skull"), "{dest}: {o}");
+        let m = std::fs::read_to_string(d.join(".afk/assets.tsv")).unwrap_or_default();
+        assert!(m.contains(&tower) && m.contains(&crate_id) && !m.contains(&shot), "{dest}: {m}{o}");
+        let credits = std::fs::read_to_string(d.join("CREDITS.md")).unwrap_or_default();
+        assert!(credits.contains("SM_Bld_GuardTower_01") && credits.contains("ICON_Skull") && !credits.contains("rifle"), "{dest}: {credits}");
+        // again is safe: what is there is kept, the rest is said again
+        let (c, o) = b.afk(&[&["get", &tower, &shot, &crate_id, dest][..], extra].concat());
+        assert!(c == 2 && o.contains("already there") && !o.contains("wrote ") && !o.contains("copied "), "{dest}: {o}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn get_writes_under_dest_alone_and_a_retry_keeps_what_is_there() {

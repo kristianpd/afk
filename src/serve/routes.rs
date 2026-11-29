@@ -30,6 +30,8 @@ pub const GET_OPTS: [&str; 15] = ["as", "collider", "real-size", "mono", "rate",
 /// What the server's own get is told: its manifest goes in DEST, the folder the tar is made of. No command line
 /// can say it.
 pub const IN_DEST: &str = " in dest";
+/// In a get's tar, when it failed part way: what failed. What it holds besides is what was written.
+pub const FAILED: &str = ".afk/failed.txt";
 /// The tar entry that holds what `get` said: what was made, approximated and left behind. Not a file for DEST.
 pub const REPORT: &str = ".afk/get.txt";
 const RUN_OPTS: [&str; 28] = ["kind", "size", "tris", "pack", "n", "collider", "in-game", "all", "plain", "json", "sheet", "near", "with", "from", "cell", "variants", "brief",
@@ -622,10 +624,13 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let cx = ctx(sv, who, ix, vec![]);
     let mut out = String::new();
     let here = dest.display().to_string();
-    crate::run("get", &a, &cx, &mut out).map_err(|e| Response::error(400, &unsaid(&cx, &e.replace(&here, "DEST"))))?;
+    let ran = crate::run("get", &a, &cx, &mut out);
     let mut files = Vec::new();
     let mut total = 0u64;
     walk(&dest, &dest, &mut files, &mut total).map_err(|e| Response::error(413, &e))?;
+    // a get that failed part way sends what it wrote, and says what failed
+    let failed = match ran { Ok(_) => None, Err(e) if files.is_empty() => return Err(Response::error(400, &unsaid(&cx, &e.replace(&here, "DEST")))), Err(e) => Some(unsaid(&cx, &e.replace(&here, "DEST"))) };
+    if let Some(e) = failed { files.push((FAILED.to_string(), e.into_bytes())); }
     files.sort();
     // what it said, but for what the caller says itself: the files it unpacks and where the credits and the manifest went
     let said: String = unsaid(&cx, &out.replace(&here, "DEST")).lines()

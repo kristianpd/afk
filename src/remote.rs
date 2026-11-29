@@ -241,6 +241,7 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts
         for l in text(b).lines().filter(|l| l.starts_with("- ")) { crate::dest::add_line(credits.1.then_some(dest), credits.0, &l.chars().filter(|c| !c.is_control()).collect::<String>())?; }
         let _ = writeln!(out, "credit {}", credits.0.display());
     }
+    if let Some((_, b)) = aside.iter().find(|x| x.0 == crate::serve::routes::FAILED) { return Err(text(b).chars().filter(|c| !c.is_control()).collect()); }
     Ok(0)
 }
 

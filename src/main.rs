@@ -460,15 +460,24 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
                 }
             }
             options_fit(a, &todo.iter().map(|t| t.0.kind.as_str()).collect::<Vec<_>>(), out)?;
-            let mut got = Vec::new();
-            if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, &mut got, out)?; }
+            let (mut got, mut failed) = (Vec::new(), Vec::new());
+            let n = todo.len();
+            if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, &mut got, &mut failed, out)?; }
             else {
                 if a.on("collider") { return Err("--collider goes with --for godot".into()); }
                 let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && r.kind == "ui");
-                for (r, ..) in plain { let p = get_one(a, &ix, &r, dest, out)?; got.push((r, p)); }
+                for (r, ..) in plain {
+                    match get_one(a, &ix, &r, dest, out) { Ok(p) => got.push((r, p)), Err(e) => failed.push(if e.starts_with(&format!("{}: ", r.name)) { e } else { format!("{}: {e}", r.name) }) }
+                }
                 if !ready.is_empty() { get_ready(a, &ready, dest, &mut got, out)?; }
             }
+            // what was got is noted even when some of it failed: getting it again is safe
             noted(a, dest, &got, out)?;
+            if !failed.is_empty() && got.is_empty() { return Err(failed.join("\n")); }
+            if !failed.is_empty() {
+                for f in &failed { let _ = writeln!(out, "not got {f}"); }
+                return Err(format!("{} of {n} not got, said above; the rest are in place, and running it again is safe", failed.len()));
+            }
         }
         "reject" | "unreject" => {
             need(1, "reject ID --why thing|look|size|broken|need [--note TEXT]")?;
@@ -714,7 +723,7 @@ fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Resu
     Ok(g.copied.into_iter().chain(g.kept).collect())
 }
 /// Copies made ready for an engine.
-fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, got: &mut Got, out: &mut String) -> Result<(), String> {
+fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, got: &mut Got, failed: &mut Vec<String>, out: &mut String) -> Result<(), String> {
     use convert::To;
     let collide = a.on("collider");
     if collide && to != To::Godot { return Err("--collider goes with --for godot".into()); }
@@ -728,8 +737,12 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
     let (mut shaped, mut sprites): (Vec<(String, Vec<String>)>, Vec<(String, String)>) = (Vec::new(), Vec::new());
     // where each one's files start in what the job wrote and kept
     let mut marks = Vec::new();
-    for (r, ..) in todo {
+    // one that cannot be got is said, and the rest are still got, credited and noted
+    let mut failed_at = Vec::new();
+    for (i, (r, ..)) in todo.iter().enumerate() {
         marks.push((job.wrote.len(), job.kept.len()));
+        let credited = credits_of.len();
+        let res = (|| -> Result<(), String> {
         let has = |e: &str| r.paths.iter().find(|p| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e)));
         let e = |x: String| format!("{}: {x}", r.name);
         // --as png of a texture with no PNG build is a PNG made of it, below
@@ -767,7 +780,7 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
             job.wrote.extend(g.copied);
             job.kept.extend(g.kept);
             if fits { collided(a, want, &mut job, r, &from, &g.at.to_string_lossy().replace('\\', "/"), 1.0, &cache, out)?; }
-            continue;
+            return Ok(());
         }
         match r.kind.as_str() {
             // a screen piece kept as a prefab brings the pictures and sounds it uses; its layout is said to be left behind
@@ -830,6 +843,13 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
             "anim" => { job.left.insert(format!("{}: .{ext} clips are Unity's own animation and are not carried; export the take as FBX to carry it", r.name)); }
             _ => return Err(format!("{}: a {} file cannot be made ready for {}", r.name, ext, a.get("for").unwrap_or(""))),
         }
+        Ok(())
+        })();
+        if let Err(x) = res {
+            credits_of.truncate(credited);
+            failed_at.push(i);
+            failed.push(if x.starts_with(&format!("{}: ", r.name)) { x } else { format!("{}: {x}", r.name) });
+        }
     }
     let at = |p: &Path| p.strip_prefix(&job.dest).map(|r| dest.join(r)).unwrap_or(p.to_path_buf());
     if !sprites.is_empty() { let l = sprite_list(&job.dest, sprites)?; job.wrote.push(l); }
@@ -845,7 +865,7 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
     for c in &credits_of { credit(a, dest, c)?; }
     let _ = writeln!(out, "credit {}", credits(a, dest).display());
     marks.push((job.wrote.len(), job.kept.len()));
-    for (i, (r, ..)) in todo.iter().enumerate() {
+    for (i, (r, ..)) in todo.iter().enumerate().filter(|(i, _)| !failed_at.contains(i)) {
         let ((w0, k0), (w1, k1)) = (marks[i], marks[i + 1]);
         got.push((r.clone(), job.wrote[w0..w1].iter().chain(&job.kept[k0..k1]).map(|p| at(p)).collect()));
     }

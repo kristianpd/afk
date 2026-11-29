@@ -577,4 +577,17 @@ fn a_get_through_a_server_writes_what_a_get_here_writes() {
             assert!(body.contains("res://assets/props/SM_Bld_GuardTower_01.fbx") && said[1].iter().any(|l| l.ends_with("place res://assets/props/SM_Bld_GuardTower_01_body.tscn")), "{body}{:?}", said[1]);
         }
     }
+    // a get that fails part way, here and there alike: what was written comes, is noted and credited, and the failure is said
+    std::fs::remove_file(l.dir.join("lib/audio/noise-pack/rifle_shot_far.wav")).unwrap();
+    let mut wrote = Vec::new();
+    for (who, home) in [("here", l.dir.join("home")), ("far", far.join("home"))] {
+        let game = l.dir.join(format!("games/part-{who}"));
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("project.godot"), "[application]\n").unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(["get", &ids[0], &ids[2], game.join("assets").to_str().unwrap(), "--for", "godot"]).env("AFK_HOME", home).env_remove("AFK_WORDS").current_dir(&l.dir).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(2) && said.contains("not got rifle_shot_far") && said.contains("1 of 2 not got"), "{who}: {said}");
+        wrote.push(files(&game));
+    }
+    assert!(wrote[0] == wrote[1] && wrote[1].contains_key("assets/SM_Bld_GuardTower_01.fbx") && wrote[1].contains_key(".afk/assets.tsv"), "{:?} {:?}", wrote[0].keys(), wrote[1].keys());
 }
