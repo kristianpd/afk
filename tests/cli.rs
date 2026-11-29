@@ -330,7 +330,19 @@ fn get_keeps_a_manifest_in_the_game_and_gets_it_again_for_another_engine() {
     assert_eq!(t.lines().filter(|l| l.contains("\tgodot\t")).count(), 1, "the line it was got again from stays: {t}");
     // or all into one folder
     let o = b.ok(&["get", "--again", ".", "--for", "gltf", "--into", "gl"]);
-    assert!(b.dir.join("game/gl/SM_Bld_GuardTower_01.glb").is_file() && b.dir.join("game/gl/SM_Prop_Crate_01.glb").is_file(), "{o}");
+    assert!(b.dir.join("game/gl/assets/kit/SM_Bld_GuardTower_01.glb").is_file() && b.dir.join("game/gl/assets/props/SM_Prop_Crate_01.glb").is_file(), "each keeps its folder: {o}");
+    // a line that leads out of the game, and one the library no longer has, are said and passed over; the rest are got
+    let t = std::fs::read_to_string(&m).unwrap();
+    let props = t.lines().find(|l| l.starts_with(&crate_id) && l.contains("\tunity\t")).unwrap().to_string();
+    let mut bad = t.clone();
+    let abs = b.dir.join("abs").display().to_string();
+    for (id, dest) in [("deadbeef", "assets/props"), ("0badf00d", "../outside"), ("0badf00e", abs.as_str())] { bad.push_str(&props.replacen(&crate_id, id, 1).replacen("\tassets/props\t", &format!("\t{dest}\t"), 1)); bad.push('\n'); }
+    std::fs::write(&m, &bad).unwrap();
+    std::fs::remove_dir_all(b.dir.join("game/assets/props")).unwrap();
+    let (c, o) = b.afk(&["get", "--again", "--for", "godot"]);
+    assert!(c == 1 && o.contains("deadbeef") && o.contains("\"../outside\" is not a folder of the game") && o.contains(&format!("{abs:?} is not a folder")) && o.contains("again: 3 not got"), "{o}");
+    assert!(b.dir.join("game/assets/props/SM_Prop_Crate_01.prefab").is_file() || b.dir.join("game/assets/props/SM_Prop_Crate_01.fbx").is_file(), "the good one in the same folder is got: {o}");
+    assert!(!b.dir.join("outside").exists() && !b.dir.join("abs").exists());
     assert_ne!(b.afk(&["get", "--again", "--for", "unity", "--collider"]).0, 0);
     // with no project above DEST, the manifest is DEST's
     std::fs::remove_file(b.dir.join("game/project.godot")).unwrap();

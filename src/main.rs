@@ -621,27 +621,53 @@ fn again(a: &Args, out: &mut String, go: &mut dyn FnMut(&Args, &mut String) -> R
     }
     let godot_only = ["collider", "fit", "within", "max", "still", "limbs", "real-size"];
     let mut groups: Vec<(PathBuf, Vec<String>, Vec<String>)> = Vec::new();
+    let mut failed = 0;
     for l in &each {
+        // the manifest is a file in the game, so where a line says is checked like any other path from outside
+        let Some(at) = game_place(&root, &l.dest) else { let _ = writeln!(out, "{} {}: {:?} is not a folder of the game, so it is passed over", l.id, l.name, l.dest); failed += 1; continue };
         let opts: Vec<String> = l.options.split(' ').filter(|o| !o.is_empty()).filter(|o| {
             let k = o.trim_start_matches('-').split('=').next().unwrap_or("");
             let keep = serve::routes::GET_OPTS.contains(&k) && (engine == "godot" || !godot_only.contains(&k));
             if !keep { let _ = writeln!(out, "{}: {o} left out, not for {engine}", l.name); }
             keep
         }).map(String::from).collect();
-        let into = a.get("into").map(PathBuf::from).unwrap_or_else(|| if l.dest.is_empty() { root.clone() } else { root.join(&l.dest) });
-        match groups.iter_mut().find(|g| g.0 == into && g.1 == opts) { Some(g) => g.2.push(l.id.clone()), None => groups.push((into, opts, vec![l.id.clone()])) }
+        // --into keeps each one's folder from the game's root, under DEST
+        let into = match a.get("into") { Some(d) => if l.dest.is_empty() { PathBuf::from(d) } else { Path::new(d).join(&l.dest) }, None => at };
+        // a server takes 200 ids at once
+        match groups.iter_mut().find(|g| g.0 == into && g.1 == opts && g.2.len() < 200) { Some(g) => g.2.push(l.id.clone()), None => groups.push((into, opts, vec![l.id.clone()])) }
     }
-    let mut failed = 0;
     for (into, opts, ids) in groups {
-        let mut g = Args::parse(opts)?;
-        g.words = ids.clone();
-        g.words.push(into.display().to_string());
-        g.opts.insert("for".into(), engine.into());
-        for k in ["force", "credits"] { if let Some(v) = a.get(k) { g.opts.insert(k.into(), v.into()); } }
         let _ = writeln!(out, "again: {} for {engine} into {}", ids.len(), into.display());
-        if let Err(e) = go(&g, out) { let _ = writeln!(out, "{}: {e}", into.display()); failed += 1; }
+        let mut get = |ids: &[String], out: &mut String| -> Result<i32, String> {
+            let mut g = Args::parse(opts.clone())?;
+            g.words = ids.to_vec();
+            g.words.push(into.display().to_string());
+            g.opts.insert("for".into(), engine.into());
+            for k in ["force", "credits"] { if let Some(v) = a.get(k) { g.opts.insert(k.into(), v.into()); } }
+            go(&g, out)
+        };
+        match get(&ids, out) {
+            Ok(0) => {}
+            Ok(_) => failed += 1,
+            // one the library no longer has, or that cannot be made, does not keep the rest from being got
+            Err(e) if ids.len() > 1 => {
+                let _ = writeln!(out, "{}: {e}; each one alone", into.display());
+                for id in &ids {
+                    match get(std::slice::from_ref(id), out) { Ok(0) => {}, Ok(_) => failed += 1, Err(e) => { let _ = writeln!(out, "{id}: {e}"); failed += 1; } }
+                }
+            }
+            Err(e) => { let _ = writeln!(out, "{}: {e}", into.display()); failed += 1; }
+        }
     }
+    if failed > 0 { let _ = writeln!(out, "again: {failed} not got, said above"); }
     Ok(i32::from(failed > 0))
+}
+/// A folder a manifest names, from the game's root: folder names only, and under the root as it really is.
+fn game_place(root: &Path, d: &str) -> Option<PathBuf> {
+    if d.is_empty() { return Some(root.to_path_buf()); }
+    if d.starts_with('/') || d.contains('\\') || d.contains(':') || d.split('/').any(|c| c.is_empty() || c == "." || c == "..") { return None; }
+    let p = root.join(d);
+    dest::real(&p).starts_with(dest::real(root)).then_some(p)
 }
 fn credits(a: &Args, dest: &Path) -> PathBuf { a.get("credits").map(PathBuf::from).unwrap_or(dest.join("CREDITS.md")) }
 /// A copy that is changed on the way: the bytes to write, its file name, and what was done.

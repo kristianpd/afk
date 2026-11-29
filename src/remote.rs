@@ -220,15 +220,16 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts
     }
     if kept > 0 { out.push_str("--force writes over what is there\n"); }
     let here = format!("{}/", dest.display().to_string().trim_end_matches('/'));
-    let text = |b: &[u8]| String::from_utf8_lossy(&b[..b.len().min(1 << 20)]).into_owned();
+    // all of it: the tar it came in is already held, within MOST_ANSWER
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     if let Some((_, b)) = aside.iter().find(|x| x.0 == crate::serve::routes::REPORT) {
-        for l in text(b).lines().take(500) { let _ = writeln!(out, "{}", l.chars().filter(|c| !c.is_control()).collect::<String>().replace("DEST/", &here)); }
+        for l in text(b).lines() { let _ = writeln!(out, "{}", l.chars().filter(|c| !c.is_control()).collect::<String>().replace("DEST/", &here)); }
     }
     // the server's manifest, its paths from DEST, made this game's
     if let Some((_, b)) = aside.iter().find(|x| x.0 == crate::manifest::FILE) {
         let root = crate::manifest::root(dest);
         let at = crate::manifest::from_root(&root, dest).unwrap_or_default();
-        let lines: Vec<crate::manifest::Line> = text(b).lines().filter_map(crate::manifest::Line::parse).take(1000).map(|mut l| {
+        let lines: Vec<crate::manifest::Line> = text(b).lines().filter_map(crate::manifest::Line::parse).map(|mut l| {
             l.paths = l.paths.iter().filter(|p| !p.split('/').any(|c| c == ".." || c.is_empty())).filter_map(|p| crate::manifest::from_root(&root, &dest.join(p))).collect();
             l.dest = at.clone();
             l.date = crate::manifest::today();
@@ -237,7 +238,7 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts
         if !lines.is_empty() { let p = crate::manifest::add(&root, lines.clone())?; let _ = writeln!(out, "manifest {}: {} {}", p.display(), lines.len(), if lines.len() == 1 { "line" } else { "lines" }); }
     }
     if let Some((_, b)) = aside.iter().find(|x| x.0 == "CREDITS.md") {
-        for l in text(b).lines().filter(|l| l.starts_with("- ")).take(1000) { crate::dest::add_line(credits.1.then_some(dest), credits.0, &l.chars().filter(|c| !c.is_control()).collect::<String>())?; }
+        for l in text(b).lines().filter(|l| l.starts_with("- ")) { crate::dest::add_line(credits.1.then_some(dest), credits.0, &l.chars().filter(|c| !c.is_control()).collect::<String>())?; }
         let _ = writeln!(out, "credit {}", credits.0.display());
     }
     Ok(0)
