@@ -261,7 +261,7 @@ pub struct Read { pub thing: Thing, pub name: String, ids: HashMap<i64, String>,
 type Seen<T> = Mutex<HashMap<String, Option<Arc<T>>>>;
 /// A project's files by guid. What is read of them is kept for the next that asks.
 #[derive(Default)]
-pub struct Project { pub guid: Arc<HashMap<String, PathBuf>>, also: Arc<HashMap<String, PathBuf>>, models: Seen<Model>, loose: Seen<Vec<(i64, Mesh)>>, things: Mutex<HashMap<PathBuf, Result<Arc<Read>, String>>>, stems: OnceLock<HashMap<String, Key>>, mats: Mutex<HashMap<String, Option<Mat>>>, pub flats: Mutex<HashMap<PathBuf, Option<Arc<super::flat::Tree>>>> }
+pub struct Project { pub guid: Arc<HashMap<String, PathBuf>>, also: OnceLock<Arc<HashMap<String, PathBuf>>>, near: Option<PathBuf>, models: Seen<Model>, loose: Seen<Vec<(i64, Mesh)>>, things: Mutex<HashMap<PathBuf, Result<Arc<Read>, String>>>, stems: OnceLock<HashMap<String, Key>>, mats: Mutex<HashMap<String, Option<Mat>>>, pub flats: Mutex<HashMap<PathBuf, Option<Arc<super::flat::Tree>>>> }
 fn kept<T>(m: &Seen<T>, k: &str, most: usize, get: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
     if let Some(x) = m.lock().unwrap_or_else(|e| e.into_inner()).get(k) { return x.clone(); }
     let x = get().map(Arc::new);
@@ -274,8 +274,13 @@ fn ending(p: &Path) -> String { p.extension().unwrap_or_default().to_string_loss
 impl Project {
     pub fn new(guid: Arc<HashMap<String, PathBuf>>) -> Project { Project { guid, ..Default::default() } }
     /// With the files of other packs, for what this one does not have.
-    pub fn with(self, also: Arc<HashMap<String, PathBuf>>) -> Project { Project { also, ..self } }
-    pub fn file(&self, g: &str) -> Option<&PathBuf> { self.guid.get(g).or_else(|| self.also.get(g)) }
+    pub fn with(self, also: Arc<HashMap<String, PathBuf>>) -> Project { Project { also: OnceLock::from(also), ..self } }
+    /// With the files of the packs unpacked beside `root`, read only when this one lacks a guid: reading them all
+    /// takes most of a second in a large library.
+    pub fn near(self, root: &Path) -> Project { Project { near: Some(root.to_path_buf()), ..self } }
+    pub fn file(&self, g: &str) -> Option<&PathBuf> {
+        self.guid.get(g).or_else(|| self.also.get_or_init(|| self.near.as_deref().map(super::godot::guids_beside).unwrap_or_default()).get(g))
+    }
     pub fn model(&self, g: &str) -> Option<Arc<Model>> { kept(&self.models, g, 300, || { let f = self.file(g).filter(|f| ending(f) == "fbx")?; Model::read(f) }) }
     /// The meshes of a file Unity wrote out as text.
     pub fn loose(&self, g: &str) -> Option<Arc<Vec<(i64, Mesh)>>> {

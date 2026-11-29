@@ -1060,7 +1060,10 @@ fn textures(ix: &Index, recs: &[Rec], carried: bool) -> Cache {
     let root: HashMap<String, PathBuf> = index::sources().into_iter().map(|s| (s.name, s.path)).collect();
     let packs: std::collections::BTreeSet<&str> = recs.iter().filter(|r| matches!(r.kind.as_str(), "model" | "material" | "anim")).map(|r| r.pack.as_str()).collect();
     for p in packs {
-        for n in ix.in_pack(p) {
+        // in row order: of two pictures with one name and as long a path the first is kept, the same each time
+        let mut all: Vec<u32> = ix.in_pack(p).into_iter().collect();
+        all.sort_unstable();
+        for n in all {
             if !matches!(KINDS[(ix.row(n).bits & 15) as usize], "texture" | "ui") { continue; }
             let t = ix.rec(n);
             // its own source's pictures, which its models were measured and are drawn with
@@ -1137,6 +1140,33 @@ fn tile(r: &Rec, c: &Cache, side: usize, ppm: Option<f32>) -> Result<(art::Pic, 
     let p = art::load(&picture(r).ok_or("no PNG or TGA of it to show")?)?;
     let t = told(r, &p);
     Ok((p.shrunk(side), t))
+}
+/// Past this many tiles kept, they are all let go.
+const MOST_TILES: usize = 8000;
+/// What a tile is drawn from: the asset as the index has it, the size and scale it is drawn at, the program, and the
+/// size and time of its files and of the pictures of its pack. None when a file cannot be looked at: drawn each time.
+fn tile_key(r: &Rec, c: &Cache, side: usize, ppm: Option<f32>) -> Option<String> {
+    let mut s = util::Sum::new();
+    s.add(facts::godot::program().as_bytes());
+    s.add(format!("\0{}\0{side}\0{:?}\0", r.line(), ppm.map(f32::to_bits)).as_bytes());
+    let mut files: Vec<PathBuf> = full(r).into_iter().map(PathBuf::from).collect();
+    files.extend(c.pack_pictures(&r.pack).cloned());
+    for f in files { s.add(facts::godot::file_key(&f)?.as_bytes()); }
+    Some(s.end())
+}
+/// A tile as it is kept: what is said of it, then its picture.
+fn kept_tile(p: &art::Pic, t: &str) -> Vec<u8> {
+    let mut b = b"afk tile\n".to_vec();
+    b.extend_from_slice(&(t.len() as u32).to_le_bytes());
+    b.extend_from_slice(t.as_bytes());
+    b.extend_from_slice(&art::encode(p));
+    b
+}
+fn unkept_tile(b: &[u8]) -> Option<(art::Pic, String)> {
+    let b = b.strip_prefix(b"afk tile\n")?;
+    let n = u32::from_le_bytes(b.get(..4)?.try_into().ok()?) as usize;
+    let t = std::str::from_utf8(b.get(4..4usize.checked_add(n)?)?).ok()?.to_string();
+    Some((art::decode(b.get(4 + n..)?)?, t))
 }
 /// Where a sheet goes: `-o`, else a new file in afk's own folder in the temp folder that nothing else has.
 /// `k` sheets: `-o FILE.png` gives FILE-1.png, FILE-2.png...
@@ -1264,12 +1294,20 @@ fn draw(a: &Args, cx: &Ctx, ix: &Index, recs: &[Rec], groups: &[(usize, String)]
     } else { None };
     let back = art::back(a.get("on").unwrap_or("auto"))?;
     let files = sheet_files(a, cx, pages.len())?;
-    let c = textures(ix, recs, false);
+    let mut c = textures(ix, recs, false);
+    c.keep_small(cx.cache.join("pictures"));
     let mut got: Vec<(Option<art::Pic>, String)> = recs.iter().map(|_| (None, String::new())).collect();
     // reading large pictures takes memory, so only a few at a time
+    let tiles_at = cx.cache.join("tiles");
     util::par(recs, util::threads().min(8), |r: &Rec| {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tile(r, &c, cell * 2, ppm))).unwrap_or(Err("reader failed".into())) {
-            Ok((p, t)) => (Some(p), t),
+        let file = tile_key(r, &c, cell * 2, ppm).map(|k| tiles_at.join(format!("{:08x}-{k}", r.id)));
+        if let Some(g) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| unkept_tile(&b)) { return (Some(g.0), g.1); }
+        let o = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tile(r, &c, cell * 2, ppm))).unwrap_or(Err("reader failed".into()));
+        match o {
+            Ok((p, t)) => {
+                if let Some(f) = &file { facts::godot::keep(&tiles_at, f, &kept_tile(&p, &t), MOST_TILES); }
+                (Some(p), t)
+            }
             Err(e) => (None, e),
         }
     }, |i, g| got[i] = g);

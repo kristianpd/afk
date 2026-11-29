@@ -8,7 +8,7 @@ shape goes in this file in the same commit as the code.
 
 The server speaks plain HTTP/1.1 and never TLS; what faces a wider network is a proxy in front of it. Nothing in
 an asset file is run, the library is read only, and the server writes one folder of its own in afk's home
-(`serve/`): tokens, sets, tags, what each caller has seen, a picture cache.
+(`serve/`): tokens, sets, tags, what each caller has seen, a picture cache, and the tiles sheets drew.
 
 ## Rules for every route
 

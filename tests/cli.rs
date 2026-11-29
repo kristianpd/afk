@@ -3728,3 +3728,37 @@ fn a_shader_graph_material_for_a_project_that_cannot_draw_it_is_made_standard() 
     let o = b.ok(&["get", &id, b.dir.join("loose").to_str().unwrap(), "--for", "unity"]);
     assert!(o.contains("Crystal: Crystal.mat: its shader needs Shader Graph and a scriptable render pipeline; in a project without them it shows the error shader"), "{o}");
 }
+#[test]
+fn a_sheet_drawn_again_is_kept_and_the_same_until_a_file_changes() {
+    let b = Box_::new("kepttiles");
+    let red = fixture::png(300, 300, |x, _| [200, (x % 7) as u8 * 30, 20, 255]);
+    b.put("lib/pot-pack/Models/Pot.fbx", &fixture::skinned("Skin.png"));
+    b.put("lib/pot-pack/Textures/Skin.png", &red);
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let id = b.id("pot");
+    let sheet = |n: &str| { b.ok(&["sheet", &id, "-o", &format!("../{n}.png")]); std::fs::read(b.dir.join(format!("{n}.png"))).unwrap() };
+    let first = sheet("a");
+    let kept = |d: &str| std::fs::read_dir(b.dir.join("home/cache").join(d)).map(|r| r.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!((kept("tiles").len(), kept("pictures").len()), (1, 1));
+    // drawn from what was kept, to the byte
+    assert_eq!(sheet("b"), first);
+    // what was kept is what is shown: a tile changed there shows
+    let tile = &kept("tiles")[0];
+    let mut t = b"afk tile\n".to_vec();
+    t.extend(2u32.to_le_bytes());
+    t.extend(b"ok");
+    t.extend(fixture::png(320, 320, |_, _| [0, 0, 255, 255]));
+    std::fs::write(tile, &t).unwrap();
+    assert_ne!(sheet("c"), first);
+    // so is a small picture, once the tile is gone
+    std::fs::remove_file(tile).unwrap();
+    std::fs::write(&kept("pictures")[0], fixture::png(4, 4, |_, _| [0, 255, 0, 255])).unwrap();
+    assert_ne!(sheet("d"), first);
+    // a picture of its pack with another time is read again, and so is the tile
+    let f = std::fs::File::options().write(true).open(b.dir.join("lib/pot-pack/Textures/Skin.png")).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+    drop(f);
+    assert_eq!(sheet("e"), first);
+    assert_eq!(kept("tiles").len(), 2);
+}

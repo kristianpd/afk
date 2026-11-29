@@ -239,14 +239,24 @@ impl Index {
     }
     /// Every record in the packs whose names or labels hold all the words.
     pub fn in_pack(&self, words: &str) -> HashSet<u32> {
-        let mut out: Option<HashSet<u32>> = None;
+        let mut lists = Vec::new();
         for w in crate::util::words(words) {
             let Some(i) = self.exact(&singular(&w)) else { return HashSet::new() };
             let (_, at, n) = self.term(i);
-            let s: HashSet<u32> = self.list(at, n).filter(|(_, b)| b & PACK != 0).map(|(r, _)| r).collect();
-            out = Some(match out { None => s, Some(o) => o.intersection(&s).copied().collect() });
+            lists.push((n, at));
         }
-        out.unwrap_or_default()
+        // the shortest list is walked and the others looked in: a pack's name shares words with many packs
+        lists.sort();
+        let Some(&(n, at)) = lists.first() else { return HashSet::new() };
+        self.list(at, n).filter(|(r, b)| b & PACK != 0 && lists[1..].iter().all(|&(m, a)| self.bits_in(a, m, *r).is_some_and(|b| b & PACK != 0))).map(|(r, _)| r).collect()
+    }
+    /// What a word's list, which is in order, says of a record, if it holds it.
+    fn bits_in(&self, at: usize, n: usize, rec: u32) -> Option<u32> {
+        let b = &self.part(3)[at * 4..(at + n) * 4];
+        let x = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+        let (mut a, mut z) = (0, n);
+        while a < z { let m = (a + z) / 2; if x(m) >> BITS < rec { a = m + 1 } else { z = m } }
+        (a < n && x(a) >> BITS == rec).then(|| x(a) & ((1 << BITS) - 1))
     }
     /// The records of one pack, named in full.
     pub fn of_pack(&self, pack: &str) -> HashSet<u32> {

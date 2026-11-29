@@ -19,11 +19,12 @@ pub struct Cache {
     meant: Mutex<HashMap<(String, String), Option<PathBuf>>>,
     pics: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<Pic>>>>>>,
     projects: Mutex<HashMap<PathBuf, Arc<super::unity::Project>>>, roots: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
-    others: Mutex<HashMap<PathBuf, Arc<HashMap<String, PathBuf>>>>,
     solid: Mutex<HashMap<PathBuf, Arc<Vec<Surface>>>>,
     parts: Mutex<HashMap<PathBuf, Option<Arc<(Solid, Vec<fbx::Part>)>>>>,
     worn: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Arc<super::worn::List>>>>>>,
     names: Mutex<HashMap<PathBuf, Arc<Vec<(String, bool)>>>>,
+    /// Where small copies of pictures are kept between runs, by the file's path, size and time.
+    small: Option<PathBuf>,
 }
 impl Cache {
     /// The file a model or material means by a texture's name.
@@ -91,8 +92,19 @@ impl Cache {
             if m.len() > 600 { m.clear(); }
             m.entry(p.to_path_buf()).or_default().clone()
         };
-        cell.get_or_init(|| get().map(|p| Arc::new(art::points(&p, 256)))).clone()
+        cell.get_or_init(|| {
+            // a large picture takes most of a second to read; its small copy is kept, the same to the byte
+            let at = self.small.as_ref().and_then(|d| Some(d.join(format!("{}.png", file_key(p)?))));
+            if let Some(q) = at.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| art::decode(&b)) { return Some(Arc::new(q)); }
+            let q = art::points(&get()?, 256);
+            if let (Some(f), Some(d)) = (&at, &self.small) { keep(d, f, &art::encode(&q), MOST_SMALL); }
+            Some(Arc::new(q))
+        }).clone()
     }
+    /// Keeps small copies of pictures in `dir` between runs.
+    pub fn keep_small(&mut self, dir: PathBuf) { self.small = Some(dir); }
+    /// The pictures of a pack models may wear.
+    pub fn pack_pictures(&self, pack: &str) -> impl Iterator<Item = &PathBuf> { self.textures.get(pack).into_iter().flat_map(|m| m.values()) }
     /// A folder's names, and which are folders; each folder is listed once.
     fn names(&self, d: &Path) -> Arc<Vec<(String, bool)>> {
         if let Some(v) = self.names.lock().unwrap_or_else(|e| e.into_inner()).get(d) { return v.clone(); }
@@ -107,23 +119,7 @@ impl Cache {
     /// The file a guid means, in the file's project or a pack unpacked beside it.
     pub fn guid(&self, file: &Path, g: &str) -> Option<PathBuf> { self.project(file)?.file(g).cloned() }
     /// The files of the packs `afk add` unpacked beside this one, by guid: a pack may use what another holds.
-    pub fn beside(&self, root: &Path) -> Arc<HashMap<String, PathBuf>> {
-        let Some(top) = root.ancestors().take(4).find(|a| a.join(PACKAGE).is_file()).and_then(Path::parent) else { return Default::default() };
-        let mut m = self.others.lock().unwrap_or_else(|e| e.into_inner());
-        m.entry(top.to_path_buf()).or_insert_with(|| {
-            let packs: Vec<PathBuf> = crate::dir::list(top).into_iter().filter(|e| e.dir && !e.name.starts_with('.')).map(|e| top.join(e.name)).collect();
-            let read = |d: &PathBuf| if d.join(PACKAGE).is_file() { listed(d).unwrap_or_else(|| noted(d).into_iter().collect()) } else { vec![] };
-            // one small file a pack, and over a network each waits its turn: several are read at once
-            let each: Vec<Vec<(String, PathBuf)>> = std::thread::scope(|s| {
-                let at: Vec<_> = packs.chunks(packs.len().div_ceil(16).max(1)).map(|c| s.spawn(move || c.iter().map(read).collect::<Vec<_>>())).collect();
-                at.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-            });
-            // of two packs with one file the first listed keeps it
-            let mut all = HashMap::new();
-            for (g, p) in each.into_iter().flatten() { if all.len() < 4_000_000 { all.entry(g).or_insert(p); } }
-            Arc::new(all)
-        }).clone()
-    }
+    pub fn beside(&self, root: &Path) -> Arc<HashMap<String, PathBuf>> { guids_beside(root) }
     /// The Unity project a file is in.
     pub fn project(&self, file: &Path) -> Option<Arc<super::unity::Project>> {
         let dir = file.parent()?.to_path_buf();
@@ -134,9 +130,67 @@ impl Cache {
         if !m.contains_key(&root) && m.len() >= 12 { m.clear(); }
         if let Some(p) = m.get(&root) { return Some(p.clone()); }
         drop(m);
-        let p = Arc::new(super::unity::Project::new(Arc::new(guids(&root))).with(self.beside(&root)));
+        let p = Arc::new(super::unity::Project::new(Arc::new(guids(&root))).near(&root));
         Some(self.projects.lock().unwrap_or_else(|e| e.into_inner()).entry(root).or_insert(p).clone())
     }
+}
+/// The files of the packs `afk add` unpacked beside `root`, by guid. Kept for the life of the process while the
+/// folder of packs holds the same names (its time), so a server reads them once and not each sheet.
+pub fn guids_beside(root: &Path) -> Arc<HashMap<String, PathBuf>> {
+    type Kept = HashMap<PathBuf, (Option<std::time::SystemTime>, Arc<HashMap<String, PathBuf>>)>;
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    let Some(top) = root.ancestors().take(4).find(|a| a.join(PACKAGE).is_file()).and_then(Path::parent) else { return Default::default() };
+    let when = std::fs::metadata(top).and_then(|m| m.modified()).ok();
+    let mut m = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let m = m.get_or_insert_with(HashMap::new);
+    if let Some((t, all)) = m.get(top) { if *t == when && when.is_some() { return all.clone(); } }
+    let packs: Vec<PathBuf> = crate::dir::list(top).into_iter().filter(|e| e.dir && !e.name.starts_with('.')).map(|e| top.join(e.name)).collect();
+    let read = |d: &PathBuf| if d.join(PACKAGE).is_file() { listed(d).unwrap_or_else(|| noted(d).into_iter().collect()) } else { vec![] };
+    // one small file a pack, and over a network each waits its turn: several are read at once
+    let each: Vec<Vec<(String, PathBuf)>> = std::thread::scope(|s| {
+        let at: Vec<_> = packs.chunks(packs.len().div_ceil(16).max(1)).map(|c| s.spawn(move || c.iter().map(read).collect::<Vec<_>>())).collect();
+        at.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    // of two packs with one file the first listed keeps it
+    let mut all = HashMap::new();
+    for (g, p) in each.into_iter().flatten() { if all.len() < 4_000_000 { all.entry(g).or_insert(p); } }
+    let all = Arc::new(all);
+    if m.len() >= 4 { m.clear(); }
+    m.insert(top.to_path_buf(), (when, all.clone()));
+    all
+}
+/// Past this many small pictures kept, they are all let go.
+const MOST_SMALL: usize = 4000;
+/// What a file's contents are taken to be by: its path, size and time, and the program reading it. A new afk draws
+/// anew.
+pub fn file_key(p: &Path) -> Option<String> {
+    let m = std::fs::metadata(p).ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let mut s = crate::util::Sum::new();
+    s.add(program().as_bytes());
+    s.add(format!("\0{}\0{}\0{}.{}", p.display(), m.len(), t.as_secs(), t.subsec_nanos()).as_bytes());
+    Some(s.end())
+}
+/// This program, by its file's size and time: what it draws changes only with it.
+pub fn program() -> &'static str {
+    static P: OnceLock<String> = OnceLock::new();
+    P.get_or_init(|| {
+        let m = std::env::current_exe().and_then(std::fs::metadata);
+        let t = m.as_ref().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
+        format!("{}\0{}\0{}.{}", env!("CARGO_PKG_VERSION"), m.map(|m| m.len()).unwrap_or(0), t.as_secs(), t.subsec_nanos())
+    })
+}
+/// Writes `b` to `f` in `dir`, a folder of kept copies, emptied once it holds `most`. Never fails: what is not kept
+/// is drawn again.
+pub fn keep(dir: &Path, f: &Path, b: &[u8], most: usize) {
+    if std::fs::create_dir_all(dir).is_err() { return; }
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // counted now and then, not each time
+    if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64 == 0 && std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0) >= most {
+        let _ = std::fs::remove_dir_all(dir);
+        if std::fs::create_dir_all(dir).is_err() { return; }
+    }
+    let _ = crate::util::write_atomic(f, b);
 }
 /// Marks a folder `afk add` made, and lists what is in it by guid.
 pub const PACKAGE: &str = ".afk-package";

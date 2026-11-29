@@ -18,6 +18,7 @@ index run on that "copy" rewrites the real one.
 | `labels.tsv`, `synonyms.txt` | what the user said: pack words, own synonyms | the user |
 | `words/NAME.tsv` | a describer's lines, **by asset id** | `describe` |
 | `seen.tsv` | what searches have shown | `find` |
+| `cache/` | tiles sheets drew and small copies of the pictures models wear, by their files' size and time and afk's own binary; safe to delete (`serve/cache/` for the server) | `sheet`, `find` |
 
 `facts.tsv` and `sums.tsv` are the slow part (every file opened). The rest is made from them in seconds to minutes.
 `rebuild` makes `index.bin` and `packs.tsv` from `index.tsv` alone, opening no asset.
