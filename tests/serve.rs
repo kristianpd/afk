@@ -591,3 +591,35 @@ fn a_get_through_a_server_writes_what_a_get_here_writes() {
     }
     assert!(wrote[0] == wrote[1] && wrote[1].contains_key("assets/SM_Bld_GuardTower_01.fbx") && wrote[1].contains_key(".afk/assets.tsv"), "{:?} {:?}", wrote[0].keys(), wrote[1].keys());
 }
+
+#[test]
+fn a_get_through_a_server_into_a_project_root_keeps_the_project() {
+    let l = Lib::new("root");
+    let t = l.token("laptop", "look,get");
+    let sv = l.serve(&[]);
+    let crate_id = l.id("crate");
+    let far = l.dir.join("far");
+    std::fs::create_dir_all(far.join("tmp")).unwrap();
+    let afk = |args: &[&str], input: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(&far);
+        let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = p.wait_with_output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    afk(&["login", &format!("http://{}", sv.at)], &format!("{t}\n"));
+    let game = l.dir.join("games/rooted");
+    std::fs::create_dir_all(&game).unwrap();
+    let settings = "config_version=5\n\n[application]\nconfig/name=\"mine\"\n";
+    std::fs::write(game.join("project.godot"), settings).unwrap();
+    for force in [false, true] {
+        let mut args = vec!["get", &crate_id, game.to_str().unwrap(), "--for", "godot"];
+        if force { args.push("--force"); }
+        let o = afk(&args, "");
+        assert!(!o.contains("project.godot"), "{o}");
+        assert_eq!(std::fs::read_to_string(game.join("project.godot")).unwrap(), settings, "the game's settings are its own");
+    }
+    assert!(game.join("SM_Prop_Crate_01.fbx").is_file());
+}

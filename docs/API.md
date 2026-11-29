@@ -225,7 +225,9 @@ files, at most 40 words: `--as`, `--collider`, `--real-size`, `--mono`, `--rate`
 `"project": "godot", "at": "assets/props"` (or `"unity"`) says where the caller's DEST sits in its engine's
 project: its folders from the folder with project.godot, or with Assets and ProjectSettings. The server writes
 as if its DEST sat there, so res:// paths, import settings and guids are the bytes a get on the library's machine
-writes into that DEST. `at` is folder names split by `/`, none empty, `.` or `..`; anything else is 400.
+writes into that DEST. `at` is folder names split by `/`, none empty, `.` or `..`; anything else is 400. The tar
+holds only files the get wrote: never the project.godot or project folders the server made to stand for the
+caller's project.
 
 What the command said of the files comes first in the tar as `.afk/get.txt`, lines of text: what was made and how
 (`made DEST/x.wav  (one channel, ...)`), fitted collision shapes, sizes, `carried over:`, `approximated:` and

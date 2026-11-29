@@ -624,10 +624,13 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let cx = ctx(sv, who, ix, vec![]);
     let mut out = String::new();
     let here = dest.display().to_string();
-    let ran = crate::run("get", &a, &cx, &mut out);
+    let mut sent = Vec::new();
+    let ran = crate::get_files(&a, &cx, &mut out, &mut sent);
+    // what the get wrote, and nothing the server put there to stand for the caller's project
+    sent.extend([dest.join("CREDITS.md"), dest.join(crate::manifest::FILE)]);
     let mut files = Vec::new();
     let mut total = 0u64;
-    walk(&dest, &dest, &mut files, &mut total).map_err(|e| Response::error(413, &e))?;
+    packed(&dest, &sent, &mut files, &mut total).map_err(|e| Response::error(413, &e))?;
     // a get that failed part way sends what it wrote, and says what failed
     let failed = match ran { Ok(_) => None, Err(e) if files.is_empty() => return Err(Response::error(400, &unsaid(&cx, &e.replace(&here, "DEST")))), Err(e) => Some(unsaid(&cx, &e.replace(&here, "DEST"))) };
     if let Some(e) = failed { files.push((FAILED.to_string(), e.into_bytes())); }
@@ -640,16 +643,17 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let t = crate::tar::write(&files).map_err(|e| Response::error(500, &e))?;
     Ok(Response::bytes("application/x-tar", t))
 }
-fn walk(base: &Path, d: &Path, out: &mut Vec<(String, Vec<u8>)>, total: &mut u64) -> Result<(), String> {
-    for e in std::fs::read_dir(d).map_err(|e| e.to_string())?.flatten() {
-        let p = e.path();
-        let m = std::fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
-        if m.is_dir() { walk(base, &p, out, total)?; continue; }
-        if !m.is_file() { continue; }
+/// The files of `wrote` under `base`, once each, from `base`.
+fn packed(base: &Path, wrote: &[PathBuf], out: &mut Vec<(String, Vec<u8>)>, total: &mut u64) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for p in wrote {
+        let Ok(rel) = p.strip_prefix(base) else { continue };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        let m = match std::fs::symlink_metadata(p) { Ok(m) => m, Err(_) => continue };
+        if !m.is_file() || !seen.insert(rel.clone()) { continue; }
         *total += m.len();
         if *total > MOST_TAR { return Err(format!("more than {} MB at once; get fewer", MOST_TAR >> 20)); }
-        let rel = p.strip_prefix(base).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
-        out.push((rel, std::fs::read(&p).map_err(|e| e.to_string())?));
+        out.push((rel, std::fs::read(p).map_err(|e| e.to_string())?));
     }
     Ok(())
 }
