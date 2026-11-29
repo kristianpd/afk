@@ -6,7 +6,7 @@ use crate::facts::mat::{self, fl};
 use crate::facts::thing::{Built, Is, Lamp, Mesh, Node, Shape};
 use crate::facts::unity::{self, Model, Note, Project};
 use crate::facts::{self, binary, fbx, look, M};
-use crate::exts;
+use crate::exts::{self, ending as ext};
 use crate::project::file;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -217,7 +217,6 @@ struct Carry<'a> {
     fbx: HashMap<String, Rc<Done>>, loose: HashMap<String, String>, scenes: HashMap<String, String>, shapes: HashSet<String>,
     other: BTreeMap<String, u32>, done: BTreeMap<&'static str, u32>, cache: Cache,
 }
-fn ext(p: &str) -> String { p.rsplit('/').next().and_then(|n| n.rsplit_once('.')).map(|x| x.1.to_ascii_lowercase()).unwrap_or_default() }
 fn dir(p: &str) -> String { p.rsplit_once('/').map(|x| x.0.to_string()).unwrap_or_default() }
 fn stem(p: &str) -> &str { let n = p.rsplit('/').next().unwrap_or(p); n.rsplit_once('.').map_or(n, |x| x.0) }
 /// The same place under DEST, every part a plain name.

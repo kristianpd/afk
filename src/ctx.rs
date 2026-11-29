@@ -72,7 +72,6 @@ impl Ctx {
 }
 
 /// The library's top folder: the deepest folder that holds every library source's folder (games are not the library).
-#[allow(dead_code)] // the server prints paths from it
 pub fn top(sources: &[crate::index::Source]) -> Option<PathBuf> {
     let mut it = sources.iter().filter(|s| !s.game).map(|s| s.path.parent().unwrap_or(&s.path).to_path_buf());
     let mut t = it.next()?;

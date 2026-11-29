@@ -25,7 +25,6 @@ mod search;
 mod serve;
 mod notes;
 mod remote;
-#[allow(dead_code)] // unpack is for the remote get
 mod tar;
 mod util;
 mod words;
@@ -1828,13 +1827,11 @@ fn measured(r: &Rec, kind: bool, say: Say) -> String {
     if !r.games.is_empty() { put(format!("in game: {}", r.games)); }
     s
 }
-/// The folders a file sits in inside its pack, from the outermost.
-fn folders_in_pack(r: &Rec) -> Vec<String> { r.folders() }
 /// The body a character's file is for, when its name or folders say (`_Masc`, `Feminine/`): male or female.
 fn body(r: &Rec) -> Option<&'static str> {
     if !matches!(r.kind.as_str(), "anim" | "model") { return None; }
     let mut said = None;
-    for w in util::words(&r.name).into_iter().chain(folders_in_pack(r).iter().flat_map(|f| util::words(f))) {
+    for w in util::words(&r.name).into_iter().chain(r.folders().iter().flat_map(|f| util::words(f))) {
         if let Some((_, b)) = words::BODY.iter().find(|x| x.0 == w) {
             if said.is_some_and(|s| s != *b) { return None; }
             said = Some(*b);
@@ -1846,7 +1843,7 @@ fn body(r: &Rec) -> Option<&'static str> {
 fn folder_said(r: &Rec) -> Option<String> {
     if r.kind != "sound" { return None; }
     let name: Vec<String> = util::words(&r.name).into_iter().chain(util::words(&r.pack)).map(|w| singular(&w)).collect();
-    let f = folders_in_pack(r);
+    let f = r.folders();
     let last = f.iter().rev().find(|d| !index::file_words(d, &[]).is_empty())?;
     // the kind it is, which every sound's folder says, says nothing
     let ws: Vec<String> = index::file_words(last, &[]).into_iter().filter(|w| !words::kind_word(w) && w != "sfx").collect();
