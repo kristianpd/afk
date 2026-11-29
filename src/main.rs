@@ -175,7 +175,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
 experimental:
   afk get ID... DEST --for unity|gltf   made ready for that engine, converted where it must be; Unity has loaded a GLB model
       with its maps, a see-through material, a sprite with borders and a sound (tools/verify-unity-import), not yet FBX,
-      skeletons or clips; glTF has not been opened in an engine
+      skeletons or clips; glTF has not been opened in an engine. A Unity file as it is comes without its scripts, and a
+      material whose shader the receiving project cannot draw (a Shader Graph on the built-in pipeline) as a Standard one
   afk pick|show ... --for unity   the file Unity reads as it is, as with godot
   afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
 ";
@@ -838,6 +839,14 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
             if !g.code.is_empty() {
                 let (n, shown) = (g.code.len(), g.code.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
                 job.left.insert(format!("{}: {n} script{} ({shown}{}): afk carries no game logic; its script components show as missing", r.name, if n == 1 { "" } else { "s" }, if n > 3 { ", ..." } else { "" }));
+            }
+            for (m, made) in &g.piped {
+                let need = "its shader needs Shader Graph and a scriptable render pipeline";
+                match (&g.lacks, made) {
+                    (Some(l), true) => { job.near.insert(format!("{}: {m}: {need}, and this project has {l}; made a Standard material of its inputs, so it does not show the error shader", r.name)); }
+                    (Some(l), false) => { job.left.insert(format!("{}: {m}: {need}, and this project has {l}; it could not be read to make a Standard one, so it shows the error shader here", r.name)); }
+                    (None, _) => { job.left.insert(format!("{}: {m}: {need}; in a project without them it shows the error shader (DEST is in no Unity project to look in)", r.name)); }
+                }
             }
             if !g.lost.is_empty() {
                 let n: usize = g.lost.values().sum();

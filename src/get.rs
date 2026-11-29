@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 /// copied, the rest copied all the same. For a Unity file: `code`, the scripts it uses, which are not copied, and
 /// `lost`, how many of its references lead to no file, by what they are.
 #[derive(Default)]
-pub struct Got { pub at: PathBuf, pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub broke: Vec<String>, pub missing: Vec<String>, pub rooted: bool, pub credit: String, pub code: Vec<String>, pub lost: BTreeMap<&'static str, usize>, pub project: bool }
+pub struct Got { pub at: PathBuf, pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub broke: Vec<String>, pub missing: Vec<String>, pub rooted: bool, pub credit: String, pub code: Vec<String>, pub lost: BTreeMap<&'static str, usize>, pub project: bool,
+    /// materials whose shader needs a scriptable render pipeline: their names, and whether they were made Standard ones
+    pub piped: Vec<(String, bool)>, /** what the project it went into lacks for them */ pub lacks: Option<String> }
 
 pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) -> Result<Got, String> {
     let has = |p: &str, e: &str| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e));
@@ -129,6 +131,8 @@ pub fn credit(r: &Rec, root: &Path, main: &str) -> String {
     let licence = std::fs::read_dir(&pack).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).find(|n| { let n = n.to_lowercase(); n.contains("licen") || n.contains("eula") || n == "pack.md" })).unwrap_or(None);
     format!("- {} from {}{}", r.name, r.pack, licence.map(|l| format!(" (see {} in the pack)", l)).unwrap_or_else(|| " (licence not found in the pack)".into()))
 }
+/// The lit shader of Unity's universal render pipeline, which a project on the built-in one cannot draw.
+const PIPELINE_SHADERS: [&str; 1] = ["933532a4fcc9baf4fa0491de14d08ed7"];
 /// Files of code. A script without the ones it uses stops a Unity project compiling, so none is copied.
 fn code(p: &Path) -> bool { p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "cs" | "js" | "boo" | "asmdef" | "asmref" | "dll" | "rsp")) }
 /// What a reference in a Unity file is, by the name it is kept under.
@@ -174,13 +178,35 @@ fn project_guids(top: &Path) -> HashSet<String> {
     }
     out
 }
+/// What a Unity project lacks to draw a Shader Graph or a render pipeline's shader: none when it has Shader Graph and a
+/// scriptable render pipeline is set.
+pub fn lacks_pipeline(top: &Path) -> Option<String> {
+    let read = |p: &str| { let b = std::fs::metadata(top.join(p)).ok().filter(|m| m.len() < 8 << 20).and_then(|_| std::fs::read(top.join(p)).ok()).unwrap_or_default(); binary::said(&b).map(|t| t.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(&b).into_owned()) };
+    let packages = read("Packages/manifest.json") + &read("Packages/packages-lock.json");
+    let pipe = packages.contains("\"com.unity.render-pipelines.universal\"") || packages.contains("\"com.unity.render-pipelines.high-definition\"");
+    let graph = pipe || packages.contains("\"com.unity.shadergraph\"");
+    // a pipeline asset set for the project or for a quality level
+    let set = |t: &str, key: &str| t.lines().filter(|l| l.trim_start().starts_with(key)).any(|l| crate::facts::mat::guid(l).is_some_and(|g| !g.starts_with("0000000000000000")));
+    let used = set(&read("ProjectSettings/GraphicsSettings.asset"), "m_CustomRenderPipeline:") || set(&read("ProjectSettings/QualitySettings.asset"), "customRenderPipeline:");
+    match (graph, used) {
+        (true, true) => None,
+        (false, false) => Some("neither Shader Graph nor a scriptable render pipeline".into()),
+        (true, false) => Some("no scriptable render pipeline set (it draws with the built-in one)".into()),
+        (false, true) => Some("no Shader Graph package".into()),
+    }
+}
 /// A Unity file and everything it points at by guid, each with its note, all byte for byte in their places. Scripts
-/// are not copied, nor what only they lead to.
+/// are not copied, nor what only they lead to. A material whose shader is a Shader Graph or a render pipeline's, going
+/// into a project that cannot draw it, is made a Standard material of what its inputs say, under the same guid.
 pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<Got, String> {
     let root = godot::unity_root(full).ok_or("no .meta file beside it")?;
     let guids = c.guids(full);
     let (mut todo, mut seen, mut missing) = (vec![full.to_path_buf()], BTreeSet::new(), BTreeMap::new());
     let mut scripts = BTreeSet::new();
+    let project = unity_project(dest);
+    let lacks = project.as_deref().and_then(lacks_pipeline);
+    // materials drawn by a shader a pipeline brings
+    let mut piped = BTreeSet::new();
     let meta = |p: &Path| { let mut s = p.as_os_str().to_owned(); s.push(".meta"); PathBuf::from(s) };
     let text = |p: &Path| p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "mat" | "prefab" | "unity" | "asset" | "controller" | "overridecontroller" | "anim" | "meta" | "shadergraph" | "shadersubgraph" | "playable" | "mask"));
     while let Some(p) = todo.pop() {
@@ -198,24 +224,40 @@ pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<
                 for g in l.match_indices("guid").filter_map(|(i, _)| { let g: String = l[i + 4..].trim_start_matches(['"', '\\', ':', ' ']).chars().take_while(|c| c.is_ascii_hexdigit()).collect(); (g.len() == 32).then_some(g) }) {
                     // Unity's own start with zeros
                     if g.starts_with("0000000000000000") { continue; }
-                    match guids.get(&g.to_ascii_lowercase()) { Some(q) => todo.push(q.clone()), None => { missing.entry(g.to_ascii_lowercase()).or_insert(kind(&key)); } }
+                    let at = guids.get(&g.to_ascii_lowercase());
+                    let mat = f == p && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mat")) && key == "m_Shader";
+                    if mat && (at.is_some_and(|q| q.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "shadergraph" | "shadersubgraph"))) || PIPELINE_SHADERS.contains(&g.to_ascii_lowercase().as_str())) {
+                        piped.insert(p.clone());
+                        // a shader the project cannot draw is not brought
+                        if lacks.is_some() { continue; }
+                    }
+                    match at { Some(q) => todo.push(q.clone()), None => { missing.entry(g.to_ascii_lowercase()).or_insert(kind(&key)); } }
                 }
             }
         }
     }
     // what the project it goes into has is not missing
-    let project = unity_project(dest);
     if let Some(top) = project.as_ref().filter(|_| !missing.is_empty()) { let have = project_guids(top); missing.retain(|g, _| !have.contains(g)); }
     let mut lost = BTreeMap::new();
     for k in missing.values() { *lost.entry(*k).or_default() += 1; }
     let (mut copied, mut kept, mut broke) = (Vec::new(), Vec::new(), Vec::new());
+    let mut made = Vec::new();
     for p in &seen { for f in [p.clone(), meta(p)] {
         let Ok(rel) = f.strip_prefix(&root) else { continue };
         if !f.is_file() { continue; }
         let at = dest.join(rel);
-        match crate::dest::copy(dest, &at, &f, force) { Ok(true) => copied.push(at), Ok(false) => kept.push(at), Err(e) => broke.push(e) }
+        // the same guid, so what uses it finds it; textures are known by theirs
+        let standard = (lacks.is_some() && piped.contains(&f)).then(|| std::fs::read(&f).ok().and_then(|b| crate::facts::mat::from_unity(&String::from_utf8_lossy(&b)).ok())).flatten();
+        if lacks.is_some() && piped.contains(&f) { made.push((f.file_name().unwrap_or_default().to_string_lossy().into_owned(), standard.is_some())); }
+        let done = match &standard {
+            Some(m) => crate::dest::write(dest, &at, crate::facts::mat::to_unity(m, &|t| t.strip_prefix("guid:").map(String::from)).as_bytes(), force),
+            None => crate::dest::copy(dest, &at, &f, force),
+        };
+        match done { Ok(true) => copied.push(at), Ok(false) => kept.push(at), Err(e) => broke.push(e) }
     } }
-    Ok(Got { copied, kept, broke, code: scripts.into_iter().collect(), lost, project: project.is_some(), ..Default::default() })
+    // where the project could not be read, each is said
+    if lacks.is_none() { made = piped.iter().filter(|_| project.is_none()).map(|p| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), false)).collect(); }
+    Ok(Got { copied, kept, broke, code: scripts.into_iter().collect(), lost, project: project.is_some(), piped: made, lacks, ..Default::default() })
 }
 pub fn pack_dir(root: &Path, rel: &str, pack: &str) -> PathBuf {
     let mut d = root.to_path_buf();

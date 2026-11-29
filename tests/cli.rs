@@ -3689,3 +3689,42 @@ fn a_prefab_for_unity_as_it_is_brings_no_scripts() {
     let o = b.ok(&["get", &id, b.dir.join("out").to_str().unwrap(), "--for", "unity"]);
     assert!(o.contains("Menu_Button: 2 references not in the pack (DEST is in no Unity project to look in): 1 material, 1 script"), "{o}");
 }
+
+/// A material drawn by a Shader Graph, handed to Unity as it is: a project on the built-in pipeline gets a Standard
+/// material of what its inputs say, under the same guid, and is told why; one with the pipeline gets it byte for byte.
+#[test]
+fn a_shader_graph_material_for_a_project_that_cannot_draw_it_is_made_standard() {
+    let b = Box_::new("graph");
+    let put = |rel: &str, c: &[u8], g: &str| { b.put(&format!("lib/props/glow-kit/Assets/{rel}"), c); b.put(&format!("lib/props/glow-kit/Assets/{rel}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n").as_bytes()); };
+    let (graph, sub, pic) = ("61".repeat(16), "62".repeat(16), "63".repeat(16));
+    put("Shaders/Glow.shadergraph", format!("{{\"m_SGVersion\": 3, \"m_SubGraph\": {{\"guid\": \"{sub}\"}}}}").as_bytes(), &graph);
+    put("Art/Crystal.png", &fixture::png(8, 8, |_, _| [90, 200, 250, 255]), &pic);
+    let mat = format!("%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Crystal\n  m_Shader: {{fileID: -6465566751694194690, guid: {graph}, type: 3}}\n  m_SavedProperties:\n    m_TexEnvs:\n    - _BaseMap:\n        m_Texture: {{fileID: 2800000, guid: {pic}, type: 3}}\n        m_Scale: {{x: 1, y: 1}}\n        m_Offset: {{x: 0, y: 0}}\n    m_Floats:\n    - _Smoothness: 0.7\n    m_Colors:\n    - _BaseColor: {{r: 0.5, g: 0.8, b: 1, a: 1}}\n");
+    put("Materials/Crystal.mat", mat.as_bytes(), &"64".repeat(16));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let id = b.ok(&["find", "crystal", "-k", "material"]).lines().nth(1).unwrap()[..8].to_string();
+    let lib = b.dir.join("lib/props/glow-kit/Assets/Materials/Crystal.mat");
+    // a project on the built-in pipeline
+    b.put("built/Assets/.keep", b"");
+    b.put("built/ProjectSettings/GraphicsSettings.asset", b"GraphicsSettings:\n  m_CustomRenderPipeline: {fileID: 0}\n");
+    b.put("built/Packages/manifest.json", b"{\"dependencies\": {\"com.unity.ugui\": \"2.0.0\"}}\n");
+    let o = b.ok(&["get", &id, b.dir.join("built/Assets/got").to_str().unwrap(), "--for", "unity"]);
+    let got = b.dir.join("built/Assets/got/Materials/Crystal.mat");
+    let t = std::fs::read_to_string(&got).unwrap_or_else(|e| panic!("{e}: {o}"));
+    assert!(t.contains("m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}") && t.contains(&format!("guid: {pic}")) && t.contains("_Glossiness: 0.7"), "{t}");
+    assert_eq!(std::fs::read(got.with_extension("mat.meta")).unwrap(), std::fs::read(lib.with_extension("mat.meta")).unwrap(), "the same guid");
+    assert!(!b.dir.join("built/Assets/got/Shaders").exists(), "the graph it cannot draw is not brought");
+    assert!(o.contains("approximated: Crystal: Crystal.mat: its shader needs Shader Graph and a scriptable render pipeline, and this project has neither Shader Graph nor a scriptable render pipeline; made a Standard material"), "{o}");
+    assert!(!o.contains("reference"), "the graph's subgraph is not looked for: {o}");
+    // a project with the pipeline gets it as it is
+    b.put("urp/Assets/.keep", b"");
+    b.put("urp/ProjectSettings/GraphicsSettings.asset", b"GraphicsSettings:\n  m_CustomRenderPipeline: {fileID: 11400000, guid: 4b83569d67af61e458304325a23e5dfd, type: 2}\n");
+    b.put("urp/Packages/manifest.json", b"{\"dependencies\": {\"com.unity.render-pipelines.universal\": \"17.0.3\"}}\n");
+    let o = b.ok(&["get", &id, b.dir.join("urp/Assets/got").to_str().unwrap(), "--for", "unity"]);
+    assert_eq!(std::fs::read(b.dir.join("urp/Assets/got/Materials/Crystal.mat")).unwrap(), std::fs::read(&lib).unwrap(), "{o}");
+    assert!(b.dir.join("urp/Assets/got/Shaders/Glow.shadergraph").is_file() && !o.contains("error shader"), "{o}");
+    // and one out of any project is told what it needs
+    let o = b.ok(&["get", &id, b.dir.join("loose").to_str().unwrap(), "--for", "unity"]);
+    assert!(o.contains("Crystal: Crystal.mat: its shader needs Shader Graph and a scriptable render pipeline; in a project without them it shows the error shader"), "{o}");
+}
