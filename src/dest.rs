@@ -35,6 +35,7 @@ pub fn check(dest: &Path, p: &Path) -> Result<(), String> {
 
 fn made(dest: &Path, p: &Path) -> Result<(), String> {
     check(dest, p)?;
+    in_no_source(p)?;
     if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?; }
     // a folder made on the way is checked again: nothing may have put a link there in the meantime
     check(dest, p)
@@ -46,6 +47,7 @@ pub fn folder(dest: &Path, p: &Path) -> Result<(), String> {
     if rel.components().any(|c| !matches!(c, Component::Normal(_))) { return Err(format!("{}: not a place under {}", p.display(), dest.display())); }
     let probe = p.join("x");
     check(dest, &probe)?;
+    in_no_source(&probe)?;
     std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
     check(dest, &probe)
 }
@@ -62,9 +64,10 @@ pub fn write(dest: &Path, p: &Path, b: &[u8], force: bool) -> Result<bool, Strin
     Ok(true)
 }
 
-/// Copies the file `from` to `p` under DEST, as `write` does.
+/// Copies the file `from` to `p` under DEST, as `write` does. A file is never copied onto itself.
 pub fn copy(dest: &Path, p: &Path, from: &Path, force: bool) -> Result<bool, String> {
     made(dest, p)?;
+    if same_file(from, p) { return Err(format!("{}: it is the file it would be copied from", p.display())); }
     let mut src = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
     let f = if force { std::fs::File::create(p) } else {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(p) {
@@ -83,12 +86,56 @@ pub fn own(dest: &Path, p: &Path, b: &[u8]) -> Result<(), String> { write(dest, 
 /// A line added to the end of a file, once: a credit. `dest` is where the file must be, when afk chose it; a
 /// file the caller named (`--credits FILE`) is theirs.
 pub fn add_line(dest: Option<&Path>, p: &Path, l: &str) -> Result<(), String> {
-    match dest { Some(d) => made(d, p)?, None => if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; } }
+    match dest { Some(d) => made(d, p)?, None => { in_no_source(p)?; if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; } } }
     let t = std::fs::read_to_string(p).unwrap_or_default();
     if t.lines().any(|x| x == l) { return Ok(()); }
     let sep = if t.is_empty() || t.ends_with('\n') { "" } else { "\n" };
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p).map_err(|e| format!("{}: {e}", p.display()))?;
     f.write_all(format!("{sep}{l}\n").as_bytes()).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// Whether two paths are one file, through links and hard links.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+    #[cfg(unix)]
+    { use std::os::unix::fs::MetadataExt; if x.dev() == y.dev() && x.ino() == y.ino() { return true; } }
+    let _ = (x, y);
+    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// A path as it really is: absolute, each link on it that is there resolved, `.` and `..` taken as the system takes them.
+pub fn real(p: &Path) -> PathBuf {
+    let mut at = PathBuf::new();
+    for c in absolute(p).components() {
+        match c {
+            Component::ParentDir => { at.pop(); }
+            Component::CurDir => {}
+            c => { at.push(c); if let Ok(r) = std::fs::canonicalize(&at) { at = r; } }
+        }
+    }
+    at
+}
+
+/// Refuses a place to write that is at, under or above a source folder (`afk add`), or one of `more` (name and
+/// folder): the library is read only. Compared as real paths, through links.
+pub fn not_a_source(p: &Path, more: &[(String, PathBuf)]) -> Result<(), String> {
+    let d = real(p);
+    let all = crate::index::sources().into_iter().map(|s| (s.name, s.path)).chain(more.iter().cloned());
+    for (name, s) in all {
+        let s = real(&s);
+        let how = if d == s { "is" } else if d.starts_with(&s) { "is in" } else if s.starts_with(&d) { "holds" } else { continue };
+        return Err(format!("{}: {how} the source folder {name}; afk never writes to a source", p.display()));
+    }
+    Ok(())
+}
+
+/// The net under every write: a file is never put at or under a source folder, wherever DEST is.
+fn in_no_source(p: &Path) -> Result<(), String> {
+    let d = real(p);
+    match crate::index::sources().into_iter().find(|s| d.starts_with(real(&s.path))) {
+        Some(s) => Err(format!("{}: in the source folder {}; afk never writes to a source", p.display(), s.name)),
+        None => Ok(()),
+    }
 }
 
 /// DEST as the writers hold it: absolute, so a path under it is under it.
@@ -119,6 +166,10 @@ mod tests {
         add_line(Some(&d), &d.join("CREDITS.md"), "- b").unwrap();
         add_line(Some(&d), &d.join("CREDITS.md"), "- a").unwrap();
         assert_eq!(std::fs::read_to_string(d.join("CREDITS.md")).unwrap(), "- a\n- b\n");
+        // a file is never copied onto itself, with --force or without
+        assert!(copy(&d, &p, &p, true).is_err() && copy(&d, &d.join("a/../a/b.txt"), &p, true).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert_eq!(real(&d.join("a/new/../b.txt")), d.join("a/b.txt"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

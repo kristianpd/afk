@@ -242,6 +242,8 @@ fn run_far(rm: &remote::Remote, cmd: &str, raw: &[String], a: &Args, cx: &Ctx, o
             let mut opts = Vec::new();
             for k in serve::routes::GET_OPTS { if let Some(v) = a.get(k) { opts.push(if v.is_empty() { format!("--{k}") } else { format!("--{k}={v}") }); } }
             let dest = Path::new(dest);
+            dest::not_a_source(dest, &[])?;
+            if let Some(c) = a.get("credits") { dest::not_a_source(Path::new(c), &[])?; }
             remote::get(rm, ids, a.get("set"), a.get("for"), &opts, dest, a.on("force"), (&credits(a, dest), a.get("credits").is_none()), out)
         }
         "set" => { if let Some(k) = a.opts.keys().next() { return Err(away(k)); } remote::set(rm, &a.words, out) }
@@ -445,6 +447,8 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
                 }
             };
             let dest = Path::new(dest);
+            dest::not_a_source(dest, &[])?;
+            if let Some(c) = a.get("credits") { dest::not_a_source(Path::new(c), &[])?; }
             let all = side(a)?;
             let mut todo: Vec<Todo> = Vec::new();
             for w in ids { let r = ix.rec(named(a, &ix, w)?); todo.push((r.clone(), project::plain(&r.name), all)); }
@@ -819,6 +823,7 @@ fn pack_pictures(ix: &Index, r: &Rec) -> Option<String> {
 fn carry(a: &Args, out: &mut String) -> Result<(), String> {
     let to = migrate::to(a.get("to").ok_or("migrate needs --to godot, unity or gltf")?)?;
     let (src, dest) = (Path::new(&a.words[0]), Path::new(&a.words[1]));
+    dest::not_a_source(dest, &[(a.words[0].clone(), src.to_path_buf())])?;
     let (job, said) = migrate::migrate(src, dest, to, a.on("force"))?;
     dest::own(dest, &dest.join("migration.txt"), format!("{said}{}", job.told(usize::MAX, "\n  ")).as_bytes())?;
     out.push_str(&said);

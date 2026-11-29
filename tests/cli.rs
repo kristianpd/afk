@@ -242,6 +242,34 @@ fn get_copies_model_texture_and_credit() {
 
 #[cfg(unix)]
 #[test]
+fn a_get_never_writes_into_a_source() {
+    let b = Box_::new("into-source");
+    b.library();
+    let (tower, crate_id) = (b.id("guard tower"), b.id("crate"));
+    let fbx = b.dir.join("lib/models/fort-pack/FBX/SM_Bld_GuardTower_01.fbx");
+    let was = std::fs::read(&fbx).unwrap();
+    std::os::unix::fs::symlink(b.dir.join("lib/models"), b.dir.join("game/linked")).unwrap();
+    let lib = b.dir.join("lib");
+    let into = [lib.join("models/fort-pack/FBX"), lib.clone(), b.dir.clone(), b.dir.join("game/linked/fort-pack"), lib.join("models/new/../fort-pack/FBX")];
+    for d in &into {
+        for extra in [&[][..], &["--force"][..], &["--for", "godot", "--force"][..]] {
+            let mut args = vec!["get", tower.as_str(), d.to_str().unwrap()];
+            args.extend_from_slice(extra);
+            let (c, o) = b.afk(&args);
+            assert!(c == 2 && o.contains("never writes to a source"), "{d:?} {extra:?}: {o}");
+        }
+    }
+    let (c, o) = b.afk(&["get", &crate_id, "ok", "--credits", lib.join("CREDITS.md").to_str().unwrap()]);
+    assert!(c == 2 && o.contains("never writes to a source"), "{o}");
+    let (c, o) = b.afk(&["migrate", lib.join("models/fort-pack").to_str().unwrap(), lib.join("models/fort-pack/godot").to_str().unwrap(), "--to", "godot"]);
+    assert!(c == 2 && o.contains("never writes to a source"), "{o}");
+    assert_eq!(std::fs::read(&fbx).unwrap(), was, "the library's file is as it was");
+    assert!(!lib.join("models/fort-pack/FBX/CREDITS.md").exists() && !lib.join("models/fort-pack/FBX/.afk").exists() && !lib.join("CREDITS.md").exists() && !lib.join("models/fort-pack/godot").exists());
+    assert!(!b.dir.join("game/ok").exists(), "nothing written when one place is refused");
+}
+
+#[cfg(unix)]
+#[test]
 fn get_writes_under_dest_alone_and_a_retry_keeps_what_is_there() {
     use std::os::unix::fs::symlink;
     let b = Box_::new("dest");
@@ -873,7 +901,7 @@ fn a_unity_project_is_carried_to_godot() {
     std::fs::write(b.dir.join("out/Scenes/Yard.tscn"), "mine").unwrap();
     b.ok(&["migrate", "../u", "../out", "--to", "godot"]);
     assert_eq!(std::fs::read(b.dir.join("out/Scenes/Yard.tscn")).unwrap(), b"mine");
-    for (to, said) in [("../u/new/deep", "inside the project"), ("../out2", "already")] {
+    for (to, said) in [("../u/new/deep", "never writes to a source"), ("../out2", "already")] {
         let (c, o) = b.afk(&["migrate", "../u", to, "--to", if said == "already" { "unity" } else { "godot" }]);
         assert!(c != 0 && o.contains(said), "{o}");
     }
