@@ -992,8 +992,9 @@ pub const SORT: u32 = 128;
 /// How many of a posting's low bits say where the word stood.
 pub const BITS: u32 = 8;
 pub const PARTS: usize = 7;
-pub const MAGIC: &[u8; 8] = b"AFKIDX07";
-pub const ROW: usize = 40;
+pub const MAGIC: &[u8; 8] = b"AFKIDX08";
+/// A row: where its line starts in index.tsv (8 bytes), its size (3 floats), triangles, bits, design and line length.
+pub const ROW: usize = 36;
 
 /// Write index.tsv and index.bin.
 pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>) -> Result<usize, String> {
@@ -1109,7 +1110,7 @@ pub fn store(recs: &[Rec], folders: &[String], labels: &BTreeMap<String, String>
         tsv.extend(line.as_bytes());
         tsv.push(b'\n');
         for f in r.facts.size { rows.extend(f.to_le_bytes()); }
-        for u in [r.facts.tris, bits, d, line.len() as u32, r.variants] { rows.extend(u.to_le_bytes()); }
+        for u in [r.facts.tris, bits, d, line.len() as u32] { rows.extend(u.to_le_bytes()); }
     }
     ids.sort();
     was.sort();
