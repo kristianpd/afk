@@ -508,6 +508,37 @@ fn a_get_that_fails_part_way_notes_and_says_what_it_wrote() {
 }
 
 #[test]
+fn a_model_given_as_it_is_brings_what_it_needs() {
+    let b = Box_::new("companions");
+    let pic = fixture::png(8, 8, |x, _| [x as u8 * 30, 90, 60, 255]);
+    // an OBJ with its materials file and a picture that file names, in a folder beside it
+    b.put("lib/models/obj-pack/Hut.obj", b"mtllib Hut.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Wood\nf 1 2 3\n");
+    b.put("lib/models/obj-pack/Hut.mtl", b"newmtl Wood\nKd 1 1 1\nmap_Kd -s 1 1 1 maps/wood.png\nmap_Bump ../../escape.png\n");
+    b.put("lib/models/obj-pack/maps/wood.png", &pic);
+    // a rigged glTF whose mesh and picture are files of their own
+    let mut bin = Vec::new();
+    for v in [0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] { bin.extend(v.to_le_bytes()); }
+    b.put("lib/models/rig-pack/Imp.bin", &bin);
+    b.put("lib/models/rig-pack/imp.png", &pic);
+    b.put("lib/models/rig-pack/Imp.gltf", br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"Imp.bin","byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "images":[{"uri":"imp.png"}],"nodes":[{"mesh":0,"name":"Imp","skin":0,"children":[1]},{"name":"Bone"}],"skins":[{"joints":[1]}],"scenes":[{"nodes":[0]}]}"#);
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let hut = b.ok(&["find", "hut", "-k", "model"]).lines().nth(1).unwrap()[..8].to_string();
+    let imp = b.ok(&["find", "imp", "-k", "model"]).lines().nth(1).unwrap()[..8].to_string();
+    for engine in ["godot", "unity"] {
+        let o = b.ok(&["get", &hut, engine, "--for", engine]);
+        let d = b.dir.join("game").join(engine);
+        assert!(d.join("Hut.obj").is_file() && d.join("Hut.mtl").is_file() && d.join("maps/wood.png").is_file(), "{engine}: {o}");
+        assert!(o.contains("../../escape.png") && !b.dir.join("game/escape.png").exists(), "{engine}: a picture outside its folder is said and left: {o}");
+    }
+    let o = b.ok(&["get", &imp, "u", "--for", "unity"]);
+    let d = b.dir.join("game/u");
+    assert!(d.join("Imp.gltf").is_file() && d.join("Imp.bin").is_file() && d.join("imp.png").is_file(), "{o}");
+}
+
+#[test]
 fn get_follows_godot_paths() { godot_get("tscn", true); }
 #[test]
 fn get_follows_godot_paths_without_a_project_file() { godot_get("tscn-bare", false); }

@@ -415,7 +415,7 @@ impl Job {
             let t = format!("{at}.{ext}");
             self.copy(from, &t)?;
             self.exact.insert(format!("the {ext} as it is"));
-            for m in facts::gltf::beside(from) { let d = at.rsplit_once('/').map_or(String::new(), |x| format!("{}/", x.0)); let p = from.parent().unwrap_or(from).join(&m); if p.is_file() { self.copy(&p, &format!("{d}{m}"))?; } else { self.left.insert(format!("{m}: not found beside {}", from.display())); } }
+            self.companions(from, &t)?;
             if ext == "obj" { self.meta(&t, "ModelImporter:\n  serializedVersion: 22200\n  externalObjects: {}\n")?; }
             self.scaled(&t)?;
             return Ok(t);
@@ -424,6 +424,7 @@ impl Job {
         if self.to == To::Unity && s.rigged && matches!(ext.as_str(), "glb" | "gltf") {
             let t = format!("{at}.{ext}");
             self.asis(from, &t)?;
+            self.companions(from, &t)?;
             self.near.insert(format!("{t}: copied as it is to keep its skeleton; Unity reads it with its glTFast package"));
             return Ok(t);
         }
@@ -432,6 +433,24 @@ impl Job {
         self.made(&s, &at, &find)?;
         self.scaled(&at)?;
         Ok(at)
+    }
+    /// The files a model given as it is names beside it (a .gltf's buffers and pictures, an OBJ's materials file and
+    /// its pictures), each put in the same place beside `at`. A name that leads out of the model's folder, or is not
+    /// there, is said and left.
+    fn companions(&mut self, from: &Path, at: &str) -> Result<(), String> {
+        let ext = from.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        let names = if ext == "obj" { facts::media::obj_beside(from) } else { facts::gltf::beside(from) };
+        let d = at.rsplit_once('/').map_or(String::new(), |x| format!("{}/", x.0));
+        let src = from.parent().unwrap_or(from);
+        let shown = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        for m in names {
+            let plain = !m.is_empty() && !m.starts_with('/') && !m.contains(['\\', ':']) && m.split('/').all(|c| !c.is_empty() && c != "." && c != ".." && c.len() <= 255);
+            if !plain { self.left.insert(format!("{shown}: {m}, a file outside its folder, is not copied")); continue; }
+            let p = src.join(&m);
+            if p.is_file() { self.copy(&p, &format!("{d}{m}"))?; }
+            else { self.left.insert(format!("{shown}: {m} not found beside it")); }
+        }
+        Ok(())
     }
     /// glTF has no material files, so a material comes on a square.
     pub fn square(&mut self, m: &Mat, at: &str, find: &Find) -> Result<(), String> {
@@ -443,14 +462,16 @@ impl Job {
         self.near.insert("glTF has no material files: it comes on a square metre".into());
         self.write(at, &b)
     }
+    /// What was carried and approximated, at most 12 of each and how many more; every thing left behind.
     pub fn report(&self) -> String { self.told(12, "; ") }
     pub fn told(&self, most: usize, between: &str) -> String {
         let mut o = String::new();
         let nl = between.starts_with('\n');
         for (k, v) in [("carried over", &self.exact), ("approximated", &self.near), ("left behind", &self.left)] {
             if v.is_empty() { continue; }
+            let most = if k == "left behind" { usize::MAX } else { most };
             o += &format!("{k}:{}{}\n", if nl { between } else { " " }, v.iter().take(most).cloned().collect::<Vec<_>>().join(between));
-            if v.len() > most { o += &format!("  and {} more\n", v.len() - most); }
+            if v.len() > most { o += &format!("  and {} more {k}\n", v.len() - most); }
         }
         o
     }
@@ -624,6 +645,14 @@ mod tests {
     fn faces_that_meet_gently_are_smooth_and_a_box_stays_sharp() {
         let s = block();
         for (n, t) in normals(&s).iter().zip(&s.tris) { let f = unit(cross(t)); for c in n { for k in 0..3 { assert!((c[k] - f[k]).abs() < 1e-4, "{c:?} {f:?}"); } } }
+    }
+    #[test]
+    fn every_loss_is_said() {
+        let mut j = Job::new(To::Godot, Path::new("/nowhere"), false);
+        for i in 0..20 { j.left.insert(format!("thing {i:02}: left")); j.near.insert(format!("thing {i:02}: near")); }
+        let r = j.report();
+        assert!((0..20).all(|i| r.contains(&format!("thing {i:02}: left"))), "{r}");
+        assert!(r.contains("thing 11: near") && !r.contains("thing 12: near") && r.contains("and 8 more approximated"), "{r}");
     }
     #[test]
     fn masks_are_repacked_for_each_engine() {

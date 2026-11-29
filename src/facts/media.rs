@@ -92,6 +92,44 @@ pub fn obj(path: &Path) -> Result<Facts, String> {
     Ok(Facts { size: bb.size(1.0), tris, ..Default::default() })
 }
 
+/// The files an OBJ names, as it names them (untrusted): its materials files (`mtllib`), and the pictures each of
+/// those names (`map_Kd`, `bump`, `norm` and the like), from the OBJ's folder.
+pub fn obj_beside(path: &Path) -> Vec<String> {
+    let read = |p: &Path| std::fs::metadata(p).ok().filter(|m| m.is_file() && m.len() <= 64 << 20).and_then(|_| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+    // a name is the rest of the line, or its last word where options or several names come first
+    let named = |rest: &str, base: &Path| -> Vec<String> {
+        let rest = rest.trim().replace('\\', "/");
+        if rest.is_empty() { return vec![]; }
+        if base.join(&rest).is_file() { return vec![rest]; }
+        rest.split_ascii_whitespace().last().map(|w| vec![w.to_string()]).unwrap_or_default()
+    };
+    let Some(dir) = path.parent() else { return vec![] };
+    let Some(t) = read(path) else { return vec![] };
+    let mut out = Vec::new();
+    for l in t.lines().take(2_000_000) {
+        let l = l.trim_start();
+        let Some(rest) = l.strip_prefix("mtllib").filter(|r| r.starts_with([' ', '\t'])) else { continue };
+        let names = { let r = rest.trim().replace('\\', "/"); if dir.join(&r).is_file() { vec![r] } else { r.split_ascii_whitespace().map(String::from).collect() } };
+        for m in names {
+            out.push(m.clone());
+            let plain = !m.contains(':') && !m.contains("..") && !m.starts_with('/');
+            let Some(mt) = plain.then(|| read(&dir.join(&m))).flatten() else { continue };
+            let up = m.rsplit_once('/').map_or(String::new(), |x| format!("{}/", x.0));
+            for ml in mt.lines() {
+                let mut w = ml.trim_start().splitn(2, [' ', '\t']);
+                let (k, rest) = (w.next().unwrap_or("").to_ascii_lowercase(), w.next().unwrap_or(""));
+                if k.starts_with("map_") || matches!(k.as_str(), "bump" | "disp" | "decal" | "refl" | "norm") {
+                    for p in named(rest, &dir.join(&up)) { out.push(format!("{up}{p}")); }
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out.truncate(1000);
+    out
+}
+
 /// The triangles of an OBJ, a group an `o` or `g` line.
 pub fn obj_mesh(path: &Path) -> Result<Vec<(String, Vec<[[f64; 3]; 3]>)>, String> {
     let s = std::fs::read(path).map_err(|e| e.to_string())?;

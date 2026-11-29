@@ -71,12 +71,12 @@ fn split(b: &[u8]) -> Option<(Json, &[u8])> {
     let bin = b.get(20usize.checked_add(n)?.checked_add(8)?..).unwrap_or(&[]);
     Some((Json::parse(b.get(20..20 + n)?)?, bin))
 }
-/// The files a .gltf needs beside it.
+/// The files a .gltf names, its buffers and pictures, as it names them: untrusted (`data:` ones are inside it).
 pub fn beside(path: &Path) -> Vec<String> {
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf")) { return vec![]; }
+    if std::fs::metadata(path).map_or(true, |m| m.len() > 64 << 20) { return vec![]; }
     let Some(j) = std::fs::read(path).ok().and_then(|b| Json::parse(&b)) else { return vec![] };
-    let plain = |u: &&str| !u.contains(':') && !u.contains("..") && !u.starts_with('/') && !u.contains('\\');
-    let mut v: Vec<String> = ["buffers", "images"].iter().flat_map(|k| j.list(k)).filter_map(|x| x.get("uri")?.str()).filter(plain).map(String::from).collect();
+    let mut v: Vec<String> = ["buffers", "images"].iter().flat_map(|k| j.list(k)).filter_map(|x| x.get("uri")?.str()).filter(|u| !u.starts_with("data:")).map(String::from).take(1000).collect();
     v.sort();
     v.dedup();
     v
