@@ -835,6 +835,15 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
             let g = if to == To::Unity { get::unity(&from, dest, &cache, a.on("force")).map_err(e)? } else { get::get(ix, r, dest, Some(&ext), a.on("force"))? };
             job.exact.insert(format!("{}: its own files, as they are", r.name));
             for m in g.missing { job.left.insert(format!("{}: {m} not found in the pack", r.name)); }
+            if !g.code.is_empty() {
+                let (n, shown) = (g.code.len(), g.code.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
+                job.left.insert(format!("{}: {n} script{} ({shown}{}): afk carries no game logic; its script components show as missing", r.name, if n == 1 { "" } else { "s" }, if n > 3 { ", ..." } else { "" }));
+            }
+            if !g.lost.is_empty() {
+                let n: usize = g.lost.values().sum();
+                let by: Vec<String> = g.lost.iter().map(|(k, c)| format!("{c} {}", if *c == 1 || *k == "other" { k.to_string() } else { format!("{k}s") })).collect();
+                job.left.insert(format!("{}: {n} reference{} {}: {}", r.name, if n == 1 { "" } else { "s" }, if g.project { "found in neither the pack nor this project" } else { "not in the pack (DEST is in no Unity project to look in)" }, by.join(", ")));
+            }
             if g.rooted && get::in_project(dest).is_none() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is in a Godot project"); }
             job.wrote.extend(g.copied);
             job.kept.extend(g.kept);

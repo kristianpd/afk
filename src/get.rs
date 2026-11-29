@@ -2,12 +2,14 @@
 use crate::facts::{binary, godot};
 use crate::index::{sources, Rec};
 use crate::search::Index;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// `at` is where the asset's main file went, under the destination; `broke` says each file that could not be
-/// copied, the rest copied all the same.
-pub struct Got { pub at: PathBuf, pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub broke: Vec<String>, pub missing: Vec<String>, pub rooted: bool, pub credit: String }
+/// copied, the rest copied all the same. For a Unity file: `code`, the scripts it uses, which are not copied, and
+/// `lost`, how many of its references lead to no file, by what they are.
+#[derive(Default)]
+pub struct Got { pub at: PathBuf, pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub broke: Vec<String>, pub missing: Vec<String>, pub rooted: bool, pub credit: String, pub code: Vec<String>, pub lost: BTreeMap<&'static str, usize>, pub project: bool }
 
 pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) -> Result<Got, String> {
     let has = |p: &str, e: &str| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e));
@@ -66,7 +68,7 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
         let to = dest.join(rel);
         match crate::dest::copy(dest, &to, &from, force) { Ok(true) => copied.push(to), Ok(false) => kept.push(to), Err(e) => broke.push(e) }
     }
-    Ok(Got { at: main_at, copied, kept, broke, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main) })
+    Ok(Got { at: main_at, copied, kept, broke, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main), ..Default::default() })
 }
 /// Where DEST sits in a Godot project: DEST's path from the folder that holds project.godot ("" at its root).
 pub fn in_project(dest: &Path) -> Option<String> { place_in(dest, false) }
@@ -127,28 +129,85 @@ pub fn credit(r: &Rec, root: &Path, main: &str) -> String {
     let licence = std::fs::read_dir(&pack).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).find(|n| { let n = n.to_lowercase(); n.contains("licen") || n.contains("eula") || n == "pack.md" })).unwrap_or(None);
     format!("- {} from {}{}", r.name, r.pack, licence.map(|l| format!(" (see {} in the pack)", l)).unwrap_or_else(|| " (licence not found in the pack)".into()))
 }
-/// A Unity file and everything it points at by guid, each with its note, all byte for byte in their places.
+/// Files of code. A script without the ones it uses stops a Unity project compiling, so none is copied.
+fn code(p: &Path) -> bool { p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "cs" | "js" | "boo" | "asmdef" | "asmref" | "dll" | "rsp")) }
+/// What a reference in a Unity file is, by the name it is kept under.
+fn kind(key: &str) -> &'static str {
+    let k = key.trim().trim_start_matches("m_").to_ascii_lowercase();
+    match k.as_str() {
+        "script" => "script",
+        "shader" => "shader",
+        "texture" | "maintexture" => "picture",
+        "sprite" | "overridesprite" => "sprite",
+        "mesh" | "sharedmesh" => "mesh",
+        "material" | "materials" | "sharedmaterial" | "sharedmaterials" | "fontsharedmaterial" => "material",
+        "font" | "fontasset" | "fontdata" => "font",
+        "controller" | "avatar" => "animation",
+        "sourceprefab" | "correspondingsourceobject" | "prefabparentobject" => "prefab",
+        "audioclip" | "clip" => "sound",
+        _ => "other",
+    }
+}
+/// The Unity project a folder is in: the one above it with Assets and ProjectSettings.
+pub fn unity_project(dest: &Path) -> Option<PathBuf> {
+    let d = crate::dest::real(dest);
+    d.ancestors().take(32).find(|a| a.join("Assets").is_dir() && a.join("ProjectSettings").is_dir()).map(Path::to_path_buf)
+}
+/// The guids a Unity project's own files and packages have, from their notes.
+fn project_guids(top: &Path) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut todo: Vec<(PathBuf, u32)> = ["Assets", "Packages", "Library/PackageCache"].iter().map(|d| (top.join(d), 0)).collect();
+    let mut n = 0;
+    while let Some((d, deep)) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            n += 1;
+            if n > 400_000 { return out; }
+            if t.is_dir() { if deep < 24 { todo.push((e.path(), deep + 1)); } continue; }
+            if !t.is_file() || !e.file_name().to_string_lossy().ends_with(".meta") { continue; }
+            let mut head = [0u8; 256];
+            let Ok(k) = std::fs::File::open(e.path()).and_then(|mut f| std::io::Read::read(&mut f, &mut head)) else { continue };
+            let head = String::from_utf8_lossy(&head[..k]);
+            if let Some(g) = head.lines().find_map(|l| l.strip_prefix("guid:")).map(|g| g.trim().to_ascii_lowercase()).filter(|g| g.len() == 32) { out.insert(g); }
+        }
+    }
+    out
+}
+/// A Unity file and everything it points at by guid, each with its note, all byte for byte in their places. Scripts
+/// are not copied, nor what only they lead to.
 pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<Got, String> {
     let root = godot::unity_root(full).ok_or("no .meta file beside it")?;
     let guids = c.guids(full);
-    let (mut todo, mut seen, mut missing) = (vec![full.to_path_buf()], BTreeSet::new(), BTreeSet::new());
+    let (mut todo, mut seen, mut missing) = (vec![full.to_path_buf()], BTreeSet::new(), BTreeMap::new());
+    let mut scripts = BTreeSet::new();
     let meta = |p: &Path| { let mut s = p.as_os_str().to_owned(); s.push(".meta"); PathBuf::from(s) };
     let text = |p: &Path| p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "mat" | "prefab" | "unity" | "asset" | "controller" | "overridecontroller" | "anim" | "meta" | "shadergraph" | "shadersubgraph" | "playable" | "mask"));
     while let Some(p) = todo.pop() {
+        if code(&p) { scripts.insert(p.file_name().unwrap_or_default().to_string_lossy().into_owned()); continue; }
         if !seen.insert(p.clone()) { continue; }
         for f in [p.clone(), meta(&p)] {
             if !text(&f) || std::fs::metadata(&f).is_ok_and(|m| m.len() > 64 << 20) { continue; }
             let t = std::fs::read(&f).unwrap_or_default();
             let t = binary::said(&t).unwrap_or_else(|_| String::from_utf8_lossy(&t));
+            // the name a reference is kept under; one in a list is under the line before it
+            let mut key = String::new();
             for l in t.lines().filter(|l| !l.starts_with("guid:")) {
+                let t = l.trim_start();
+                if let Some((k, _)) = t.strip_prefix("- ").unwrap_or(t).split_once(':') { if !k.is_empty() && !k.contains(['{', ' ', '"']) { key = k.to_string(); } }
                 for g in l.match_indices("guid").filter_map(|(i, _)| { let g: String = l[i + 4..].trim_start_matches(['"', '\\', ':', ' ']).chars().take_while(|c| c.is_ascii_hexdigit()).collect(); (g.len() == 32).then_some(g) }) {
                     // Unity's own start with zeros
                     if g.starts_with("0000000000000000") { continue; }
-                    match guids.get(&g.to_ascii_lowercase()) { Some(q) => todo.push(q.clone()), None => { missing.insert(format!("guid {g}")); } }
+                    match guids.get(&g.to_ascii_lowercase()) { Some(q) => todo.push(q.clone()), None => { missing.entry(g.to_ascii_lowercase()).or_insert(kind(&key)); } }
                 }
             }
         }
     }
+    // what the project it goes into has is not missing
+    let project = unity_project(dest);
+    if let Some(top) = project.as_ref().filter(|_| !missing.is_empty()) { let have = project_guids(top); missing.retain(|g, _| !have.contains(g)); }
+    let mut lost = BTreeMap::new();
+    for k in missing.values() { *lost.entry(*k).or_default() += 1; }
     let (mut copied, mut kept, mut broke) = (Vec::new(), Vec::new(), Vec::new());
     for p in &seen { for f in [p.clone(), meta(p)] {
         let Ok(rel) = f.strip_prefix(&root) else { continue };
@@ -156,7 +215,7 @@ pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<
         let at = dest.join(rel);
         match crate::dest::copy(dest, &at, &f, force) { Ok(true) => copied.push(at), Ok(false) => kept.push(at), Err(e) => broke.push(e) }
     } }
-    Ok(Got { at: PathBuf::new(), copied, kept, broke, missing: missing.into_iter().collect(), rooted: false, credit: String::new() })
+    Ok(Got { copied, kept, broke, code: scripts.into_iter().collect(), lost, project: project.is_some(), ..Default::default() })
 }
 pub fn pack_dir(root: &Path, rel: &str, pack: &str) -> PathBuf {
     let mut d = root.to_path_buf();

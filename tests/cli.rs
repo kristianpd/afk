@@ -3658,3 +3658,34 @@ fn real_size_reaches_a_prefab_made_into_a_scene() {
     assert!(!read("got/Prefabs/Gadget.tscn").contains("transform"), "{o}");
     assert!(!line(id).contains("--real-size"), "{}", read(".afk/assets.tsv"));
 }
+
+/// A prefab handed to Unity as it is brings no scripts: one without the scripts it uses would stop the whole project
+/// compiling. They are said, with how many, and so are references found in neither the pack nor the project, by kind.
+#[test]
+fn a_prefab_for_unity_as_it_is_brings_no_scripts() {
+    let b = Box_::new("noscripts");
+    let put = |rel: &str, c: &[u8], g: &str| { b.put(&format!("lib/ui/menu-kit/Assets/{rel}"), c); b.put(&format!("lib/ui/menu-kit/Assets/{rel}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n").as_bytes()); };
+    let (spin, glow, ease, pic, ui) = ("51".repeat(16), "52".repeat(16), "53".repeat(16), "54".repeat(16), "fe".repeat(16));
+    put("Scripts/Spinner.cs", b"public class Spinner : UnityEngine.MonoBehaviour { void Update() { Ease.Step(); } }", &spin);
+    put("Scripts/Glow.cs", b"public class Glow : UnityEngine.MonoBehaviour {}", &glow);
+    put("Scripts/Ease.cs", b"public static class Ease { public static void Step() {} }", &ease);
+    put("Art/Button.png", &fixture::frame_png(16, 16, 3), &pic);
+    let prefab = format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: Menu_Button\n  m_IsActive: 1\n--- !u!224 &2\nRectTransform:\n  m_GameObject: {{fileID: 1}}\n  m_Father: {{fileID: 0}}\n--- !u!114 &3\nMonoBehaviour:\n  m_GameObject: {{fileID: 1}}\n  m_Script: {{fileID: 11500000, guid: {spin}, type: 3}}\n--- !u!114 &4\nMonoBehaviour:\n  m_GameObject: {{fileID: 1}}\n  m_Script: {{fileID: 11500000, guid: {glow}, type: 3}}\n--- !u!114 &5\nMonoBehaviour:\n  m_GameObject: {{fileID: 1}}\n  m_Script: {{fileID: 11500000, guid: {ui}, type: 3}}\n  m_Sprite: {{fileID: 21300000, guid: {pic}, type: 3}}\n  m_Material: {{fileID: 2100000, guid: {}, type: 2}}\n", "ab".repeat(16));
+    put("Prefabs/Menu_Button.prefab", prefab.as_bytes(), &"55".repeat(16));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let id = b.ok(&["find", "menu button"]).lines().nth(1).unwrap()[..8].to_string();
+    // into a Unity project
+    b.put("game/ProjectSettings/ProjectVersion.txt", b"m_EditorVersion: 6000.0.0f1\n");
+    b.put("game/Assets/Art/Mine.png.meta", format!("fileFormatVersion: 2\nguid: {ui}\n").as_bytes());
+    let o = b.ok(&["get", &id, "Assets/u", "--for", "unity"]);
+    let files: Vec<String> = walk(&b.dir.join("game/Assets/u")).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert!(files.contains(&"Menu_Button.prefab".to_string()) && files.contains(&"Button.png.meta".to_string()), "{files:?} {o}");
+    assert!(!files.iter().any(|f| f.contains(".cs")), "no script is copied: {files:?}");
+    assert!(o.contains("Menu_Button: 2 scripts (Glow.cs, Spinner.cs): afk carries no game logic; its script components show as missing"), "{o}");
+    assert!(o.contains("Menu_Button: 1 reference found in neither the pack nor this project: 1 material"), "{o}");
+    assert!(!o.contains("guid "), "{o}");
+    // out of one, what is missing is not looked for in it
+    let o = b.ok(&["get", &id, b.dir.join("out").to_str().unwrap(), "--for", "unity"]);
+    assert!(o.contains("Menu_Button: 2 references not in the pack (DEST is in no Unity project to look in): 1 material, 1 script"), "{o}");
+}
