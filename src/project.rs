@@ -6,19 +6,17 @@ use std::path::{Path, PathBuf};
 
 pub const REASONS: &[&str] = &["thing", "look", "size", "broken", "need"];
 
-/// The nearest `.afk` folder at or above here (the index folder itself does not count).
+/// The game's own `.afk` folder, at the game's root as the manifest has it (crate::manifest::root), if there is one.
 pub fn find() -> Option<PathBuf> {
-    let cwd = std::env::current_dir().ok()?;
-    let h = home();
-    cwd.ancestors().map(|a| a.join(".afk")).find(|p| p.is_dir() && *p != h)
+    let p = crate::manifest::root(&std::env::current_dir().ok()?).join(".afk");
+    (p.is_dir() && p != home()).then_some(p)
 }
-/// The project's folder, made at the root of the repository (or here) the first time something is noted.
+/// The game's folder, made at the game's root the first time something is noted.
 pub fn ensure(cx: &crate::ctx::Ctx) -> Result<PathBuf, String> {
     if let Some(p) = &cx.project { return Ok(p.clone()); }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let root = cwd.ancestors().find(|a| a.join(".git").exists()).unwrap_or(&cwd);
-    let p = root.join(".afk");
-    if p == home() { return Err("this folder is where the index lives; run this inside a game".into()); }
+    let p = crate::manifest::root(&cwd).join(".afk");
+    if p == home() || crate::dest::real(&p) == crate::dest::real(&home()) { return Err("this folder is where the index lives; run this inside a game".into()); }
     std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
     Ok(p)
 }

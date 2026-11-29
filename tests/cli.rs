@@ -278,8 +278,8 @@ fn a_get_that_fails_part_way_says_and_notes_what_it_wrote() {
         let (c, o) = b.afk(&[&["get", &tower, &shot, &crate_id, dest][..], extra].concat());
         let d = b.dir.join("game").join(dest);
         assert!(c == 2 && o.contains("not got rifle_shot_far: ") && o.contains("1 of 3 not got") && o.contains("SM_Bld_GuardTower_01.fbx") && o.contains("ICON_Skull"), "{dest}: {o}");
-        let m = std::fs::read_to_string(d.join(".afk/assets.tsv")).unwrap_or_default();
-        assert!(m.contains(&tower) && m.contains(&crate_id) && !m.contains(&shot), "{dest}: {m}{o}");
+        let m = std::fs::read_to_string(b.dir.join("game/.afk/assets.tsv")).unwrap_or_default();
+        assert!(m.contains(&format!("\t{dest}\t{dest}/")) && !m.contains(&shot), "{dest}: {m}{o}");
         let credits = std::fs::read_to_string(d.join("CREDITS.md")).unwrap_or_default();
         assert!(credits.contains("SM_Bld_GuardTower_01") && credits.contains("ICON_Skull") && !credits.contains("rifle"), "{dest}: {credits}");
         // again is safe: what is there is kept, the rest is said again
@@ -364,11 +364,18 @@ fn get_keeps_a_manifest_in_the_game_and_gets_it_again_for_another_engine() {
     assert!(b.dir.join("game/assets/props/SM_Prop_Crate_01.prefab").is_file() || b.dir.join("game/assets/props/SM_Prop_Crate_01.fbx").is_file(), "the good one in the same folder is got: {o}");
     assert!(!b.dir.join("outside").exists() && !b.dir.join("abs").exists());
     assert_ne!(b.afk(&["get", "--again", "--for", "unity", "--collider"]).0, 0);
-    // with no project above DEST, the manifest is DEST's
+    // with no project above DEST, the game is where its .afk is, else its git root, as for the game's log
     std::fs::remove_file(b.dir.join("game/project.godot")).unwrap();
     b.ok(&["get", &crate_id, "loose"]);
-    assert!(std::fs::read_to_string(b.dir.join("game/loose/.afk/assets.tsv")).unwrap().contains(&format!("{crate_id}\tmodel\tSM_Prop_Crate_01\tfort-pack\t-\t\tSM_Prop_Crate_01.prefab")));
-    assert_ne!(b.afk(&["get", "--again", "empty", "--for", "godot"]).0, 0, "nothing to get again");
+    assert!(std::fs::read_to_string(&m).unwrap().contains(&format!("{crate_id}\tmodel\tSM_Prop_Crate_01\tfort-pack\t-\tloose\tloose/SM_Prop_Crate_01.prefab")));
+    std::fs::remove_dir_all(b.dir.join("game/.afk")).unwrap();
+    b.ok(&["get", &crate_id, "loose/deeper", "--as", "fbx"]);
+    assert!(m.is_file() && !b.dir.join("game/loose/deeper/.afk").exists(), "the git root, not DEST");
+    b.ok(&["reject", &crate_id, "--why", "look"]);
+    assert!(b.dir.join("game/.afk/log.tsv").is_file(), "the game's log is in the same folder");
+    let (c, o) = b.afk(&["get", "--again", "loose", "--for", "gltf"]);
+    assert!(c == 0 && o.contains("again: 1 for gltf"), "found from any folder of the game: {o}");
+    assert_ne!(b.afk(&["get", "--again", b.dir.join("empty").to_str().unwrap(), "--for", "godot"]).0, 0, "nothing to get again");
 }
 
 #[test]
@@ -391,8 +398,8 @@ fn get_for_an_engine_shapes_what_it_is_asked_to_or_says_it_did_not() {
         let wav = std::fs::read(d.join("door_slam.wav")).unwrap();
         assert!(u16::from_le_bytes([wav[22], wav[23]]) == 1 && u32::from_le_bytes(wav[24..28].try_into().unwrap()) == 22050, "{engine}: {o}");
         assert!(o.contains("door_slam: made ") && o.contains("ICON_Heart: made cut to what is drawn"), "{o}");
-        let m = std::fs::read_to_string(d.join(".afk/assets.tsv")).unwrap();
-        let line = |id: &str| m.lines().find(|l| l.starts_with(id)).unwrap().split('\t').nth(7).unwrap().to_string();
+        let m = std::fs::read_to_string(b.dir.join("game/.afk/assets.tsv")).unwrap();
+        let line = |id: &str| m.lines().find(|l| l.starts_with(id) && l.contains(&format!("\t{engine}\t{engine}\t"))).unwrap().split('\t').nth(7).unwrap().to_string();
         assert!(line(&heart) == "--side=32" && line(&door) == "--mono --rate=22050", "each line notes what shaped it: {m}");
         assert!(std::fs::read_to_string(d.join("CREDITS.md")).unwrap().lines().any(|l| l.starts_with("- door_slam from noise-pack") && l.contains("(changed: ")), "{engine}");
     }
@@ -401,7 +408,7 @@ fn get_for_an_engine_shapes_what_it_is_asked_to_or_says_it_did_not() {
     assert!(std::fs::read(b.dir.join("game/t/Brick_Albedo.png")).unwrap_or_default().starts_with(b"\x89PNG") && o.contains("TGA to PNG"), "{o}");
     // what none of them can take is said to be left out and not noted; what cannot be done is an error
     let o = b.ok(&["get", &door, "s2", "--for", "godot", "--side", "32"]);
-    assert!(o.contains("--side: left out") && !std::fs::read_to_string(b.dir.join("game/s2/.afk/assets.tsv")).unwrap().contains("--side"), "{o}");
+    assert!(o.contains("--side: left out") && std::fs::read_to_string(b.dir.join("game/.afk/assets.tsv")).unwrap().lines().any(|l| l.starts_with(&door) && l.contains("\ts2\t") && !l.contains("--side")), "{o}");
     for bad in [&["--for", "unity", "--real-size"][..], &["--fit", "tight"], &["--limbs"]] {
         let (c, o) = b.afk(&[&["get", &door, "s3"][..], bad].concat());
         assert!(c == 2 && (o.contains("goes with") || o.contains("collider's")), "{bad:?}: {o}");

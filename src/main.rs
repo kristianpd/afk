@@ -140,10 +140,12 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --save NAME   keep the picks as a set: a role each, the same role again replaced
   afk set [NAME [ROLE=ID|ROLE=none|ROLE=...]]   the sets kept, one set role by role, or one changed (ROLE= takes it out)
   afk get --set NAME DEST   copy a set's things
-      every get adds a line an asset and engine to .afk/assets.tsv in the game (the folder above DEST with project.godot
-      or a Unity project, else DEST): id, kind, name, pack, engine, DEST, the files, the options, the day
+      every get adds a line an asset, engine and folder to .afk/assets.tsv at the game's root (above DEST, the folder with
+      project.godot or a Unity project, else one with a .afk, else the git root, else DEST; the game's log is kept
+      there too): id, kind, name, pack, engine, DEST, the files, the options, the day. Lines it cannot read are kept
   afk get --again [DIR] --for ENGINE [--into DEST]   what that manifest holds, got again for another engine, each
-      into the folder it went to (or DEST), with the options it was got with that the engine takes
+      into the folder it went to (or that folder under DEST), with the options it was got with that the engine takes;
+      a place outside the game or an id the library no longer has is said and passed over, and the rest are got
   afk want \"TEXT\"         note something no pack has
   afk log                 what this game rejected and wanted
 

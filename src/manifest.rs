@@ -1,6 +1,5 @@
 //! What `afk get` put in a game, kept in the game: `.afk/assets.tsv` at the game's root, a line an asset,
-//! engine and folder. The root is the folder above DEST that holds project.godot (as res:// paths are rewritten) or a Unity
-//! project's Assets and ProjectSettings, else DEST itself. `afk get --again` reads it to get the same things for
+//! engine and folder. The root is the game's (`root`), the same folder the game's log is kept in. `afk get --again` reads it to get the same things for
 //! another engine. Ids survive a re-index, so a line still names its asset after one.
 use std::path::{Path, PathBuf};
 
@@ -26,12 +25,18 @@ impl Line {
     }
 }
 
-/// The game's root for DEST: absolute, its links resolved as far as it exists.
+/// The game's root for a folder in it (DEST, or where afk runs), one rule for the manifest and the game's log: the
+/// nearest folder at or above it with a project file (project.godot, or a Unity project's Assets and ProjectSettings),
+/// else the nearest with a `.afk` of its own (afk's home is not one), else the nearest with `.git`, else the folder
+/// itself. Absolute, its links resolved as far as it exists.
 pub fn root(dest: &Path) -> PathBuf {
-    let d = crate::dest::absolute(dest);
-    // DEST may still be to be made: its nearest folder that is there says where it is
-    let there = d.ancestors().find(|a| a.is_dir()).and_then(|a| std::fs::canonicalize(a).ok().map(|c| c.join(d.strip_prefix(a).unwrap_or(Path::new(""))))).unwrap_or(d.clone());
-    there.ancestors().take(32).find(|a| a.join("project.godot").is_file() || (a.join("Assets").is_dir() && a.join("ProjectSettings").is_dir())).map(Path::to_path_buf).unwrap_or(there)
+    let there = crate::dest::real(dest);
+    let home = crate::dest::real(&crate::util::home());
+    let up = || there.ancestors().take(64);
+    up().find(|a| a.join("project.godot").is_file() || (a.join("Assets").is_dir() && a.join("ProjectSettings").is_dir()))
+        .or_else(|| up().find(|a| a.join(".afk").is_dir() && a.join(".afk") != home))
+        .or_else(|| up().find(|a| a.join(".git").exists()))
+        .map(Path::to_path_buf).unwrap_or(there.clone())
 }
 /// `p` from the root, `/` between folders; None when it is not under it.
 pub fn from_root(root: &Path, p: &Path) -> Option<String> {
