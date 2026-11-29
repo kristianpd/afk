@@ -121,6 +121,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --for godot --collider: a model with no collision shapes of its own gets NAME_body.tscn beside it, holding it and
           a still body of shapes fitted to it: place that one (--fit, --within, --max and --still as below)
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
+      these shape the files with --for too; one none of the assets can take is said to be left out, and the manifest
+          notes on each line only what shaped it
       --related   with its other states and its parts (the wreck, the open lid, the wheels)
   afk collider ID|FILE    fit simple collision shapes to a model, in metres, y up
       --fit loose|normal|tight   how close: 8%, 4% or 2% of its longest side
@@ -457,6 +459,7 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
                     for (k, v) in kin::each(&r.kin) { if k == "part of" || same::ALIKE.contains(&k) { continue; } for (id, _) in v { if let Some(n) = ix.by_id(id).first() { let o = ix.rec(*n); if !todo.iter().any(|t| t.0.id == o.id) { todo.push((o.clone(), project::plain(&o.name), all)); } } } }
                 }
             }
+            options_fit(a, &todo.iter().map(|t| t.0.kind.as_str()).collect::<Vec<_>>(), out)?;
             let mut got = Vec::new();
             if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, &mut got, out)?; }
             else {
@@ -517,34 +520,45 @@ fn get_ready(a: &Args, todo: &[Todo], dest: &Path, got_all: &mut Got, out: &mut 
     let mut keys = std::collections::HashSet::new();
     for (r, k, ..) in todo { if !keys.insert(k) { return Err(format!("two sprites would be called {k} ({}): get them into different folders", r.name)); } }
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    let list = dest.join("sprites.json");
-    let mut have: BTreeMap<String, String> = BTreeMap::new();
-    for l in std::fs::read_to_string(&list).unwrap_or_default().lines() {
-        if let Some((k, v)) = l.trim().trim_end_matches(',').strip_prefix('"').and_then(|l| l.split_once("\": ")) { have.insert(k.into(), v.into()); }
-    }
     let mut got: Vec<Result<String, String>> = todo.iter().map(|_| Err(String::new())).collect();
     util::par(todo, util::threads().min(8), |(r, k, s): &Todo| {
         let to = dest.join(format!("{k}.png"));
         if to.exists() && !a.on("force") { return Err(format!("already there {}", to.display())); }
         let go = || -> Result<String, String> {
-            let p = art::load(&picture(r).ok_or("no PNG of it")?)?;
-            let (p, f) = art::ready(&p, s.unwrap_or(8192)).ok_or("nothing is drawn in it")?;
-            if !dest::write(dest, &to, &art::encode(&p), a.on("force"))? { return Err(format!("already there {}", to.display())); }
-            Ok(format!("{{\"id\":\"{:08x}\",\"of\":{},\"px\":[{},{}],{}}}", r.id, json_str(&r.name), p.w, p.h, f.json()))
+            let (b, j) = sprite_ready(r, s.unwrap_or(8192))?;
+            if !dest::write(dest, &to, &b, a.on("force"))? { return Err(format!("already there {}", to.display())); }
+            Ok(j)
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())).map_err(|e| format!("{}: {e}", r.name))
     }, |i, g| got[i] = g);
-    let mut n = 0;
+    let (mut n, mut have) = (0, Vec::new());
     for ((r, k, ..), g) in todo.iter().zip(got) {
         match g {
-            Ok(j) => { have.insert(k.clone(), j); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; got_all.push((r.clone(), vec![dest.join(format!("{k}.png"))])); }
+            Ok(j) => { have.push((k.clone(), j)); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; got_all.push((r.clone(), vec![dest.join(format!("{k}.png"))])); }
             Err(e) => { let _ = writeln!(out, "{e}"); }
         }
     }
-    let t: Vec<String> = have.iter().map(|(k, v)| format!("\"{k}\": {v}")).collect();
-    dest::own(dest, &list, format!("{{\n{}\n}}\n", t.join(",\n")).as_bytes())?;
+    let list = sprite_list(dest, have)?;
     let _ = writeln!(out, "made {n} ready in {}; borders and what to tint: {}", dest.display(), list.display());
     Ok(())
+}
+/// sprites.json in DEST, with these sprites (name, what afk says of it) added to what it held.
+fn sprite_list(dest: &Path, add: Vec<(String, String)>) -> Result<PathBuf, String> {
+    let list = dest.join("sprites.json");
+    let mut have: BTreeMap<String, String> = BTreeMap::new();
+    for l in std::fs::read_to_string(&list).unwrap_or_default().lines() {
+        if let Some((k, v)) = l.trim().trim_end_matches(',').strip_prefix('"').and_then(|l| l.split_once("\": ")) { have.insert(k.into(), v.into()); }
+    }
+    have.extend(add);
+    let t: Vec<String> = have.iter().map(|(k, v)| format!("\"{k}\": {v}")).collect();
+    dest::own(dest, &list, format!("{{\n{}\n}}\n", t.join(",\n")).as_bytes())?;
+    Ok(list)
+}
+/// A sprite cut to what is drawn and made at most `side` pixels: its picture and what sprites.json says of it.
+fn sprite_ready(r: &Rec, side: usize) -> Result<(Vec<u8>, String), String> {
+    let p = art::load(&picture(r).ok_or("no PNG of it")?)?;
+    let (p, f) = art::ready(&p, side).ok_or("nothing is drawn in it")?;
+    Ok((art::encode(&p), format!("{{\"id\":\"{:08x}\",\"of\":{},\"px\":[{},{}],{}}}", r.id, json_str(&r.name), p.w, p.h, f.json())))
 }
 /// What a get put where: each asset and its files.
 type Got = Vec<(Rec, Vec<PathBuf>)>;
@@ -552,17 +566,38 @@ type Got = Vec<(Rec, Vec<PathBuf>)>;
 fn shaping(a: &Args) -> Vec<String> {
     serve::routes::GET_OPTS.iter().filter_map(|k| a.get(k).map(|v| if v.is_empty() { format!("--{k}") } else { format!("--{k}={v}") })).collect()
 }
+/// Whether the get option `k` shapes an asset of this kind.
+fn applies(k: &str, kind: &str) -> bool {
+    match k {
+        "collider" | "fit" | "within" | "max" | "still" | "limbs" | "real-size" => kind == "model",
+        "mono" | "rate" | "trim" | "level" => kind == "sound",
+        "side" => matches!(kind, "texture" | "ui"),
+        "flip-green" => kind == "texture",
+        _ => true,
+    }
+}
+/// The get options that go with no other, and those none of these assets can take: an error, or said to be left out.
+fn options_fit(a: &Args, kinds: &[&str], out: &mut String) -> Result<(), String> {
+    let godot = a.get("for").is_some_and(|e| e == "godot");
+    for k in ["fit", "within", "max", "still"] { if a.get(k).is_some() && !a.on("collider") { return Err(format!("--{k} goes with --collider")); } }
+    if a.on("limbs") && !a.on("collider") { return Err("--limbs is afk collider's: afk collider ID --limbs fits shapes bone by bone".into()); }
+    if a.on("real-size") && !godot { return Err("--real-size goes with --for godot: it is Godot's import settings".into()); }
+    for k in serve::routes::GET_OPTS.iter().filter(|k| a.get(k).is_some()) {
+        if !kinds.iter().any(|kind| applies(k, kind)) { let _ = writeln!(out, "--{k}: left out, none of these is a {}", match *k { "mono" | "rate" | "trim" | "level" => "sound", "side" => "texture or sprite", "flip-green" => "texture", _ => "model" }); }
+    }
+    Ok(())
+}
 fn engine_name(a: &Args) -> String { a.get("for").map(|e| if e == "glb" { "gltf" } else { e }).unwrap_or("-").to_string() }
 /// The game's manifest told what this get put where (crate::manifest). A server's get keeps it in DEST.
 fn noted(a: &Args, dest: &Path, got: &Got, out: &mut String) -> Result<(), String> {
     if got.is_empty() { return Ok(()); }
     let root = if a.on(serve::routes::IN_DEST) { std::fs::canonicalize(dest).map_err(|e| e.to_string())? } else { manifest::root(dest) };
-    let (opts, engine, date) = (shaping(a).join(" "), engine_name(a), manifest::today());
+    let (opts, engine, date) = (shaping(a), engine_name(a), manifest::today());
     let at = manifest::from_root(&root, dest).unwrap_or_default();
     let lines = got.iter().map(|(r, ps)| {
         let mut paths: Vec<String> = ps.iter().filter_map(|p| manifest::from_root(&root, p)).collect();
         paths.dedup();
-        manifest::Line { id: format!("{:08x}", r.id), kind: r.kind.clone(), name: r.name.clone(), pack: r.pack.clone(), engine: engine.clone(), dest: at.clone(), paths, options: opts.clone(), date: date.clone() }
+        manifest::Line { id: format!("{:08x}", r.id), kind: r.kind.clone(), name: r.name.clone(), pack: r.pack.clone(), engine: engine.clone(), dest: at.clone(), paths, options: opts.iter().filter(|o| applies(o.trim_start_matches('-').split('=').next().unwrap_or(""), &r.kind)).cloned().collect::<Vec<_>>().join(" "), date: date.clone() }
     }).collect();
     let p = manifest::add(&root, lines)?;
     let _ = writeln!(out, "manifest {}: {} {}", p.display(), got.len(), if got.len() == 1 { "line" } else { "lines" });
@@ -663,13 +698,16 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
     let cache = textures(ix, &recs, true);
     let mut job = convert::Job::new(to, dest, a.on("force"));
     let mut credits_of = Vec::new();
+    // what the shaping options did to each, and the sprites made ready
+    let (mut shaped, mut sprites): (Vec<(String, Vec<String>)>, Vec<(String, String)>) = (Vec::new(), Vec::new());
     // where each one's files start in what the job wrote and kept
     let mut marks = Vec::new();
     for (r, ..) in todo {
         marks.push((job.wrote.len(), job.kept.len()));
         let has = |e: &str| r.paths.iter().find(|p| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e)));
         let e = |x: String| format!("{}: {x}", r.name);
-        let pick = match (a.get("as"), r.kind.as_str()) {
+        // --as png of a texture with no PNG build is a PNG made of it, below
+        let pick = match (a.get("as").filter(|f| !(*f == "png" && r.kind == "texture" && has(f).is_none())), r.kind.as_str()) {
             (Some(f), _) => Some(has(f).ok_or(format!("{}: no {f} build; it has: {}", r.name, r.builds))?),
             (_, "model" | "scene" | "anim" | "vfx") => to.wants().iter().find_map(|x| has(x)),
             (_, "material") => has(to.surface()).or(has("tres")).or(has("mat")),
@@ -740,10 +778,27 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
                 let tags: Vec<&str> = r.facts.tags.split(' ').collect();
                 let role = if r.kind == "ui" { "sprite" } else if facts::look::role(&r.name) == Some("normal") || tags.first() == Some(&"normal") { "normal" } else if tags.contains(&"map") { "data" } else { "colour" };
                 job.textures = String::new();
-                job.texture(&convert::Src::File(from.clone()), role).map_err(e)?;
+                // a sprite made ready, or a texture made smaller, flipped or a PNG, as a get without --for makes it
+                let src = match (r.kind.as_str(), side(a)?) {
+                    ("ui", Some(px)) => {
+                        let (b, j) = sprite_ready(r, px).map_err(e)?;
+                        let k = project::plain(&r.name);
+                        sprites.push((k.clone(), j));
+                        shaped.push((r.name.clone(), vec![format!("cut to what is drawn, at most {px} px; its borders in sprites.json")]));
+                        convert::Src::Held(b, format!("{k}.png"))
+                    }
+                    _ => match remade(a, r)? {
+                        Some((b, n, said)) => { shaped.push((r.name.clone(), said)); convert::Src::Held(b, n) }
+                        None => convert::Src::File(from.clone()),
+                    },
+                };
+                job.texture(&src, role).map_err(e)?;
                 job.textures = "Textures".into();
             }
-            "sound" => job.sound(&from, &place).map_err(e)?,
+            "sound" => match remade(a, r)? {
+                Some((b, _, said)) => { job.sound_made(&b, &format!("{}.wav", place.rsplit_once('.').map_or(place.as_str(), |x| x.0))).map_err(e)?; shaped.push((r.name.clone(), said)); }
+                None => job.sound(&from, &place).map_err(e)?,
+            },
             "font" => job.asis(&from, &place).map_err(e)?,
             // an engine's own clip, read by no other
             "anim" => { job.left.insert(format!("{}: .{ext} clips are Unity's own animation and are not carried; export the take as FBX to carry it", r.name)); }
@@ -751,8 +806,13 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
         }
     }
     let at = |p: &Path| p.strip_prefix(&job.dest).map(|r| dest.join(r)).unwrap_or(p.to_path_buf());
+    if !sprites.is_empty() { let l = sprite_list(&job.dest, sprites)?; job.wrote.push(l); }
     for p in &job.wrote { let _ = writeln!(out, "wrote {}", at(p).display()); }
     for p in &job.kept { let _ = writeln!(out, "already there {}", at(p).display()); }
+    for (n, said) in &shaped {
+        let _ = writeln!(out, "{n}: made {}", if said.is_empty() { "as asked".into() } else { said.join(", ") });
+        if let Some(c) = credits_of.iter_mut().find(|c: &&mut String| c.starts_with(&format!("- {n} from "))) { *c = format!("{c} (changed: {})", said.join(", ")); }
+    }
     out.push_str(&job.report());
     let (wrote, kept): (Vec<PathBuf>, Vec<PathBuf>) = (job.wrote.iter().map(|p| at(p)).collect(), job.kept.iter().map(|p| at(p)).collect());
     if let Some(l) = get::rebase(dest, &wrote, &kept) { let _ = writeln!(out, "{l}"); }

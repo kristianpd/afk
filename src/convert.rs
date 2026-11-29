@@ -153,6 +153,11 @@ impl Job {
         if self.to != To::Gltf && !self.reads(at, "sound") { self.left.insert(format!("{at}: a kind of sound {:?} does not read", self.to)); }
         Ok(())
     }
+    /// A sound afk made, as `sound` puts one in place.
+    pub fn sound_made(&mut self, b: &[u8], at: &str) -> Result<(), String> {
+        self.write(at, b)?;
+        self.meta(at, "AudioImporter:\n  serializedVersion: 7\n")
+    }
     pub fn asis(&mut self, from: &Path, at: &str) -> Result<(), String> { self.copy(from, at)?; self.meta(at, "DefaultImporter:\n  externalObjects: {}\n") }
 
     /// Metal, roughness and occlusion as this engine wants them: as they are if they fit, else made into one picture.

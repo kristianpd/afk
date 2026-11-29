@@ -340,6 +340,43 @@ fn get_keeps_a_manifest_in_the_game_and_gets_it_again_for_another_engine() {
 }
 
 #[test]
+fn get_for_an_engine_shapes_what_it_is_asked_to_or_says_it_did_not() {
+    let b = Box_::new("shaped");
+    b.put("lib/ui/hud-pack/Icons/ICON_Heart.png", &fixture::png(64, 64, |x, y| if (8..56).contains(&x) && (8..56).contains(&y) { [200, 40, 40, 255] } else { [0; 4] }));
+    let st: Vec<i16> = (0..44100).map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16).collect();
+    b.put("lib/audio/noise-pack/door_slam.wav", &fixture::wav(44100, 2, &st));
+    b.put("lib/models/brick-pack/Textures/Brick_Albedo.tga", &fixture::tga(16, 16, |x, _| [x as u8 * 16, 90, 60, 255]));
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap(), "--name", "lib"]);
+    b.ok(&["index"]);
+    let heart = b.ok(&["find", "heart", "-k", "ui"]).lines().nth(1).unwrap()[..8].to_string();
+    let door = b.ok(&["find", "door slam", "-k", "sound"]).lines().nth(1).unwrap()[..8].to_string();
+    for engine in ["godot", "unity"] {
+        let o = b.ok(&["get", &heart, &door, engine, "--for", engine, "--side", "32", "--mono", "--rate", "22050"]);
+        let d = b.dir.join("game").join(engine);
+        let png = std::fs::read(d.join("ICON_Heart.png")).unwrap_or_default();
+        let (w, h) = (u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap()));
+        assert!(w <= 32 && h <= 32 && std::fs::read_to_string(d.join("sprites.json")).unwrap_or_default().contains(&heart), "{engine}: {w}x{h} {o}");
+        let wav = std::fs::read(d.join("door_slam.wav")).unwrap();
+        assert!(u16::from_le_bytes([wav[22], wav[23]]) == 1 && u32::from_le_bytes(wav[24..28].try_into().unwrap()) == 22050, "{engine}: {o}");
+        assert!(o.contains("door_slam: made ") && o.contains("ICON_Heart: made cut to what is drawn"), "{o}");
+        let m = std::fs::read_to_string(d.join(".afk/assets.tsv")).unwrap();
+        let line = |id: &str| m.lines().find(|l| l.starts_with(id)).unwrap().split('\t').nth(7).unwrap().to_string();
+        assert!(line(&heart) == "--side=32" && line(&door) == "--mono --rate=22050", "each line notes what shaped it: {m}");
+        assert!(std::fs::read_to_string(d.join("CREDITS.md")).unwrap().lines().any(|l| l.starts_with("- door_slam from noise-pack") && l.contains("(changed: ")), "{engine}");
+    }
+    let brick = b.ok(&["find", "brick", "-k", "texture"]).lines().nth(1).unwrap()[..8].to_string();
+    let o = b.ok(&["get", &brick, "t", "--for", "godot", "--as", "png"]);
+    assert!(std::fs::read(b.dir.join("game/t/Brick_Albedo.png")).unwrap_or_default().starts_with(b"\x89PNG") && o.contains("TGA to PNG"), "{o}");
+    // what none of them can take is said to be left out and not noted; what cannot be done is an error
+    let o = b.ok(&["get", &door, "s2", "--for", "godot", "--side", "32"]);
+    assert!(o.contains("--side: left out") && !std::fs::read_to_string(b.dir.join("game/s2/.afk/assets.tsv")).unwrap().contains("--side"), "{o}");
+    for bad in [&["--for", "unity", "--real-size"][..], &["--fit", "tight"], &["--limbs"]] {
+        let (c, o) = b.afk(&[&["get", &door, "s3"][..], bad].concat());
+        assert!(c == 2 && (o.contains("goes with") || o.contains("collider's")), "{bad:?}: {o}");
+    }
+}
+
+#[test]
 fn get_follows_godot_paths() { godot_get("tscn", true); }
 #[test]
 fn get_follows_godot_paths_without_a_project_file() { godot_get("tscn-bare", false); }
