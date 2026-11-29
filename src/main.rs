@@ -509,18 +509,26 @@ pub(crate) fn get_files(a: &Args, cx: &Ctx, out: &mut String, sent: &mut Vec<Pat
         if a.on("collider") { return Err("--collider goes with --for godot".into()); }
         let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && r.kind == "ui");
         for (r, ..) in plain {
-            match get_one(a, &ix, &r, dest, out) { Ok((wrote, kept)) => got.took.push(Took { r, wrote, kept, undone: vec![] }), Err(e) => failed.push(if e.starts_with(&format!("{}: ", r.name)) { e } else { format!("{}: {e}", r.name) }) }
+            let name = |e: String| if e.starts_with(&format!("{}: ", r.name)) { e } else { format!("{}: {e}", r.name) };
+            match get_one(a, &ix, &r, dest, out) {
+                // what it wrote before a file failed is noted all the same
+                Ok((wrote, kept, broke)) => {
+                    if !broke.is_empty() { failed.push(name(broke.join("; "))); }
+                    if !wrote.is_empty() || !kept.is_empty() { got.took.push(Took { r, wrote, kept, undone: vec![] }); }
+                }
+                Err(e) => failed.push(name(e)),
+            }
         }
-        if !ready.is_empty() { get_ready(a, &ready, dest, &mut got, out)?; }
+        if !ready.is_empty() { get_ready(a, &ready, dest, &mut got, &mut failed, out); }
     }
     // what was got is noted even when some of it failed: getting it again is safe
     noted(a, dest, &got, out)?;
     sent.extend(got.took.iter().flat_map(|t| t.wrote.iter().cloned()).chain(got.own.iter().cloned()));
-    if !failed.is_empty() && got.took.is_empty() { return Err(failed.join("\n")); }
-    if !failed.is_empty() {
-        for f in &failed { let _ = writeln!(out, "not got {f}"); }
-        return Err(format!("{} of {n} not got, said above; the rest are in place, and running it again is safe", failed.len()));
-    }
+    if !failed.is_empty() && got.took.is_empty() && got.errs.is_empty() { return Err(failed.join("\n")); }
+    for f in &failed { let _ = writeln!(out, "not got {f}"); }
+    for e in &got.errs { let _ = writeln!(out, "{e}"); }
+    if !failed.is_empty() { return Err(format!("{} of {n} not got, said above; the rest are in place, and running it again is safe", failed.len())); }
+    if !got.errs.is_empty() { return Err("what was got is in place and noted; the rest is said above, and running it again is safe".into()); }
     Ok(())
 }
 /// index.bin and the pack list made again from index.tsv, with the labels as they are now.
@@ -536,32 +544,40 @@ fn side(a: &Args) -> Result<Option<usize>, String> { a.get("side").map(pixels).t
 /// An asset, the name it goes by, and the longest side it is made ready at.
 type Todo = (Rec, String, Option<usize>);
 /// Sprites cut to what is drawn and made smaller, with sprites.json to say what each can be used as.
-fn get_ready(a: &Args, todo: &[Todo], dest: &Path, got_all: &mut Got, out: &mut String) -> Result<(), String> {
+/// One that cannot be made is a failure; one already there is kept.
+fn get_ready(a: &Args, todo: &[Todo], dest: &Path, got_all: &mut Got, failed: &mut Vec<String>, out: &mut String) {
     let mut keys = std::collections::HashSet::new();
-    for (r, k, ..) in todo { if !keys.insert(k) { return Err(format!("two sprites would be called {k} ({}): get them into different folders", r.name)); } }
-    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    let mut got: Vec<Result<String, String>> = todo.iter().map(|_| Err(String::new())).collect();
+    for (r, k, ..) in todo { if !keys.insert(k) { failed.push(format!("{}: two sprites would be called {k}: get them into different folders", r.name)); return; } }
+    // what sprites.json says of each one made; None for one that was there
+    let mut got: Vec<Result<Option<String>, String>> = todo.iter().map(|_| Err(String::new())).collect();
     util::par(todo, util::threads().min(8), |(r, k, s): &Todo| {
         let to = dest.join(format!("{k}.png"));
-        if to.exists() && !a.on("force") { return Err(format!("already there {}", to.display())); }
-        let go = || -> Result<String, String> {
+        if to.exists() && !a.on("force") { return Ok(None); }
+        let go = || -> Result<Option<String>, String> {
             let (b, j) = sprite_ready(r, s.unwrap_or(8192))?;
-            if !dest::write(dest, &to, &b, a.on("force"))? { return Err(format!("already there {}", to.display())); }
-            Ok(j)
+            Ok(dest::write(dest, &to, &b, a.on("force"))?.then_some(j))
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())).map_err(|e| format!("{}: {e}", r.name))
     }, |i, g| got[i] = g);
     let (mut n, mut have) = (0, Vec::new());
     for ((r, k, ..), g) in todo.iter().zip(got) {
+        let to = dest.join(format!("{k}.png"));
         match g {
-            Ok(j) => { have.push((k.clone(), j)); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; got_all.took.push(Took { r: r.clone(), wrote: vec![dest.join(format!("{k}.png"))], kept: vec![], undone: vec![] }); }
-            Err(e) => { let _ = writeln!(out, "{e}"); }
+            Ok(Some(j)) => {
+                have.push((k.clone(), j));
+                n += 1;
+                got_all.took.push(Took { r: r.clone(), wrote: vec![to], kept: vec![], undone: vec![] });
+                if let Err(e) = credit(a, dest, &format!("- {} from {}", r.name, r.pack)) { got_all.errs.push(format!("credits: {e}")); }
+            }
+            Ok(None) => { let _ = writeln!(out, "already there {}", to.display()); got_all.took.push(Took { r: r.clone(), wrote: vec![], kept: vec![to], undone: vec![] }); }
+            Err(e) => failed.push(e),
         }
     }
-    let list = sprite_list(dest, have)?;
-    got_all.own.push(list.clone());
-    let _ = writeln!(out, "made {n} ready in {}; borders and what to tint: {}", dest.display(), list.display());
-    Ok(())
+    if have.is_empty() { return; }
+    match sprite_list(dest, have) {
+        Ok(list) => { let _ = writeln!(out, "made {n} ready in {}; borders and what to tint: {}", dest.display(), list.display()); got_all.own.push(list); }
+        Err(e) => got_all.errs.push(format!("sprites.json: {e}")),
+    }
 }
 /// sprites.json in DEST, with these sprites (name, what afk says of it) added to what it held.
 fn sprite_list(dest: &Path, add: Vec<(String, String)>) -> Result<PathBuf, String> {
@@ -584,9 +600,10 @@ fn sprite_ready(r: &Rec, side: usize) -> Result<(Vec<u8>, String), String> {
 /// What a get did for one asset: the files it wrote, those it found there and kept, and the options that would
 /// shape it that its path did not do. What shaped it is noted only when it wrote something.
 struct Took { r: Rec, wrote: Vec<PathBuf>, kept: Vec<PathBuf>, undone: Vec<&'static str> }
-/// What a get did: each asset got, and afk's own lists it wrote besides (sprites.json).
+/// What a get did: each asset got, afk's own lists it wrote besides (sprites.json), and what failed that was no
+/// one asset's (a credit, a list).
 #[derive(Default)]
-struct Got { took: Vec<Took>, own: Vec<PathBuf> }
+struct Got { took: Vec<Took>, own: Vec<PathBuf>, errs: Vec<String> }
 /// The options of a get that shaped its files, as the command line takes them.
 fn shaping(a: &Args) -> Vec<String> {
     serve::routes::GET_OPTS.iter().filter_map(|k| a.get(k).map(|v| if v.is_empty() { format!("--{k}") } else { format!("--{k}={v}") })).collect()
@@ -726,15 +743,16 @@ fn remade(a: &Args, r: &Rec) -> Result<Option<(Vec<u8>, String, Vec<String>)>, S
     }
     Ok(None)
 }
-/// An asset as it is, or changed on the way: the files written, and those kept.
-fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+/// An asset as it is, or changed on the way: the files written, those kept, and what failed after the first was
+/// written.
+fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Result<(Vec<PathBuf>, Vec<PathBuf>, Vec<String>), String> {
     if let Some((b, name, said)) = remade(a, r)? {
         let to = dest.join(project::file(&name));
-        if !dest::write(dest, &to, &b, a.on("force"))? { let _ = writeln!(out, "already there {}", to.display()); return Ok((vec![], vec![to])); }
+        if !dest::write(dest, &to, &b, a.on("force"))? { let _ = writeln!(out, "already there {}", to.display()); return Ok((vec![], vec![to], vec![])); }
         let _ = writeln!(out, "made {}{}", to.display(), if said.is_empty() { String::new() } else { format!("  ({})", said.join(", ")) });
         let c = format!("- {} from {} (changed: {})", r.name, r.pack, said.join(", "));
-        credit(a, dest, &c)?;
-        return Ok((vec![to], vec![]));
+        let broke = credit(a, dest, &c).err().map(|e| format!("credits: {e}")).into_iter().collect();
+        return Ok((vec![to], vec![], broke));
     }
     let g = get::get(ix, r, dest, a.get("as"), a.on("force"))?;
     for p in &g.copied { let _ = writeln!(out, "copied {}", p.display()); }
@@ -744,9 +762,10 @@ fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Resu
     if g.rooted && get::in_project(dest).is_none() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is in a Godot project"); }
     if let Some(l) = get::rebase(dest, &g.copied, &g.kept) { let _ = writeln!(out, "{l}"); }
     for (f, n) in [("x100?", "100"), ("x0.01?", "0.01")] { if r.has(f) { let _ = writeln!(out, "likely saved at the wrong scale: import it scaled by {n}"); } }
-    credit(a, dest, &g.credit)?;
-    let _ = writeln!(out, "credit {}: {}", credits(a, dest).display(), g.credit);
-    Ok((g.copied, g.kept))
+    let mut broke = g.broke;
+    if g.copied.is_empty() && g.kept.is_empty() { return Err(broke.join("; ")); }
+    match credit(a, dest, &g.credit) { Ok(()) => { let _ = writeln!(out, "credit {}: {}", credits(a, dest).display(), g.credit); } Err(e) => broke.push(format!("credits: {e}")) }
+    Ok((g.copied, g.kept, broke))
 }
 /// Copies made ready for an engine.
 fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, got: &mut Got, failed: &mut Vec<String>, out: &mut String) -> Result<(), String> {
@@ -811,6 +830,7 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
             if g.rooted && get::in_project(dest).is_none() { let _ = writeln!(out, "its paths start at res://, so they only resolve when DEST is in a Godot project"); }
             job.wrote.extend(g.copied);
             job.kept.extend(g.kept);
+            if !g.broke.is_empty() { return Err(g.broke.join("; ")); }
             if fits { collided(a, want, &mut job, r, &from, &g.at.to_string_lossy().replace('\\', "/"), 1.0, &cache, out)?; }
             return Ok(());
         }
@@ -879,13 +899,16 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
         })();
         undid.push(undone);
         if let Err(x) = res {
-            credits_of.truncate(credited);
+            // one that wrote something before it failed is credited, and noted below
+            if job.wrote.len() == marks[i].0 { credits_of.truncate(credited); }
             failed_at.push(i);
             failed.push(if x.starts_with(&format!("{}: ", r.name)) { x } else { format!("{}: {x}", r.name) });
         }
     }
     let at = |p: &Path| p.strip_prefix(&job.dest).map(|r| dest.join(r)).unwrap_or(p.to_path_buf());
-    if !sprites.is_empty() { let l = sprite_list(&job.dest, sprites)?; let _ = writeln!(out, "wrote {}", at(&l).display()); got.own.push(at(&l)); }
+    if !sprites.is_empty() {
+        match sprite_list(&job.dest, sprites) { Ok(l) => { let _ = writeln!(out, "wrote {}", at(&l).display()); got.own.push(at(&l)); } Err(e) => got.errs.push(format!("sprites.json: {e}")) }
+    }
     for p in &job.wrote { let _ = writeln!(out, "wrote {}", at(p).display()); }
     for p in &job.kept { let _ = writeln!(out, "already there {}", at(p).display()); }
     for (n, said) in &shaped {
@@ -895,16 +918,20 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
     out.push_str(&job.report());
     let (wrote, kept): (Vec<PathBuf>, Vec<PathBuf>) = (job.wrote.iter().map(|p| at(p)).collect(), job.kept.iter().map(|p| at(p)).collect());
     if let Some(l) = get::rebase(dest, &wrote, &kept) { let _ = writeln!(out, "{l}"); }
-    for c in &credits_of { credit(a, dest, c)?; }
-    let _ = writeln!(out, "credit {}", credits(a, dest).display());
     marks.push((job.wrote.len(), job.kept.len()));
-    for (i, (r, ..)) in todo.iter().enumerate().filter(|(i, _)| !failed_at.contains(i)) {
+    // each one with files in place is noted, also one that failed after writing some
+    for (i, (r, ..)) in todo.iter().enumerate() {
         let ((w0, k0), (w1, k1)) = (marks[i], marks[i + 1]);
+        if failed_at.contains(&i) && w0 == w1 && k0 == k1 { continue; }
         let (wrote, kept): (Vec<PathBuf>, Vec<PathBuf>) = (job.wrote[w0..w1].iter().map(|p| at(p)).collect(), job.kept[k0..k1].iter().map(|p| at(p)).collect());
         let mut undone = undid[i].clone();
         // collision shapes are done where a body was made
         if collide && !wrote.iter().chain(&kept).any(|p| p.to_string_lossy().ends_with("_body.tscn")) { undone.extend(["collider", "fit", "within", "max", "still"]); }
         got.took.push(Took { r: r.clone(), wrote, kept, undone });
+    }
+    match credits_of.iter().try_for_each(|c| credit(a, dest, c)) {
+        Ok(()) => { let _ = writeln!(out, "credit {}", credits(a, dest).display()); }
+        Err(e) => got.errs.push(format!("credits: {e}")),
     }
     Ok(())
 }

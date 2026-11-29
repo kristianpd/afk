@@ -481,6 +481,33 @@ fn the_manifest_notes_the_shaping_that_was_done_and_no_other() {
 }
 
 #[test]
+fn a_get_that_fails_part_way_notes_and_says_what_it_wrote() {
+    let b = Box_::new("partway");
+    b.library();
+    b.put("lib/ui/hud-pack/Icons/ICON_Blank.png", &fixture::png(16, 16, |_, _| [0; 4]));
+    b.ok(&["index"]);
+    let (crate_id, tower) = (b.id("crate"), b.id("guard tower"));
+    let m = b.dir.join("game/.afk/assets.tsv");
+    let noted = |id: &str, dest: &str| std::fs::read_to_string(&m).unwrap_or_default().lines().any(|l| l.starts_with(id) && l.contains(&format!("\t{dest}\t")));
+    // a picture it needs cannot be put where it goes: the model it did copy is said, noted and credited
+    std::fs::create_dir_all(b.dir.join("game/a/atlas.png")).unwrap();
+    let (c, o) = b.afk(&["get", &crate_id, "a", "--as", "fbx"]);
+    assert!(c == 2 && o.contains("copied a/SM_Prop_Crate_01.fbx") && noted(&crate_id, "a") && b.dir.join("game/a/CREDITS.md").is_file(), "{c} {o}");
+    // the credits cannot be written: what was got is still noted, and the get fails
+    b.put("game/afile", b"x");
+    let (c, o) = b.afk(&["get", &tower, "t", "--for", "godot", "--credits", b.dir.join("game/afile/CREDITS.md").to_str().unwrap()]);
+    assert!(c == 2 && noted(&tower, "t"), "{c} {o}");
+    // a file an engine's copy needs cannot be written: what was written is noted
+    std::fs::create_dir_all(b.dir.join("game/u/SM_Bld_GuardTower_01_body.tscn")).unwrap();
+    let (c, o) = b.afk(&["get", &tower, "u", "--for", "godot", "--collider"]);
+    assert!(c == 2 && o.contains("wrote u/SM_Bld_GuardTower_01.fbx") && noted(&tower, "u"), "{c} {o}");
+    // a sprite that cannot be made ready is a failure, not a get that made none
+    let blank = b.ok(&["find", "blank", "-k", "ui"]).lines().nth(1).unwrap()[..8].to_string();
+    let (c, o) = b.afk(&["get", &blank, "s", "--side", "32"]);
+    assert!(c == 2 && o.contains("nothing is drawn"), "{c} {o}");
+}
+
+#[test]
 fn get_follows_godot_paths() { godot_get("tscn", true); }
 #[test]
 fn get_follows_godot_paths_without_a_project_file() { godot_get("tscn-bare", false); }
@@ -829,7 +856,7 @@ fn sheets_show_sprites_and_get_makes_them_ready() {
     let png = std::fs::read(b.dir.join("game/ready/SPR_Frame_Steel.png")).unwrap();
     assert_eq!(&png[16..26], &[0, 0, 0, 32, 0, 0, 0, 16, 8, 6], "32 by 16, still see-through");
     let o = b.ok(&["get", &steel, &rust, "ready", "--side", "32"]);
-    assert!(o.contains("already there") && o.contains("made 0"), "{o}");
+    assert!(o.contains("already there ready/SPR_Frame_Steel.png") && !o.contains("made "), "{o}");
     b.ok(&["get", &zebra, "ready", "--side", "16"]);
     let j = std::fs::read_to_string(b.dir.join("game/ready/sprites.json")).unwrap();
     assert!(j.matches("\"id\"").count() == 3, "what was there is kept: {j}");

@@ -213,17 +213,18 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts
     if a.status != 200 { return Err(format!("{}: {}", r.url, a.said())); }
     if !a.kind.starts_with("application/x-tar") { return Err(format!("{}: an answer that is not a tar", r.url)); }
     std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let (done, aside) = crate::tar::unpack(&a.body, dest, force, MOST_ANSWER as u64, &|p| p == "CREDITS.md" || p == SPRITES || p.starts_with(".afk/"))?;
+    let (done, aside, broke) = crate::tar::unpack(&a.body, dest, force, MOST_ANSWER as u64, &|p| p == "CREDITS.md" || p == SPRITES || p.starts_with(".afk/"))?;
     let mut kept = 0;
     for (p, wrote) in &done {
         let _ = writeln!(out, "{} {}", if !*wrote { "already there" } else if engine.is_some() { "wrote" } else { "copied" }, p.display());
         kept += usize::from(!wrote);
     }
+    // what went wrong once files were written: said at the end, after what was written is noted
+    let mut wrong: Vec<String> = broke.into_iter().collect();
     // the sprite list the server made of DEST's and this get's sprites, afk's own to replace
-    if let Some((_, b)) = aside.iter().find(|x| x.0 == SPRITES) {
+    if let Some((_, b)) = aside.iter().find(|x| x.0 == SPRITES).filter(|_| wrong.is_empty()) {
         let p = dest.join(SPRITES);
-        crate::dest::own(dest, &p, b)?;
-        let _ = writeln!(out, "wrote {}", p.display());
+        match crate::dest::own(dest, &p, b) { Ok(()) => { let _ = writeln!(out, "wrote {}", p.display()); } Err(e) => wrong.push(e) }
     }
     if kept > 0 { out.push_str("--force writes over what is there\n"); }
     let here = format!("{}/", dest.display().to_string().trim_end_matches('/'));
@@ -233,25 +234,34 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts
         for l in text(b).lines() { let _ = writeln!(out, "{}", l.chars().filter(|c| !c.is_control()).collect::<String>().replace("DEST/", &here)); }
     }
     // the server's manifest, its paths from DEST, made this game's
+    let mut named: Vec<String> = Vec::new();
     if let Some((_, b)) = aside.iter().find(|x| x.0 == crate::manifest::FILE) {
         let root = crate::manifest::root(dest);
         let at = crate::manifest::from_root(&root, dest).unwrap_or_default();
+        // a file not written here, as the unpacking stopped, is not noted, nor an asset none of whose files is here
+        let short = !wrong.is_empty();
         let lines: Vec<crate::manifest::Line> = text(b).lines().filter_map(crate::manifest::Line::parse).map(|mut l| {
-            l.paths = l.paths.iter().filter(|p| !p.split('/').any(|c| c == ".." || c.is_empty())).filter_map(|p| crate::manifest::from_root(&root, &dest.join(p))).collect();
+            l.paths = l.paths.iter().filter(|p| !p.split('/').any(|c| c == ".." || c.is_empty())).filter(|p| !short || dest.join(p).is_file()).filter_map(|p| crate::manifest::from_root(&root, &dest.join(p))).collect();
             l.dest = at.clone();
             l.date = crate::manifest::today();
             l
-        }).collect();
+        }).filter(|l| !short || !l.paths.is_empty()).collect();
+        named = lines.iter().map(|l| format!("- {} from ", l.name)).collect();
         // one whose files were all kept here keeps the options its line had, as a get here does
         let written: std::collections::HashSet<&Path> = done.iter().filter(|d| d.1).map(|d| d.0.as_path()).collect();
         let same: Vec<String> = text(b).lines().filter_map(crate::manifest::Line::parse).filter(|l| !l.paths.iter().any(|p| written.contains(dest.join(p).as_path()))).map(|l| l.id).collect();
-        if !lines.is_empty() { let p = crate::manifest::add(&root, lines.clone(), &same)?; let _ = writeln!(out, "manifest {}: {} {}", p.display(), lines.len(), if lines.len() == 1 { "line" } else { "lines" }); }
+        if !lines.is_empty() {
+            match crate::manifest::add(&root, lines.clone(), &same) { Ok(p) => { let _ = writeln!(out, "manifest {}: {} {}", p.display(), lines.len(), if lines.len() == 1 { "line" } else { "lines" }); } Err(e) => wrong.push(e) }
+        }
     }
     if let Some((_, b)) = aside.iter().find(|x| x.0 == "CREDITS.md") {
-        for l in text(b).lines().filter(|l| l.starts_with("- ")) { crate::dest::add_line(credits.1.then_some(dest), credits.0, &l.chars().filter(|c| !c.is_control()).collect::<String>())?; }
-        let _ = writeln!(out, "credit {}", credits.0.display());
+        // what is here is credited
+        let here = |l: &&str| wrong.is_empty() || named.iter().any(|n| l.starts_with(n.as_str()));
+        let r = text(b).lines().filter(|l| l.starts_with("- ")).filter(here).try_for_each(|l| crate::dest::add_line(credits.1.then_some(dest), credits.0, &l.chars().filter(|c| !c.is_control()).collect::<String>()));
+        match r { Ok(()) => { let _ = writeln!(out, "credit {}", credits.0.display()); } Err(e) => wrong.push(format!("credits: {e}")) }
     }
-    if let Some((_, b)) = aside.iter().find(|x| x.0 == crate::serve::routes::FAILED) { return Err(text(b).chars().filter(|c| !c.is_control()).collect()); }
+    if let Some((_, b)) = aside.iter().find(|x| x.0 == crate::serve::routes::FAILED) { wrong.insert(0, text(b).chars().filter(|c| !c.is_control()).collect()); }
+    if !wrong.is_empty() { return Err(format!("{}\nwhat was written is noted; running it again is safe", wrong.join("\n"))); }
     Ok(0)
 }
 

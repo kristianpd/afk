@@ -163,8 +163,10 @@ fn scan(tar: &[u8], most: u64) -> Result<Vec<Item>, String> {
 /// Writes each regular file of an untrusted tar under `dest`, as every write of `get` goes (crate::dest); says
 /// for each whether it was written or kept (already there, no `force`). The whole archive is checked first, so a
 /// bad one writes nothing. `most` bounds the bytes of all files together. A file `aside` takes is not written but
-/// handed back with its bytes.
-pub fn unpack(tar: &[u8], dest: &Path, force: bool, most: u64, aside: &dyn Fn(&str) -> bool) -> Result<(Vec<(PathBuf, bool)>, Vec<(String, Vec<u8>)>), String> {
+/// handed back with its bytes. A file that cannot be written stops it: what was written before is handed back with
+/// what went wrong.
+#[allow(clippy::type_complexity)]
+pub fn unpack(tar: &[u8], dest: &Path, force: bool, most: u64, aside: &dyn Fn(&str) -> bool) -> Result<(Vec<(PathBuf, bool)>, Vec<(String, Vec<u8>)>, Option<String>), String> {
     let items = scan(tar, most)?;
     let (set, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|it| !it.dir && aside(&it.rel));
     let set = set.into_iter().map(|it| (it.rel, tar[it.start..it.start + it.size].to_vec())).collect();
@@ -175,14 +177,14 @@ pub fn unpack(tar: &[u8], dest: &Path, force: bool, most: u64, aside: &dyn Fn(&s
     let mut done = Vec::new();
     for it in &items {
         let path = dest.join(&it.rel);
-        if it.dir {
-            crate::dest::folder(dest, &path)?;
-            continue;
+        let r = if it.dir { crate::dest::folder(dest, &path).map(|_| None) } else { crate::dest::write(dest, &path, &tar[it.start..it.start + it.size], force).map(Some) };
+        match r {
+            Ok(Some(wrote)) => done.push((path, wrote)),
+            Ok(None) => {}
+            Err(e) => return Ok((done, set, Some(e))),
         }
-        let wrote = crate::dest::write(dest, &path, &tar[it.start..it.start + it.size], force)?;
-        done.push((path, wrote));
     }
-    Ok((done, set))
+    Ok((done, set, None))
 }
 
 #[cfg(test)]

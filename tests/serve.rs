@@ -655,4 +655,20 @@ fn a_get_through_a_server_into_a_project_root_keeps_the_project() {
         assert_eq!(std::fs::read_to_string(game.join("project.godot")).unwrap(), settings, "the game's settings are its own");
     }
     assert!(game.join("SM_Prop_Crate_01.fbx").is_file());
+    // a file of the tar that cannot be written here: what was written before it is said, noted and credited
+    std::fs::create_dir_all(l.dir.join("lib/models/hero-pack/FBX")).unwrap();
+    std::fs::write(l.dir.join("lib/models/hero-pack/FBX/Hero.fbx"), fixture::skinned("Skin.png")).unwrap();
+    std::fs::write(l.dir.join("lib/models/hero-pack/FBX/Skin.png"), fixture::png(16, 16, |x, _| [x as u8 * 16, 90, 60, 255])).unwrap();
+    l.ok(&["index"]);
+    let hero = l.ok(&["find", "hero", "-k", "model"]).lines().nth(1).unwrap()[..8].to_string();
+    let dest = game.join("hero");
+    std::fs::create_dir_all(dest.join("Textures")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dest.join("Textures"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(["get", &hero, dest.to_str().unwrap(), "--for", "godot"]).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(&far).output().unwrap();
+    std::fs::set_permissions(dest.join("Textures"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    let m = std::fs::read_to_string(game.join(".afk/assets.tsv")).unwrap_or_default();
+    assert!(o.status.code() == Some(2) && said.contains("wrote ") && said.contains("Hero.fbx") && m.contains(&format!("{hero}\tmodel\tHero")) && !m.contains("hero/Textures/Skin.png"), "{said}{m}");
+    assert!(std::fs::read_to_string(dest.join("CREDITS.md")).unwrap_or_default().contains("- Hero from hero-pack"), "{said}");
 }

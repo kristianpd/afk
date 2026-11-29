@@ -5,8 +5,9 @@ use crate::search::Index;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-/// `at` is where the asset's main file went, under the destination.
-pub struct Got { pub at: PathBuf, pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub missing: Vec<String>, pub rooted: bool, pub credit: String }
+/// `at` is where the asset's main file went, under the destination; `broke` says each file that could not be
+/// copied, the rest copied all the same.
+pub struct Got { pub at: PathBuf, pub copied: Vec<PathBuf>, pub kept: Vec<PathBuf>, pub broke: Vec<String>, pub missing: Vec<String>, pub rooted: bool, pub credit: String }
 
 pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) -> Result<Got, String> {
     let has = |p: &str, e: &str| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e));
@@ -60,12 +61,12 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
         }
     }
     let main_at = want.iter().find(|w| w.0 == full).map(|w| w.1.clone()).unwrap_or_else(|| name(&full));
-    let (mut copied, mut kept) = (Vec::new(), Vec::new());
+    let (mut copied, mut kept, mut broke) = (Vec::new(), Vec::new(), Vec::new());
     for (from, rel) in want {
         let to = dest.join(rel);
-        if crate::dest::copy(dest, &to, &from, force)? { copied.push(to); } else { kept.push(to); }
+        match crate::dest::copy(dest, &to, &from, force) { Ok(true) => copied.push(to), Ok(false) => kept.push(to), Err(e) => broke.push(e) }
     }
-    Ok(Got { at: main_at, copied, kept, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main) })
+    Ok(Got { at: main_at, copied, kept, broke, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main) })
 }
 /// Where DEST sits in a Godot project: DEST's path from the folder that holds project.godot ("" at its root).
 pub fn in_project(dest: &Path) -> Option<String> { place_in(dest, false) }
@@ -148,14 +149,14 @@ pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<
             }
         }
     }
-    let (mut copied, mut kept) = (Vec::new(), Vec::new());
+    let (mut copied, mut kept, mut broke) = (Vec::new(), Vec::new(), Vec::new());
     for p in &seen { for f in [p.clone(), meta(p)] {
         let Ok(rel) = f.strip_prefix(&root) else { continue };
         if !f.is_file() { continue; }
         let at = dest.join(rel);
-        if crate::dest::copy(dest, &at, &f, force)? { copied.push(at); } else { kept.push(at); }
+        match crate::dest::copy(dest, &at, &f, force) { Ok(true) => copied.push(at), Ok(false) => kept.push(at), Err(e) => broke.push(e) }
     } }
-    Ok(Got { at: PathBuf::new(), copied, kept, missing: missing.into_iter().collect(), rooted: false, credit: String::new() })
+    Ok(Got { at: PathBuf::new(), copied, kept, broke, missing: missing.into_iter().collect(), rooted: false, credit: String::new() })
 }
 pub fn pack_dir(root: &Path, rel: &str, pack: &str) -> PathBuf {
     let mut d = root.to_path_buf();
