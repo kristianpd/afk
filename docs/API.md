@@ -247,7 +247,7 @@ option that names a file on the server (`-o`, `--godot FILE`, `--credits`); `-n`
 minutes at the address in `sheets` (needs `look`); `out` keeps its `sheet:` line with that address in place of
 a path, and the command line puts the path of the copy it fetched there.
 `rejected` are ids the caller's game turned down. What a sheet showed is remembered for each key, so `pick`
-refuses what this caller has not seen.
+says in one line which picks this caller has not seen, and draws them on the set's sheet with the rest.
 
 On another machine, `afk login http://HOST:2350` reads a token from standard input (not echoed when typed),
 checks it with `/me`, and keeps the address and token in `remote` in that machine's afk home, readable by its
@@ -281,7 +281,7 @@ or the server it is signed in to.
   header that disagrees with the message is 400 `-32020`; an unknown version is 400 `-32022`.
 - **Tools:** `theme`, `packs`, `find`, `show`, `like`, `sheet`, `pick` and `sets`, each run as `/run` runs the
   command. Each takes `rejected`, the ids the game turned down. A tool answers the command's text, then each
-  sheet it drew as an `image` block (PNG), and `isError` when the command failed or `pick` refused.
+  sheet it drew as an `image` block (PNG), and `isError` when the command failed.
 - **No files:** no tool hands out files. They are copied with `afk get` on a machine that has the library or is
   signed in to it.
 

@@ -39,7 +39,7 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    path of each (`--for`: the file that engine reads), and one sheet of the set side by side: look at it, swap the odd one out (colour, detail, scale) and pick
    again. `odd one out:` names a piece from another pack than the rest when theirs has its own of that name (screen
    pieces are held against each other, not against the models): look at theirs and swap unless yours is plainly better. `nothing picked for:` names what a scene needs that the set lacks (animation for a character, with the library's
-   best walk-and-idle pack; sound; music): find them, or answer `ROLE=none` on purpose. It refuses what no sheet showed you; copy its paths, never type one. `-p PACK`: that pack's copy.
+   best walk-and-idle pack; sound; music): find them, or answer `ROLE=none` on purpose. `not on a sheet you looked at:` names picks you never saw: look at them on its sheet before answering. Copy its paths, never type one. `-p PACK`: that pack's copy.
 7. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs. For Godot, add
    `--collider` for what must collide: a model keeps its own collision shapes; one with none gets `NAME_body.tscn` (it
    and a still body of fitted shapes): place the file its line names. The line says how close they are (`--fit tight`;

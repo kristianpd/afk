@@ -131,7 +131,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk reject ID --why R   hide it in this game: thing look size broken need   [--note TEXT]
   afk unreject ID         show it again
   afk pick ROLE=ID ROLE=NAME ...   the last step: a line each (role, id, kind, pack, file a game imports) and one sheet of the set on stderr;
-      refuses what has a picture and was not on a sheet in the last 2 hours (AFK_SEEN_HOURS), saying the afk sheet to run;
+      says which have a picture and were not on a sheet in the last 2 hours (AFK_SEEN_HOURS): look at them on the set's sheet;
       -p PACK that pack's copy   -o FILE.png   --json   AFK_SEEN=FILE where the seen log is (else seen.tsv in AFK_HOME)
       --for godot   the file that engine reads as it is, wherever the library keeps it: its own scene or prefab,
           else a model file it reads; when there is none, the best file and that afk get ID DEST --for ENGINE makes one
@@ -1207,17 +1207,14 @@ fn pick_words(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         let id = format!("{:08x}", r.id);
         let pictured = PICTURED.contains(&r.kind.as_str()) || (r.kind == "scene" && !scene_only(r));
         let at = seen.get(&id);
-        if pictured && at.is_none() { if !unseen.iter().any(|u| u.id == r.id) { unseen.push(r); } continue; }
+        if pictured && at.is_none() && !unseen.iter().any(|u| u.id == r.id) { unseen.push(r); }
         let mut r = r.clone();
         if let Some((_, pack)) = at { r.pack = pack.clone(); r = own_first(r); }
         let r = asked(a, r);
         picked.push((role.clone(), r));
     }
-    if !unseen.is_empty() {
-        for r in &unseen { cx.say(&format!("afk: {:08x} {} ({}) has not been on a sheet you looked at\n", r.id, r.name, r.kind)); }
-        cx.say(&format!("look first: afk sheet {}\n", unseen.iter().map(|r| format!("{:08x}", r.id)).collect::<Vec<_>>().join(" ")));
-        return Ok(1);
-    }
+    // picked without being looked at: said, and the set's sheet shows them
+    if !unseen.is_empty() { cx.say(&format!("not on a sheet you looked at: {}; look at them on the set's sheet\n", unseen.iter().map(|r| format!("{:08x} {}", r.id, r.name)).collect::<Vec<_>>().join(", "))); }
     let to = a.get("for").map(engine).transpose()?;
     if a.on("json") {
         let v: Vec<String> = picked.iter().map(|(role, r)| { let (p, made) = for_engine(r, to); format!("{{\"role\":{},\"id\":\"{:08x}\",\"kind\":{},\"pack\":{},\"path\":{}{}}}", json_str(role), r.id, json_str(&r.kind), json_str(&r.pack), json_str(&cx.shown(&p)), if to.is_some() { format!(",\"as_is\":{}", made.is_none()) } else { String::new() }) })

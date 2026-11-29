@@ -15,7 +15,7 @@ sounds, animations and UI with kind. Read every sheet: a name shows neither styl
 4) Throw out wrong sizes (metres: a tent 2-4 m, a door 2 m high). \
 5) Choose on the picture from 4-6 candidates a role; like ID shows more in the same look. \
 6) pick with roles {ROLE: ID} answers each thing's path and one sheet of the set: swap the odd one out, and fill or say none for what it says is missing. \
-It refuses what no sheet showed you. sets lists and reads the sets people keep. \
+It says which picks no sheet showed you: look at them on its sheet. sets lists and reads the sets people keep. \
 Files are copied with afk get on a machine that has the library or is signed in to it; no tool here hands them out.";
 
 /// What runs a tool's command: the server for `/mcp`, this machine or its server for `afk mcp`.

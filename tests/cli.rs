@@ -2085,15 +2085,18 @@ fn a_screen_piece_from_another_interface_is_said_apart_from_the_world_s_set() {
 }
 
 #[test]
-fn pick_refuses_what_was_not_looked_at() {
+fn pick_says_what_was_not_looked_at_and_draws_it() {
     let b = Box_::new("pick");
     b.library();
     let id = b.id("guard tower");
     let w = format!("wall={id}");
+    // picked unseen: taken, said in one line, and drawn on the set's sheet
     let (c, o, e) = split(&b, &["pick", &w], &[]);
-    assert_eq!(c, 1, "{e}");
-    assert_eq!(o, "", "nothing on stdout");
-    assert!(e.contains(&format!("afk sheet {id}")), "{e}");
+    assert!(c == 0 && o.starts_with(&format!("wall\t{id}\tmodel")), "{o}{e}");
+    assert!(e.contains(&format!("not on a sheet you looked at: {id} SM_Bld_GuardTower_01")) && e.contains("sheet: "), "{e}");
+    // the set's sheet showed it, so the next pick says nothing of it
+    let (c, _, e) = split(&b, &["pick", &w], &[]);
+    assert!(c == 0 && !e.contains("not on a sheet"), "{e}");
     b.ok(&["sheet", &id]);
     let (c, o, e) = split(&b, &["pick", &w], &[]);
     assert_eq!(c, 0, "{e}");
@@ -2107,8 +2110,8 @@ fn pick_refuses_what_was_not_looked_at() {
     let (c, o, e) = split(&b, &["pick", &w, "gate=none"], &[]);
     assert!(c == 0 && o.lines().nth(1) == Some("gate\tnone"), "{o}{e}");
     // the log's window
-    let (c, o, _) = split(&b, &["pick", &w], &[("AFK_SEEN_HOURS", "0")]);
-    assert_eq!((c, o.as_str()), (1, ""));
+    let (c, _, e) = split(&b, &["pick", &w], &[("AFK_SEEN_HOURS", "0")]);
+    assert!(c == 0 && e.contains("not on a sheet you looked at"), "{e}");
 }
 
 #[test]
@@ -2151,8 +2154,8 @@ fn pick_reads_the_seen_log_it_is_given() {
     let (a, z) = (b.dir.join("a.tsv"), b.dir.join("b.tsv"));
     let (a, z) = (a.to_str().unwrap(), z.to_str().unwrap());
     assert_eq!(split(&b, &["sheet", &id], &[("AFK_SEEN", a)]).0, 0);
-    assert_eq!(split(&b, &["pick", &id], &[("AFK_SEEN", a)]).0, 0);
-    assert_eq!(split(&b, &["pick", &id], &[("AFK_SEEN", z)]).0, 1);
+    assert!(!split(&b, &["pick", &id], &[("AFK_SEEN", a)]).2.contains("not on a sheet"));
+    assert!(split(&b, &["pick", &id], &[("AFK_SEEN", z)]).2.contains("not on a sheet"));
 }
 
 #[test]
