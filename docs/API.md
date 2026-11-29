@@ -217,7 +217,7 @@ has left the library stays in its role with `"gone": true` in place of its facts
 
 `POST /api/v1/get` with `{"ids": ["b5c46cc9"], "for": "godot"}` or `{"set": "roadside-camp", "for": "godot"}`
 needs `get` and answers a tar (`application/x-tar`) of what `afk get` would have written into a folder: the
-files, what they need, and `CREDITS.md`. `for` is `godot`, `unity`, `unreal`, or left out for the files as they
+files, what they need, and `CREDITS.md`. `for` is `godot`, `unity`, or left out for the files as they
 are. One `get` runs at a time (429 to another) and sends at most 256 MB. Who receives it treats it as untrusted: nothing is written outside the destination and nothing is
 overwritten without being told to.
 

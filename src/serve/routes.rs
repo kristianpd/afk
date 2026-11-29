@@ -578,7 +578,7 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     if ids.is_empty() || ids.len() > 200 { return Err(Response::error(400, "1 to 200 ids")); }
     for i in &ids { row(&ix, i)?; }
     let to = j.get("for").and_then(|x| x.str());
-    if to.is_some_and(|t| !matches!(t, "godot" | "unity" | "unreal")) { return Err(Response::error(400, "for: godot, unity or unreal, or left out")); }
+    if to.is_some_and(|t| !matches!(t, "godot" | "unity")) { return Err(Response::error(400, "for: godot or unity, or left out")); }
     let _one = sv.getting.try_lock().map_err(|_| Response::error(429, "one get at a time; try again"))?;
     let dest = sv.dir.join("get").join(crate::util::random_hex(16).map_err(|e| Response::error(500, &e))?);
     std::fs::create_dir_all(&dest).map_err(|e| Response::error(500, &e.to_string()))?;

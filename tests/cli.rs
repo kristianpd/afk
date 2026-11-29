@@ -209,8 +209,8 @@ fn packs_are_named_or_said_to_be_missing() {
     assert!(!h.contains("afk score") && !h.contains("afk describe"), "{h}");
     let all = b.ok(&["help", "all"]);
     let (on, off) = all.split_once("\nexperimental:\n").unwrap_or_else(|| panic!("{all}"));
-    assert!(!on.contains("migrate") && !on.contains("unreal") && on.contains("--for godot"), "{on}");
-    assert!(off.contains("afk migrate") && off.contains("--for unity|unreal|gltf"), "{off}");
+    assert!(!on.contains("migrate") && !all.contains("unreal") && on.contains("--for godot"), "{on}");
+    assert!(off.contains("afk migrate") && off.contains("--for unity|gltf"), "{off}");
 }
 
 #[test]
@@ -1208,7 +1208,7 @@ fn things_are_made_ready_for_an_engine() {
         assert_eq!(std::fs::read(got).unwrap(), std::fs::read(b.dir.join("lib/models/kit/Assets").join(was).join(f)).unwrap(), "{f}");
     }
     assert!(o.contains("as they are"), "{o}");
-    for (to, ext) in [("godot", "fbx"), ("gltf", "glb"), ("unreal", "fbx"), ("unity", "fbx")] {
+    for (to, ext) in [("godot", "fbx"), ("gltf", "glb"), ("unity", "fbx")] {
         let d = format!("post-{to}");
         let o = b.ok(&["get", &id("post", "model"), &d, "--for", to]);
         assert!(all(&d).iter().any(|p| p.extension().is_some_and(|e| e == ext)), "{to}: {:?} {o}", all(&d));
@@ -1218,6 +1218,7 @@ fn things_are_made_ready_for_an_engine() {
         b.ok(&["get", &id("blip", "sound"), &d, "--for", to]);
     }
     assert_eq!(b.afk(&["get", &id("post", "model"), "x", "--for", "quake"]).0, 2);
+    assert_eq!(b.afk(&["get", &id("post", "model"), "x", "--for", "unreal"]).0, 2, "there is no Unreal writer");
 }
 #[test]
 fn the_thing_asked_for_is_what_comes_before_for() {
@@ -3169,7 +3170,6 @@ fn pick_for_an_engine_prints_the_file_it_reads() {
     assert_eq!(at(&pick(&[&w]), 0), packs.join("Prefabs/Tower_01.prefab").display().to_string(), "without --for as before");
     assert_eq!(at(&pick(&[&w, "--for", "godot"]), 0), share.join("Prefabs/Tower_01.tscn").display().to_string());
     assert_eq!(at(&pick(&[&w, "--for", "unity"]), 0), packs.join("Prefabs/Tower_01.prefab").display().to_string());
-    assert_eq!(at(&pick(&[&w, "--for", "unreal"]), 0), share.join("Models/Tower_01.fbx").display().to_string(), "the library's copy before afk's");
     // a model file both hold: the library's for the engine that reads it as it is, afk's prefab for the one whose it is
     let crate_ = b.id("crate");
     b.ok(&["sheet", &crate_]);

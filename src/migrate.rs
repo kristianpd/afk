@@ -41,7 +41,6 @@ pub fn migrate(src: &Path, dest: &Path, to: To, force: bool) -> Result<(Job, Str
     let base = if unity && root.join("Assets").is_dir() { root.join("Assets") } else { root.clone() };
     let mut job = Job::new(to, dest, force);
     let n = Carry::new(&base, unity, &mut job).all(&root)?;
-    job.done()?;
     let say = if n.is_empty() { "nothing in it is of a kind afk carries".into() } else { n };
     drop(temp);
     Ok((job, format!("from {from}: {say}\n")))

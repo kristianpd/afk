@@ -12,19 +12,18 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum To { Godot, Unity, Unreal, Gltf }
+pub enum To { Godot, Unity, Gltf }
 pub fn to(s: &str) -> Result<To, String> {
-    Ok(match s { "godot" => To::Godot, "unity" => To::Unity, "unreal" => To::Unreal, "gltf" | "glb" => To::Gltf, _ => return Err(format!("--for {s}: godot, unity, unreal or gltf")) })
+    Ok(match s { "godot" => To::Godot, "unity" => To::Unity, "gltf" | "glb" => To::Gltf, _ => return Err(format!("--for {s}: godot, unity or gltf")) })
 }
 impl To {
     /// Its letter in `exts::TABLE`'s engines; glTF takes the pictures Godot reads.
-    pub fn letter(self) -> char { match self { To::Unity => 'u', To::Unreal => 'r', _ => 'g' } }
+    pub fn letter(self) -> char { match self { To::Unity => 'u', _ => 'g' } }
     /// The files an asset may have, the one this engine takes best first.
     pub fn wants(self) -> &'static [&'static str] {
         match self {
             To::Godot => &["tscn", "prefab", "unity", "glb", "gltf", "fbx", "obj"],
             To::Unity => &["prefab", "unity", "fbx", "obj", "tscn", "glb", "gltf"],
-            To::Unreal => &["fbx", "glb", "gltf", "tscn", "prefab", "obj"],
             To::Gltf => &["glb", "gltf", "tscn", "prefab", "fbx", "obj"],
         }
     }
@@ -50,7 +49,6 @@ pub struct Job {
     pub wrote: Vec<PathBuf>, pub kept: Vec<PathBuf>,
     pub exact: BTreeSet<String>, pub near: BTreeSet<String>, pub left: BTreeSet<String>,
     put: HashMap<String, String>, taken: HashMap<String, String>,
-    script: Vec<String>,
     /// Meshes of the next FBX that Godot is to keep as files of their own: name and place.
     pub meshes: Vec<(String, String)>,
     /// A scale for the next model's import settings (Godot's root scale); the model's file is never changed.
@@ -62,7 +60,7 @@ impl Job {
     pub fn new(to: To, dest: &Path, force: bool) -> Job {
         let full = absolute(dest);
         let root = full.ancestors().find(|a| match to { To::Godot => a.join("project.godot").is_file(), To::Unity => a.join("Assets").is_dir() && a.join("ProjectSettings").is_dir(), _ => false }).unwrap_or(&full).to_path_buf();
-        Job { to, dest: full, root, force, textures: "Textures".into(), materials: "Materials".into(), wrote: vec![], kept: vec![], exact: Default::default(), near: Default::default(), left: Default::default(), put: Default::default(), taken: Default::default(), script: vec![], meshes: vec![], scale: None }
+        Job { to, dest: full, root, force, textures: "Textures".into(), materials: "Materials".into(), wrote: vec![], kept: vec![], exact: Default::default(), near: Default::default(), left: Default::default(), put: Default::default(), taken: Default::default(), meshes: vec![], scale: None }
     }
     /// Its place in the project.
     fn rel(&self, at: &str) -> String { self.dest.join(at).strip_prefix(&self.root).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or(at.into()) }
@@ -111,27 +109,23 @@ impl Job {
     }
     /// A texture put in place once. `role`: normal, data (not a colour) or colour.
     pub fn texture(&mut self, s: &Src, role: &str) -> Result<Option<String>, String> {
-        let key = format!("{}|{}", s.key(), if self.to == To::Unreal { role } else { "" });
+        let key = s.key();
         if let Some(at) = self.put.get(&key) { return Ok(Some(at.clone())); }
         let name = s.name();
-        let flip = self.to == To::Unreal && role == "normal";
         let reads = self.reads(&name, "picture");
         // what the engine does not read is given as a PNG, where afk can read it
         if !reads && !photo::is(&name) { self.left.insert(format!("{name}: a kind of picture {:?} does not read", self.to)); return Ok(None); }
         let dir = self.textures.clone();
         let mut at = None;
-        if flip || !reads {
+        if !reads {
             match s.pic() {
                 Some(p) => {
-                    let p = if flip { art::remade(p, None, true, true).0 } else { p };
-                    let t = self.free(&dir, &format!("{}{}.png", stem(&name), if flip { "_dx" } else { "" }), &key);
+                    let t = self.free(&dir, &format!("{}.png", stem(&name)), &key);
                     self.write(&t, &art::encode(&p))?;
-                    if flip { self.exact.insert("normal maps: green flipped for Unreal".into()); }
-                    if !reads { self.near.insert("TIFF and PSD pictures: written as PNG, 8 bits a colour".into()); }
+                    self.near.insert("TIFF and PSD pictures: written as PNG, 8 bits a colour".into());
                     at = Some(t);
                 }
-                None if !reads => { self.left.insert(format!("{name}: a kind of picture {:?} does not read, and no PNG could be made of this one", self.to)); return Ok(None); }
-                None => { self.near.insert(format!("{name}: its green could not be flipped; turn on Flip Green Channel in Unreal")); }
+                None => { self.left.insert(format!("{name}: a kind of picture {:?} does not read, and no PNG could be made of this one", self.to)); return Ok(None); }
             }
         }
         let at = match at { Some(t) => t, None => {
@@ -209,7 +203,7 @@ impl Job {
         let n = if m.name.is_empty() { "a material" } else { &m.name };
         if let Some(s) = &m.shader { self.near.insert(format!("{n}: custom shader{}, carried over by what its inputs are called", if s.starts_with("guid:") || s == "its own" { String::new() } else { format!(" {}", s.rsplit('/').next().unwrap_or(s)) })); }
         if !m.left.is_empty() { self.left.insert(format!("{n}: {}", m.left.join(", "))); }
-        match (self.to, m.alpha) { (To::Gltf | To::Unreal, Alpha::Add) => { self.near.insert(format!("{n}: adds its light; made see-through")); } _ => {} }
+        match (self.to, m.alpha) { (To::Gltf, Alpha::Add) => { self.near.insert(format!("{n}: adds its light; made see-through")); } _ => {} }
         if self.to == To::Unity {
             if m.two { self.left.insert(format!("{n}: two-sided (Unity's Standard shader draws one side)")); }
             if m.unlit { self.left.insert(format!("{n}: unlit")); }
@@ -232,14 +226,8 @@ impl Job {
         let text = match self.to {
             To::Godot => mat::to_godot(&m, &|t| at.get(t).map(|p| self.res(p))),
             To::Unity => mat::to_unity(&m, &|t| at.get(t).map(|p| self.guid(p))),
-            _ => {
-                let t = |t: Option<&str>| t.and_then(|t| at.get(t)).map_or("null".into(), |p| json_str(p));
-                let j = format!("{{\"name\":{},\"color\":[{}],\"color_texture\":{},\"normal_texture\":{},\"normal_scale\":{},\"metal\":{},\"roughness\":{},\"orm_texture\":{},\"emission\":[{}],\"emission_power\":{},\"emission_texture\":{},\"alpha\":\"{}\",\"cutoff\":{},\"two_sided\":{},\"unlit\":{},\"uv\":[{}]}}",
-                    json_str(&m.name), m.base.map(fl).join(","), t(m.base_tex.as_deref()), t(m.normal.as_deref()), fl(m.bump), fl(m.metal), fl(m.rough), t(m.rough_tex.as_ref().or(m.metal_tex.as_ref()).or(m.occ_tex.as_ref()).map(|s| s.tex.as_str())), m.emit.map(fl).join(","), fl(m.power), t(m.emit_tex.as_deref()),
-                    match m.alpha { Alpha::Solid => "solid", Alpha::Cut(_) => "cutout", _ => "blend" }, if let Alpha::Cut(c) = m.alpha { fl(c) } else { "0.5".into() }, m.two, m.unlit, m.uv.map(fl).join(","));
-                self.script.push(format!("{{\"material\":{j}}}"));
-                return Ok(Some(m.name));
-            }
+            // glTF has no material files: the material goes in the model
+            To::Gltf => return Ok(Some(m.name)),
         };
         let ext = self.to.surface();
         let dir = self.materials.clone();
@@ -278,10 +266,6 @@ impl Job {
                 let list: String = ties.iter().map(|(n, p)| format!("  - first:\n      type: UnityEngine:Material\n      assembly: UnityEngine.CoreModule\n      name: {}\n    second: {{fileID: 2100000, guid: {}, type: 2}}\n", yaml(n), self.guid(p))).collect();
                 let t = format!("ModelImporter:\n  serializedVersion: 22200\n  externalObjects:{}\n  materials:\n    materialImportMode: 2\n    materialName: 0\n    materialSearch: 1\n    materialLocation: 1\n  meshes:\n    globalScale: 1\n    useFileScale: 1\n", if list.is_empty() { " {}".into() } else { format!("\n{}", list.trim_end()) });
                 self.meta(at, &t)?;
-            }
-            To::Unreal => {
-                let list: Vec<String> = ties.iter().map(|(n, p)| format!("{}:{}", json_str(n), json_str(p))).collect();
-                self.script.push(format!("{{\"mesh\":{},\"materials\":{{{}}}}}", json_str(at), list.join(",")));
             }
             To::Gltf => {}
         }
@@ -416,7 +400,7 @@ impl Job {
     pub fn model(&mut self, from: &Path, at: &str, pack: &str, c: &Cache) -> Result<String, String> {
         let ext = from.extension().unwrap_or_default().to_string_lossy().to_lowercase();
         let find = |t: &str| find_of(from, pack, t, c);
-        let as_is = matches!((self.to, ext.as_str()), (To::Godot | To::Unreal | To::Gltf, "glb" | "gltf") | (To::Godot | To::Unity | To::Unreal, "obj"));
+        let as_is = matches!((self.to, ext.as_str()), (To::Godot | To::Gltf, "glb" | "gltf") | (To::Godot | To::Unity, "obj"));
         if ext == "fbx" && self.to != To::Gltf { let at = format!("{at}.fbx"); self.fbx(from, &at, &find)?; return Ok(at); }
         if as_is {
             let t = format!("{at}.{ext}");
@@ -448,19 +432,6 @@ impl Job {
         let b = self.glb(&s, stem(at), find)?;
         self.near.insert("glTF has no material files: it comes on a square metre".into());
         self.write(at, &b)
-    }
-    /// What was said of all of it, and Unreal's script if there is one.
-    pub fn done(&mut self) -> Result<(), String> {
-        if self.script.is_empty() || self.to != To::Unreal { return Ok(()); }
-        let list = self.dest.join("afk_import.json");
-        let mut all: BTreeSet<String> = std::fs::read_to_string(&list).unwrap_or_default().lines().map(|l| l.trim_end_matches(',').to_string()).filter(|l| l.starts_with('{')).collect();
-        all.extend(std::mem::take(&mut self.script));
-        let t = format!("[\n{}\n]\n", all.into_iter().collect::<Vec<_>>().join(",\n"));
-        let was = std::mem::replace(&mut self.force, true);
-        let r = self.write("afk_import.json", t.as_bytes()).and_then(|_| self.write("afk_import.py", UNREAL.as_bytes()));
-        self.force = was;
-        self.near.insert("Unreal: run afk_import.py in the editor (Tools, Execute Python Script); it imports the files and makes the materials".into());
-        r
     }
     pub fn report(&self) -> String { self.told(12, "; ") }
     pub fn told(&self, most: usize, between: &str) -> String {
@@ -606,123 +577,6 @@ pub fn fbx_of(s: &Solid, name: &str) -> Vec<u8> {
     o
 }
 
-/// Run inside the Unreal editor: imports what is listed beside it and makes the materials.
-const UNREAL: &str = r#"import json, os, unreal
-here = os.path.dirname(os.path.abspath(__file__))
-game = "/Game/" + os.path.basename(here)
-tools = unreal.AssetToolsHelpers.get_asset_tools()
-lib = unreal.MaterialEditingLibrary
-with open(os.path.join(here, "afk_import.json")) as f:
-    items = json.load(f)
-done = {}
-
-def bring(path):
-    if path in done:
-        return done[path]
-    t = unreal.AssetImportTask()
-    t.filename = os.path.join(here, path)
-    t.destination_path = game + ("/" + os.path.dirname(path) if os.path.dirname(path) else "")
-    t.automated, t.save, t.replace_existing = True, True, True
-    tools.import_asset_tasks([t])
-    got = [unreal.load_asset(p) for p in t.imported_object_paths]
-    done[path] = got[0] if got else None
-    return done[path]
-
-def sample(m, path, kind, uv, y):
-    t = bring(path)
-    if t is None:
-        return None
-    if kind == "normal":
-        t.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
-    if kind != "color":
-        t.set_editor_property("srgb", False)
-    n = lib.create_material_expression(m, unreal.MaterialExpressionTextureSample, -600, y)
-    n.texture = t
-    n.sampler_type = {"normal": unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL, "color": unreal.MaterialSamplerType.SAMPLERTYPE_COLOR}.get(kind, unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
-    if uv[0] != 1 or uv[1] != 1:
-        c = lib.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -900, y)
-        c.u_tiling, c.v_tiling = uv[0], uv[1]
-        lib.connect_material_expressions(c, "", n, "UVs")
-    return n
-
-def number(m, x, y):
-    n = lib.create_material_expression(m, unreal.MaterialExpressionConstant, -600, y)
-    n.r = x
-    return n
-
-def times(m, a, aout, b, y):
-    n = lib.create_material_expression(m, unreal.MaterialExpressionMultiply, -300, y)
-    lib.connect_material_expressions(a, aout, n, "A")
-    lib.connect_material_expressions(b, "", n, "B")
-    return n
-
-def linear(c):
-    return [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c[:3]]
-
-def colour(m, c, by, y):
-    n = lib.create_material_expression(m, unreal.MaterialExpressionConstant3Vector, -600, y)
-    r, g, b = [x * by for x in linear(c)]
-    n.constant = unreal.LinearColor(r, g, b, 1)
-    return n
-
-made = {}
-P = unreal.MaterialProperty
-for x in [i["material"] for i in items if "material" in i]:
-    m = tools.create_asset("M_" + x["name"], game + "/Materials", unreal.Material, unreal.MaterialFactoryNew())
-    if m is None:
-        made[x["name"]] = unreal.load_asset(game + "/Materials/M_" + x["name"])
-        continue
-    m.set_editor_property("two_sided", x["two_sided"])
-    if x["unlit"]:
-        m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-    if x["alpha"] != "solid":
-        m.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED if x["alpha"] == "cutout" else unreal.BlendMode.BLEND_TRANSLUCENT)
-        m.set_editor_property("opacity_mask_clip_value", x["cutoff"])
-    tint = colour(m, x["color"], 1, 0)
-    out, base = P.MP_EMISSIVE_COLOR if x["unlit"] else P.MP_BASE_COLOR, tint
-    t = sample(m, x["color_texture"], "color", x["uv"], -200) if x["color_texture"] else None
-    if t:
-        base = times(m, t, "RGB", tint, -100)
-        if x["alpha"] != "solid":
-            lib.connect_material_property(t, "A", P.MP_OPACITY_MASK if x["alpha"] == "cutout" else P.MP_OPACITY)
-    elif x["alpha"] == "blend":
-        lib.connect_material_property(number(m, x["color"][3], 900), "", P.MP_OPACITY)
-    lib.connect_material_property(base, "", out)
-    orm = sample(m, x["orm_texture"], "data", x["uv"], 300) if x["orm_texture"] else None
-    for key, channel, prop, y in (("roughness", "G", P.MP_ROUGHNESS, 350), ("metal", "B", P.MP_METALLIC, 450)):
-        n = number(m, x[key], y)
-        lib.connect_material_property(times(m, orm, channel, n, y) if orm else n, "", prop)
-    if orm:
-        lib.connect_material_property(orm, "R", P.MP_AMBIENT_OCCLUSION)
-    n = sample(m, x["normal_texture"], "normal", x["uv"], 600) if x["normal_texture"] else None
-    if n:
-        lib.connect_material_property(n, "RGB", P.MP_NORMAL)
-    if any(x["emission"]) and not x["unlit"]:
-        e = colour(m, x["emission"], x["emission_power"], 750)
-        t = sample(m, x["emission_texture"], "color", x["uv"], 800) if x["emission_texture"] else None
-        lib.connect_material_property(times(m, t, "RGB", e, 780) if t else e, "", P.MP_EMISSIVE_COLOR)
-    lib.recompile_material(m)
-    unreal.EditorAssetLibrary.save_loaded_asset(m)
-    made[x["name"]] = m
-for x in [i for i in items if "mesh" in i]:
-    a = bring(x["mesh"])
-    if a is None:
-        continue
-    if isinstance(a, unreal.SkeletalMesh):
-        mats = a.materials
-        for s in mats:
-            k = made.get(x["materials"].get(str(s.material_slot_name)))
-            if k:
-                s.set_editor_property("material_interface", k)
-        a.set_editor_property("materials", mats)
-    elif isinstance(a, unreal.StaticMesh):
-        for i, s in enumerate(a.static_materials):
-            k = made.get(x["materials"].get(str(s.material_slot_name)))
-            if k:
-                a.set_material(i, k)
-    unreal.EditorAssetLibrary.save_loaded_asset(a)
-"#;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,7 +602,7 @@ mod tests {
     fn a_mesh_written_as_glb_reads_back_the_same() {
         let d = crate::fixture::tmp("glb");
         let s = plain(&block());
-        let mut j = Job::new(To::Unreal, &d, true);
+        let mut j = Job::new(To::Gltf, &d, true);
         j.made(&block(), "Box.glb", &|_| None).unwrap();
         let r = facts::gltf::solid(&d.join("Box.glb")).unwrap();
         let _ = std::fs::remove_dir_all(&d);
@@ -771,7 +625,7 @@ mod tests {
         let m = Mat { name: "M".into(), metal: 1.0, metal_tex: Some(Slot { tex: "a".into(), ch: 0, inv: false }), rough_tex: Some(Slot { tex: "a".into(), ch: 3, inv: true }), ..Default::default() };
         let go = |to: To| { let mut j = Job::new(to, Path::new("/nowhere"), true); let mut n = m.clone(); let b = j.masks(&mut n, &find).unwrap(); (b.map(|b| art::decode(&b.1).unwrap().px), n) };
         assert_eq!(go(To::Unity).0, None, "it is Unity's own");
-        for e in [To::Godot, To::Unreal, To::Gltf] { assert_eq!(go(e).0.unwrap(), [[255, 255, 255, 255], [255, 0, 0, 255]], "{e:?}: rough in green, metal in blue"); }
+        for e in [To::Godot, To::Gltf] { assert_eq!(go(e).0.unwrap(), [[255, 255, 255, 255], [255, 0, 0, 255]], "{e:?}: rough in green, metal in blue"); }
         let g = go(To::Godot).1;
         assert_eq!((g.rough_tex.unwrap().ch, g.metal_tex.unwrap().ch), (1, 2));
         // and the other way, with numbers laid over the pictures

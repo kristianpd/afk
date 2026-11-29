@@ -114,8 +114,8 @@ read and trusted, and builds anywhere in a minute. A third needs the owner's yes
 - Every conversion says what was carried over, what was approximated and what was left behind. Nothing is
   dropped in silence.
 - Godot is supported. Unity is experimental until a check in `tools/` imports what `get` made in Unity's
-  batch mode and passes. glTF is the neutral output. There is no Unreal writer: what `--for unreal` does
-  today stays experimental and gets no new work.
+  batch mode and passes. glTF is the neutral output, for any other engine. There is no Unreal writer and no
+  `--for unreal`.
 - An engine counts as supported for a kind of asset only once a generated fixture of that kind opens in that
   engine and the properties that matter (size, materials, references, collision) are checked. Until then it
   is "experimental" in help and docs.

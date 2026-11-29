@@ -1,22 +1,22 @@
 //! What each file ending holds: the one table the indexer, `get` and the converters read.
 
 /// One file ending. `class`: model, scene, anim, sound, picture, font or material. `read`: a reader of afk's measures
-/// it. `engines`: which engines read it as it is, `g` Godot (and glTF's own pictures), `u` Unity, `r` Unreal.
+/// it. `engines`: which engines read it as it is, `g` Godot (and glTF's own pictures), `u` Unity.
 pub struct Ext { pub ext: &'static str, pub class: &'static str, pub read: bool, pub engines: &'static str }
 const fn e(ext: &'static str, class: &'static str, read: bool, engines: &'static str) -> Ext { Ext { ext, class, read, engines } }
 
 pub const TABLE: &[Ext] = &[
-    e("fbx", "model", true, "gur"), e("glb", "model", true, "gur"), e("gltf", "model", true, "gur"), e("obj", "model", true, "gur"),
+    e("fbx", "model", true, "gu"), e("glb", "model", true, "gu"), e("gltf", "model", true, "gu"), e("obj", "model", true, "gu"),
     e("tscn", "model", true, "g"), e("prefab", "model", true, "u"), e("blend", "model", false, "g"), e("dae", "model", false, "gu"),
-    e("uasset", "model", false, "r"),
+    e("uasset", "model", false, ""),
     e("unity", "scene", true, "u"),
     e("anim", "anim", true, "u"),
-    e("wav", "sound", true, "gur"), e("ogg", "sound", true, "gur"), e("flac", "sound", true, "ur"), e("mp3", "sound", false, "gu"),
+    e("wav", "sound", true, "gu"), e("ogg", "sound", true, "gu"), e("flac", "sound", true, "u"), e("mp3", "sound", false, "gu"),
     e("aif", "sound", false, "gu"), e("aiff", "sound", false, "gu"),
-    e("png", "picture", true, "gur"), e("tga", "picture", true, "gur"), e("jpg", "picture", true, "gur"), e("jpeg", "picture", true, "gur"),
-    e("bmp", "picture", false, "gur"), e("exr", "picture", false, "gur"), e("hdr", "picture", false, "gur"), e("psd", "picture", false, "ur"),
+    e("png", "picture", true, "gu"), e("tga", "picture", true, "gu"), e("jpg", "picture", true, "gu"), e("jpeg", "picture", true, "gu"),
+    e("bmp", "picture", false, "gu"), e("exr", "picture", false, "gu"), e("hdr", "picture", false, "gu"), e("psd", "picture", false, "u"),
     e("tif", "picture", false, "u"), e("tiff", "picture", false, "u"), e("webp", "picture", false, "g"), e("svg", "picture", false, "g"),
-    e("ttf", "font", false, "gur"), e("otf", "font", false, "gur"), e("woff2", "font", false, "g"),
+    e("ttf", "font", false, "gu"), e("otf", "font", false, "gu"), e("woff2", "font", false, "g"),
     e("tres", "material", true, "g"), e("mat", "material", true, "u"), e("material", "material", false, "g"),
 ];
 

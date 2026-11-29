@@ -164,9 +164,9 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk login http://HOST:2350   ask that server's library from here (the token on standard input); afk logout, afk where
 
 experimental:
-  afk get ID... DEST --for unity|unreal|gltf   made ready for that engine, converted where it must be; never opened in it
-  afk pick|show ... --for unity|unreal   the file that engine reads as it is, as with godot
-  afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|unreal|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
+  afk get ID... DEST --for unity|gltf   made ready for that engine, converted where it must be; never opened in it
+  afk pick|show ... --for unity   the file Unity reads as it is, as with godot
+  afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
 ";
 
 struct Args { words: Vec<String>, opts: HashMap<String, String> }
@@ -676,7 +676,6 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
             _ => return Err(format!("{}: a {} file cannot be made ready for {}", r.name, ext, a.get("for").unwrap_or(""))),
         }
     }
-    job.done()?;
     let at = |p: &Path| p.strip_prefix(&job.dest).map(|r| dest.join(r)).unwrap_or(p.to_path_buf());
     for p in &job.wrote { let _ = writeln!(out, "wrote {}", at(p).display()); }
     for p in &job.kept { let _ = writeln!(out, "already there {}", at(p).display()); }
@@ -743,7 +742,7 @@ fn pack_pictures(ix: &Index, r: &Rec) -> Option<String> {
 }
 /// A whole project for another engine. The report is long, so it is kept as a file and only its shape is said.
 fn carry(a: &Args, out: &mut String) -> Result<(), String> {
-    let to = migrate::to(a.get("to").ok_or("migrate needs --to godot, unity, unreal or gltf")?)?;
+    let to = migrate::to(a.get("to").ok_or("migrate needs --to godot, unity or gltf")?)?;
     let (src, dest) = (Path::new(&a.words[0]), Path::new(&a.words[1]));
     let (job, said) = migrate::migrate(src, dest, to, a.on("force"))?;
     std::fs::write(dest.join("migration.txt"), format!("{said}{}", job.told(usize::MAX, "\n  "))).map_err(|e| format!("{}: {e}", dest.display()))?;
@@ -918,7 +917,7 @@ fn path_line(i: usize, r: &Rec, to: Option<convert::To>, cx: &Ctx) -> String {
 }
 /// The engine `--for` names, for pick and show.
 fn engine(s: &str) -> Result<convert::To, String> {
-    match convert::to(s)? { convert::To::Gltf => Err("--for godot, unity or unreal".into()), t => Ok(t) }
+    match convert::to(s)? { convert::To::Gltf => Err("--for godot or unity".into()), t => Ok(t) }
 }
 /// The file of it an engine reads as it is: that engine's own scene or prefab, then a model file it reads; for other
 /// kinds a file of the same sort it reads. Of those that rank the same, the library's own copy before one inside a

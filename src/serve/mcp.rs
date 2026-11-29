@@ -33,7 +33,7 @@ const TOOLS: [Tool; 8] = [
     Tool { name: "show", title: "All that is known", about: "All afk knows of each id.", schema: r#""ids":{"type":"array","items":{"type":"string"},"minItems":1}"# },
     Tool { name: "like", title: "More in the same look", about: "Things most like one, with a sheet.", schema: r#""id":{"type":"string"},"n":{"type":"integer","minimum":1,"maximum":200},"near":{"type":"string"}"# },
     Tool { name: "sheet", title: "Draw them", about: "One sheet of these ids or questions.", schema: r#""items":{"type":"array","items":{"type":"string"},"minItems":1},"to_scale":{"type":"boolean"}"# },
-    Tool { name: "pick", title: "Answer a set", about: "The things chosen a role each: their paths, what is odd or missing, and one sheet of the set. Only what a sheet showed. save keeps it as a set.", schema: r#""roles":{"type":"object","additionalProperties":{"type":"string"},"description":"role to id, or to none"},"for":{"type":"string","enum":["godot","unity","unreal"]},"save":{"type":"string"}"# },
+    Tool { name: "pick", title: "Answer a set", about: "The things chosen a role each: their paths, what is odd or missing, and one sheet of the set. Only what a sheet showed. save keeps it as a set.", schema: r#""roles":{"type":"object","additionalProperties":{"type":"string"},"description":"role to id, or to none"},"for":{"type":"string","enum":["godot","unity"]},"save":{"type":"string"}"# },
     Tool { name: "sets", title: "Kept sets", about: "The sets people and agents keep; with name, one role by role.", schema: r#""name":{"type":"string"}"# },
 ];
 fn required(name: &str) -> &'static str {
