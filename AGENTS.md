@@ -56,9 +56,11 @@ public-domain models and are credited (`docs/CREDITS.md`).
 - afk never writes to a source folder. What it makes goes in its own home, or where a command was told.
 - `get` writes only under its destination, including where a path would lead through a link, and never over
   a file without `--force`.
+- `get` refuses a destination at, under or above a source folder, and never copies a file onto itself.
 - A tar from a server is checked whole before one file is written. A package is unpacked only into afk's
   own folder, every name in it made a plain name.
-- A write that fails part way says what was and was not written, and running it again is safe.
+- A get that fails part way still says each file it wrote and notes them in the manifest; running it again is
+  safe.
 - The index lives on the machine that searches, not in the library.
 
 ### 4. Files are untrusted
@@ -119,9 +121,13 @@ read and trusted, and builds anywhere in a minute. A third needs the owner's yes
 - An engine counts as supported for a kind of asset only once a generated fixture of that kind opens in that
   engine and the properties that matter (size, materials, references, collision) are checked. Until then it
   is "experimental" in help and docs.
-- `afk get` writes a manifest, `.afk/assets.tsv` in the game's folder (above DEST, where project.godot or a
-  Unity project is, else DEST), of what it put where; `afk get --again` replays it for another engine. Every
-  `get` adds to it and none loses a line of it: the same id and engine replaces its own line.
+- `afk get` writes a manifest, `.afk/assets.tsv` at the game's root, of what it put where; `afk get --again`
+  hands the same things out for another engine, each in the folder it had, and says what that engine does not
+  take. A line afk cannot read is kept as it is. The file is written whole or not at all, sorted by id. A place
+  it names is checked like any other untrusted path.
+- An option the chosen engine's path cannot honour is an error or is said to be left out; it is never ignored,
+  and never noted as done.
+- A get through a server writes the same files as a get on the library's machine; a test compares them.
 
 ### 10. The ranker
 
