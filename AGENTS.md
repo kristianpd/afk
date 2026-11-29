@@ -144,7 +144,8 @@ read and trusted, and builds anywhere in a minute. A third needs the owner's yes
   it names is checked like any other untrusted path.
 - An option the chosen engine's path cannot honour is an error or is said to be left out; it is never ignored,
   and never noted as done.
-- A get through a server writes the same files as a get on the library's machine; a test compares them.
+- A get through a server writes the same files as a get on the library's machine, into an empty folder or one that
+  already holds assets; a test compares them.
 
 ### 10. The ranker
 

@@ -208,15 +208,22 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts
     // the server writes as if its DEST sat where this one does in its project, so the paths from the project's root are these
     let project = match engine { None | Some("godot") => crate::get::place_in(dest, false).map(|p| ("godot", p)), Some("unity") => crate::get::place_in(dest, true).map(|p| ("unity", p)), _ => None };
     let place = project.map(|(e, p)| format!(",\"project\":\"{e}\",\"at\":{}", json_str(&p))).unwrap_or_default();
-    let a = r.ask("POST", "/api/v1/get", Some(&format!("{{{what}{to}{opts}{place}}}")), Duration::from_secs(600))?;
+    let have = format!("{}{}", held(dest)?, if force { ",\"force\":true" } else { "" });
+    let a = r.ask("POST", "/api/v1/get", Some(&format!("{{{what}{to}{opts}{place}{have}}}")), Duration::from_secs(600))?;
     if a.status != 200 { return Err(format!("{}: {}", r.url, a.said())); }
     if !a.kind.starts_with("application/x-tar") { return Err(format!("{}: an answer that is not a tar", r.url)); }
     std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let (done, aside) = crate::tar::unpack(&a.body, dest, force, MOST_ANSWER as u64, &|p| p == "CREDITS.md" || p.starts_with(".afk/"))?;
+    let (done, aside) = crate::tar::unpack(&a.body, dest, force, MOST_ANSWER as u64, &|p| p == "CREDITS.md" || p == SPRITES || p.starts_with(".afk/"))?;
     let mut kept = 0;
     for (p, wrote) in &done {
         let _ = writeln!(out, "{} {}", if !*wrote { "already there" } else if engine.is_some() { "wrote" } else { "copied" }, p.display());
         kept += usize::from(!wrote);
+    }
+    // the sprite list the server made of DEST's and this get's sprites, afk's own to replace
+    if let Some((_, b)) = aside.iter().find(|x| x.0 == SPRITES) {
+        let p = dest.join(SPRITES);
+        crate::dest::own(dest, &p, b)?;
+        let _ = writeln!(out, "wrote {}", p.display());
     }
     if kept > 0 { out.push_str("--force writes over what is there\n"); }
     let here = format!("{}/", dest.display().to_string().trim_end_matches('/'));
@@ -243,6 +250,59 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts
     }
     if let Some((_, b)) = aside.iter().find(|x| x.0 == crate::serve::routes::FAILED) { return Err(text(b).chars().filter(|c| !c.is_control()).collect()); }
     Ok(0)
+}
+
+const SPRITES: &str = "sprites.json";
+/// Past this, DEST is too much to tell a server of.
+const MOST_HELD: usize = (4 << 20) - (64 << 10);
+/// What DEST holds, as a get through a server says it (docs/API.md), so the server's get is shaped by it as a get
+/// here is: each file's path from DEST, the guid in each Unity note, and the files afk reads again (the sprite list,
+/// materials). Not what is in folders whose names start with a dot, links, or the credits, which are this machine's.
+fn held(dest: &Path) -> Result<String, String> {
+    fn walk(base: &Path, d: &Path, out: &mut Vec<(String, std::path::PathBuf)>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') { continue; }
+            let p = e.path();
+            let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+            if m.is_dir() { walk(base, &p, out); continue; }
+            if !m.is_file() { continue; }
+            if let Ok(r) = p.strip_prefix(base) { out.push((r.to_string_lossy().replace('\\', "/"), p)); }
+        }
+    }
+    let mut all = Vec::new();
+    walk(dest, dest, &mut all);
+    all.sort();
+    let (mut have, mut guids, mut texts) = (Vec::new(), Vec::new(), Vec::new());
+    let mut size = 0;
+    for (rel, p) in all {
+        if rel == "CREDITS.md" { continue; }
+        let low = rel.to_ascii_lowercase();
+        let small = |most: u64| std::fs::metadata(&p).is_ok_and(|m| m.len() <= most);
+        if low.ends_with(".meta") && small(64 << 10) {
+            let t = String::from_utf8_lossy(&std::fs::read(&p).unwrap_or_default()).into_owned();
+            if let Some(g) = t.lines().find_map(|l| l.strip_prefix("guid:")).map(str::trim).filter(|g| g.len() == 32 && g.bytes().all(|b| b.is_ascii_hexdigit())) {
+                size += rel.len() + 40;
+                guids.push(format!("{}:{}", json_str(&rel), json_str(g)));
+                continue;
+            }
+        }
+        if rel == SPRITES || low.ends_with(".mat") || low.ends_with(".tres") {
+            let t = small(256 << 10).then(|| std::fs::read(&p).ok().and_then(|b| String::from_utf8(b).ok())).flatten();
+            match t {
+                Some(t) => { let j = json_str(&t); size += rel.len() + j.len() + 4; texts.push(format!("{}:{j}", json_str(&rel))); continue; }
+                // the list a get adds to cannot be left out of what the server is told
+                None if rel == SPRITES => return Err(format!("{}: over 256 KB, or not text; afk cannot add to it", p.display())),
+                None => {}
+            }
+        }
+        size += rel.len() + 4;
+        have.push(json_str(&rel));
+        if size > MOST_HELD { return Err(format!("{}: too many files to tell the server of; get into a folder of their own", dest.display())); }
+    }
+    if size > MOST_HELD { return Err(format!("{}: too many files to tell the server of; get into a folder of their own", dest.display())); }
+    Ok(format!(",\"have\":[{}],\"guids\":{{{}}},\"texts\":{{{}}}", have.join(","), guids.join(","), texts.join(",")))
 }
 
 /// The sets, read and changed on the server as `afk set` does here.

@@ -20,7 +20,7 @@ an asset file is run, the library is read only, and the server writes one folder
 - A request is asked for by an address, `localhost`, or a name given with `--host` (`--host nas.local`); any other
   name in `Host` is answered 421, so a page of another site that took a name over reaches nothing.
 - At most 64 connections at once and 16 from one address (a browser holds six and a few opened ahead). A request is refused past 16 KB of headers or 1 MB of
-  body, and dropped when its headers take more than 10 s, after 30 s of silence, or after 60 s in all.
+  body (4 MB for `/get`), and dropped when its headers take more than 10 s, after 30 s of silence, or after 60 s in all.
   A body is sent whole with a `Content-Length` (no chunks) and is one JSON value with
   `Content-Type: application/json`; a form a page of another site could send is refused. One request a
   connection.
@@ -220,14 +220,25 @@ needs `get` and answers a tar (`application/x-tar`) of what `afk get` would have
 files, what they need, and `CREDITS.md`. `for` is `godot`, `unity`, `gltf`, or left out for the files as
 they are. `"options": ["--collider", "--fit=tight", "--real-size"]` are the command line's options that shape the
 files, at most 40 words: `--as`, `--collider`, `--real-size`, `--mono`, `--rate`, `--trim`, `--level`, `--side`,
-`--flip-green`, `--related`, `--fit`, `--within`, `--max`, `--still`, `--limbs`. Where the files go, `--force` and
-`--credits` are the caller's; any other option is 400.
+`--flip-green`, `--related`, `--fit`, `--within`, `--max`, `--still`, `--limbs`. Where the files go and
+`--credits` are the caller's; any other option is 400. `"force": true` is `--force`.
 `"project": "godot", "at": "assets/props"` (or `"unity"`) says where the caller's DEST sits in its engine's
 project: its folders from the folder with project.godot, or with Assets and ProjectSettings. The server writes
 as if its DEST sat there, so res:// paths, import settings and guids are the bytes a get on the library's machine
 writes into that DEST. `at` is folder names split by `/`, none empty, `.` or `..`; anything else is 400. The tar
 holds only files the get wrote: never the project.godot or project folders the server made to stand for the
 caller's project.
+
+What is already in DEST shapes a get as much as the library does: a file there is kept (unless `force`), a Unity
+note's guid is what other files call it by, a material of the same name is compared, and `sprites.json` is added
+to. So the caller says what DEST holds, and the server's get starts from a copy of it:
+`"have": ["Textures/Rock.png", ...]` every file's path from DEST, `"guids": {"Textures/Rock.png.meta": "3f2a..."}`
+the guid in each `.meta`, and `"texts": {"sprites.json": "...", "Materials/Rock.mat": "..."}` the text of the
+sprite list and of each material (`.mat`, `.tres`) up to 256 KB. Paths are names split by `/`, none starting with
+a dot; folders whose names start with a dot, links and `CREDITS.md` are not said. Files in `have` stand empty on
+the server; only what the get wrote comes back, so the tar's files and the manifest are those of a get into the
+caller's DEST. `sprites.json` in the tar is the whole list, the caller's with this get's added, and replaces the
+caller's. This body may be up to 4 MB; the command line says a DEST past that is too full and writes nothing.
 
 What the command said of the files comes first in the tar as `.afk/get.txt`, lines of text: what was made and how
 (`made DEST/x.wav  (one channel, ...)`), fitted collision shapes, sizes, `carried over:`, `approximated:` and
@@ -265,7 +276,7 @@ owner alone. From then on:
 - `find`, `show`, `like`, `theme`, `packs`, `sheet`, `pick` and `collider` go through `/run`, with the game's
   rejected ids sent along. A sheet is fetched into the local sheet folder and its `sheet:` line says that path.
 - `get ID... DEST` and `get --set NAME DEST` go through `/get` with every option that shapes the files, and the
-  tar is unpacked under DEST alone, keeping what is there unless `--force`. `.afk/get.txt` is printed, with
+  tar is unpacked under DEST alone, keeping what is there unless `--force`; what DEST holds is said with it. `.afk/get.txt` is printed, with
   `DEST/` said as the destination, and `CREDITS.md` is added line by line to DEST's (or `--credits FILE`), never
   written over it; `.afk/assets.tsv` goes into the game's manifest. Ids only. `get --again` reads the game's
   manifest here and asks `/get` for each folder.

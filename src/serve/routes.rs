@@ -9,7 +9,7 @@ use crate::notes::{self, Notes};
 use crate::search::Index;
 use crate::util::{json_str, Json};
 use crate::Args;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -617,9 +617,12 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
         None => Ok(()),
     };
     made.map_err(|e| Response::error(500, &e.to_string()))?;
+    stage(&j, &dest)?;
     let mut words = ids;
     words.push(dest.display().to_string());
-    let mut a = args(words, &[("for", to), (IN_DEST, Some(""))]);
+    // what is there is kept unless the caller says --force, as here
+    let force = j.get("force").and_then(|f| f.bool()) == Some(true);
+    let mut a = args(words, &[("for", to), (IN_DEST, Some("")), ("force", force.then_some(""))]);
     a.opts.extend(given.opts);
     let cx = ctx(sv, who, ix, vec![]);
     let mut out = String::new();
@@ -637,11 +640,39 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     files.sort();
     // what it said, but for what the caller says itself: the files it unpacks and where the credits and the manifest went
     let said: String = unsaid(&cx, &out.replace(&here, "DEST")).lines()
-        .filter(|l| !["copied ", "wrote ", "already there ", "credit ", "manifest "].iter().any(|p| l.starts_with(p)))
+        .filter(|l| !["copied ", "wrote ", "credit ", "manifest "].iter().any(|p| l.starts_with(p)))
         .map(|l| format!("{l}\n")).collect();
     if !said.is_empty() { files.insert(0, (REPORT.to_string(), said.into_bytes())); }
     let t = crate::tar::write(&files).map_err(|e| Response::error(500, &e))?;
     Ok(Response::bytes("application/x-tar", t))
+}
+/// What the caller's DEST holds, put in this DEST as stand-ins: an empty file for each path in `have`, a note with
+/// its guid for each of `guids`, and the bytes of each of `texts`. A get here is then shaped by them as one there
+/// is; none of them is sent back unless the get wrote it.
+fn stage(j: &Json, dest: &Path) -> Result<(), Response> {
+    let bad = |m: &str| Response::error(400, m);
+    let plain = |p: &str| p.len() <= 4096 && p.split('/').count() <= 64 && p.split('/').all(|c| !c.is_empty() && !c.starts_with('.') && c.len() <= 255 && !c.chars().any(|x| x.is_control() || matches!(x, '\\' | ':')));
+    let mut put: BTreeMap<String, String> = BTreeMap::new();
+    let have = j.list("have");
+    if have.len() > 200_000 { return Err(bad("have: at most 200000 files")); }
+    for h in have { put.insert(h.str().filter(|p| plain(p)).ok_or_else(|| bad("have: DEST's files, each its folders and name from DEST split by /"))?.into(), String::new()); }
+    for (k, f) in [("guids", true), ("texts", false)] {
+        let Some(v) = j.get(k) else { continue };
+        let Json::Obj(v) = v else { return Err(bad(&format!("{k}: an object of paths"))) };
+        for (p, x) in v {
+            let x = x.str().ok_or_else(|| bad(&format!("{k}: text for each path")))?;
+            if !plain(p) || (f && !(x.len() == 32 && x.bytes().all(|b| b.is_ascii_hexdigit()))) { return Err(bad(&format!("{k}: {p:?}"))); }
+            put.insert(p.clone(), if f { format!("fileFormatVersion: 2\nguid: {x}\n") } else { x.to_string() });
+        }
+    }
+    for (p, b) in &put {
+        let at = dest.join(p);
+        // the server's own stand-in for the caller's project file
+        if at.is_file() { continue; }
+        let made = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&at)).and_then(|mut f| std::io::Write::write_all(&mut f, b.as_bytes()));
+        made.map_err(|_| bad(&format!("have: {p:?} cannot be a file there")))?;
+    }
+    Ok(())
 }
 /// The files of `wrote` under `base`, once each, from `base`.
 fn packed(base: &Path, wrote: &[PathBuf], out: &mut Vec<(String, Vec<u8>)>, total: &mut u64) -> Result<(), String> {

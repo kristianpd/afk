@@ -536,10 +536,15 @@ fn a_get_through_a_server_writes_what_a_get_here_writes() {
     let p = l.dir.join("lib/ui/hud-pack/Icons/ICON_Skull.png");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(&p, fixture::png(64, 64, |x, y| if (8..56).contains(&x) && (8..56).contains(&y) { [200, 40, 40, 255] } else { [0; 4] })).unwrap();
+    std::fs::write(p.with_file_name("ICON_Heart.png"), fixture::png(64, 64, |x, y| if (4..40).contains(&x) && (16..60).contains(&y) { [40, 200, 40, 255] } else { [0; 4] })).unwrap();
+    std::fs::create_dir_all(l.dir.join("lib/models/hero-pack/FBX")).unwrap();
+    std::fs::write(l.dir.join("lib/models/hero-pack/FBX/Hero.fbx"), fixture::skinned("Skin.png")).unwrap();
+    std::fs::write(l.dir.join("lib/models/hero-pack/FBX/Skin.png"), fixture::png(16, 16, |x, _| [x as u8 * 16, 90, 60, 255])).unwrap();
     l.ok(&["index"]);
     let t = l.token("laptop", "look,get");
     let sv = l.serve(&[]);
     let ids = [l.id("guard tower"), l.ok(&["find", "skull", "-k", "ui"]).lines().nth(1).unwrap()[..8].to_string(), l.id("rifle shot")];
+    let (heart, hero) = (l.ok(&["find", "heart", "-k", "ui"]).lines().nth(1).unwrap()[..8].to_string(), l.ok(&["find", "hero", "-k", "model"]).lines().nth(1).unwrap()[..8].to_string());
     let far = l.dir.join("far");
     std::fs::create_dir_all(far.join("tmp")).unwrap();
     let afk = |args: &[&str], input: &str| {
@@ -552,29 +557,55 @@ fn a_get_through_a_server_writes_what_a_get_here_writes() {
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
     afk(&["login", &format!("http://{}", sv.at)], &format!("{t}\n"));
-    // the same get, here and through the server, into a folder deep in a project of each engine
-    for (engine, extra) in [("godot", &["--collider", "--side", "32"][..]), ("unity", &[][..])] {
-        let (mut said, mut wrote) = (Vec::new(), Vec::new());
-        for (who, game) in [("here", l.dir.join(format!("games/{engine}-here"))), ("far", l.dir.join(format!("games/{engine}-far")))] {
-            if engine == "godot" { std::fs::create_dir_all(&game).unwrap(); std::fs::write(game.join("project.godot"), "[application]\n").unwrap(); }
+    // the same get, here and through the server, into a folder deep in a project of each engine; then into the
+    // same folders again, now that they hold assets: what is there shapes what is written
+    for (engine, extra) in [("godot", &["--collider", "--side", "32"][..]), ("unity", &["--side", "32"][..])] {
+        let games = [l.dir.join(format!("games/{engine}-here")), l.dir.join(format!("games/{engine}-far"))];
+        for game in &games {
+            if engine == "godot" { std::fs::create_dir_all(game).unwrap(); std::fs::write(game.join("project.godot"), "[application]\n").unwrap(); }
             else { for d in ["Assets", "ProjectSettings"] { std::fs::create_dir_all(game.join(d)).unwrap(); } }
-            let dest = game.join(if engine == "godot" { "assets/props" } else { "Assets/Art/Props" });
-            let mut args = vec!["get"];
-            args.extend(ids.iter().map(|s| s.as_str()));
-            args.extend([dest.to_str().unwrap(), "--for", engine]);
-            args.extend_from_slice(extra);
-            let o = if who == "here" { l.ok(&args) } else { afk(&args, "") };
-            let mut lines: Vec<String> = o.replace(game.to_str().unwrap(), "GAME").lines().map(String::from).collect();
-            lines.sort();
-            said.push(lines);
-            wrote.push(files(&game));
         }
-        assert_eq!(said[0], said[1], "{engine}: what it says");
-        assert_eq!(wrote[0].keys().collect::<Vec<_>>(), wrote[1].keys().collect::<Vec<_>>(), "{engine}: the files");
-        for (k, v) in &wrote[0] { assert!(wrote[1][k] == *v, "{engine}: {k} differs:\n{}\n---\n{}", String::from_utf8_lossy(v), String::from_utf8_lossy(&wrote[1][k])); }
-        if engine == "godot" {
-            let body = String::from_utf8_lossy(&wrote[1]["assets/props/SM_Bld_GuardTower_01_body.tscn"]).into_owned();
-            assert!(body.contains("res://assets/props/SM_Bld_GuardTower_01.fbx") && said[1].iter().any(|l| l.ends_with("place res://assets/props/SM_Bld_GuardTower_01_body.tscn")), "{body}{:?}", said[1]);
+        let first = [ids[0].as_str(), ids[1].as_str(), ids[2].as_str(), hero.as_str()];
+        for (round, these, force) in [(1, &first[..], false), (2, &[heart.as_str(), hero.as_str()][..], false), (3, &[heart.as_str(), hero.as_str()][..], true)] {
+            if round == 2 {
+                // Unity gave the game's files guids of its own, and the game keeps a sprite list of its own
+                for game in &games {
+                    for (k, v) in files(game) {
+                        if k.ends_with(".meta") { let t = String::from_utf8(v).unwrap(); let g = t.lines().find_map(|l| l.strip_prefix("guid: ")).unwrap().to_string(); std::fs::write(game.join(&k), t.replace(&g, &g.chars().rev().collect::<String>())).unwrap(); }
+                    }
+                }
+            }
+            let (mut said, mut wrote) = (Vec::new(), Vec::new());
+            for (who, game) in [("here", &games[0]), ("far", &games[1])] {
+                let dest = game.join(if engine == "godot" { "assets/props" } else { "Assets/Art/Props" });
+                let mut args = vec!["get"];
+                args.extend(these.iter());
+                args.extend([dest.to_str().unwrap(), "--for", engine]);
+                args.extend_from_slice(extra);
+                if force { args.push("--force"); }
+                let o = if who == "here" { l.ok(&args) } else { afk(&args, "") };
+                let mut lines: Vec<String> = o.replace(game.to_str().unwrap(), "GAME").lines().map(String::from).collect();
+                lines.sort();
+                said.push(lines);
+                wrote.push(files(game));
+            }
+            assert_eq!(said[0], said[1], "{engine} {round}: what it says");
+            assert_eq!(wrote[0].keys().collect::<Vec<_>>(), wrote[1].keys().collect::<Vec<_>>(), "{engine} {round}: the files");
+            for (k, v) in &wrote[0] { assert!(wrote[1][k] == *v, "{engine} {round}: {k} differs:\n{}\n---\n{}", String::from_utf8_lossy(v), String::from_utf8_lossy(&wrote[1][k])); }
+            if engine == "godot" && round == 1 {
+                let body = String::from_utf8_lossy(&wrote[1]["assets/props/SM_Bld_GuardTower_01_body.tscn"]).into_owned();
+                assert!(body.contains("res://assets/props/SM_Bld_GuardTower_01.fbx") && said[1].iter().any(|l| l.ends_with("place res://assets/props/SM_Bld_GuardTower_01_body.tscn")), "{body}{:?}", said[1]);
+            }
+            if round == 2 {
+                let sprites = String::from_utf8_lossy(&wrote[1][if engine == "godot" { "assets/props/sprites.json" } else { "Assets/Art/Props/sprites.json" }]).into_owned();
+                assert!(sprites.contains(&ids[1]) && sprites.contains(&heart), "{engine}: both sprites are listed: {sprites}");
+            }
+            if engine == "unity" && round > 1 {
+                // the material wears the texture by the guid the game gave it
+                let meta = String::from_utf8_lossy(&wrote[1]["Assets/Art/Props/Textures/Skin.png.meta"]).into_owned();
+                let g = meta.lines().find_map(|l| l.strip_prefix("guid: ")).unwrap();
+                assert!(wrote[1].iter().any(|(k, v)| k.ends_with(".mat") && String::from_utf8_lossy(v).contains(g)), "{engine} {round}: no material wears {g}");
+            }
         }
     }
     // a get that fails part way, here and there alike: what was written comes, is noted and credited, and the failure is said
