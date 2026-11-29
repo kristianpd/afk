@@ -936,55 +936,22 @@ fn package(all: &[(String, Vec<u8>)]) -> Vec<u8> {
     z
 }
 #[test]
-fn what_models_wear_is_learnt_from_a_package() {
-    let b = Box_::new("learn");
+fn a_list_kept_in_the_home_says_what_a_packs_models_wear() {
+    // what an older afk learn kept: home/worn/PACK/list.txt, read like a list a pack ships
+    let b = Box_::new("worn");
     let one = |r, g, bl| fixture::png(8, 8, move |_, _| [r, g, bl, 255]);
-    for (i, n) in ["Cart_01", "Shed_01", "Pump_01", "Gate_01", "Kerb_01"].iter().enumerate() { b.put(&format!("lib/yard-pack/FBX/{n}.fbx"), &fixture::cube(50.0, 100.0 + 37.0 * i as f64, 100.0, 1.0, true, true)); }
-    for (n, p) in [("Rust", one(200, 10, 10)), ("Moss", one(10, 160, 20)), ("Sky", one(20, 40, 220))] { b.put(&format!("lib/yard-pack/Textures/{n}.png"), &p); }
+    for (i, n) in ["Cart_01", "Kerb_01"].iter().enumerate() { b.put(&format!("lib/yard-pack/FBX/{n}.fbx"), &fixture::cube(50.0, 100.0 + 37.0 * i as f64, 100.0, 1.0, true, true)); }
+    b.put("lib/yard-pack/Textures/Rust.png", &one(200, 10, 10));
     b.put("lib/other-pack/FBX/Cart_01.fbx", &fixture::cube(51.0, 300.0, 100.0, 1.0, true, true));
+    b.put("home/worn/yard-pack/list.txt", b"Prefab Name: Cart_01\n    Mesh Name: Cart_01\n        Slot: Rust\n            Albedo: Rust.png (_MainTex)\n");
     b.ok(&["add", "../lib", "--name", "lib"]);
     b.ok(&["index"]);
     let is = |n: &str, p: &str| { let o = b.afk(&["find", n, "-k", "model", "-p", p, "--json"]).1; assert!(o.contains(&format!("\"name\":\"{n}\"")), "{o}"); o.split("\"name\":").find(|l| l.contains(n) && l.contains("\"tags\"")).unwrap().to_string() };
     let coloured = |o: &str| ["red", "orange", "yellow", "green", "blue", "grey", "white"].iter().any(|c| o.contains(&format!("\"{c}\"")));
-    assert!(!coloured(&is("Cart_01", "yard-pack")));
-    let g = |c: char| c.to_string().repeat(32);
-    let mat = |n: &str, key: &str, pic: &str, c: &str| format!("%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: {n}\n  m_Shader: {{fileID: 46, guid: 0000000000000000f000000000000000, type: 0}}\n  m_SavedProperties:\n    m_TexEnvs:\n    - {key}:\n        m_Texture: {{fileID: 2800000, guid: {pic}, type: 3}}\n        m_Scale: {{x: 1, y: 1}}\n        m_Offset: {{x: 0, y: 0}}\n    m_Colors:\n    - _Color: {c}\n");
-    let prefab = |mesh: &str, m: &str| format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: x\n--- !u!33 &2\nMeshFilter:\n  m_GameObject: {{fileID: 1}}\n  m_Mesh: {{fileID: 4300000, guid: {mesh},\n    type: 3}}\n--- !u!23 &3\nMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Materials:\n  - {{fileID: 2100000,\n    guid: {m}, type: 2}}\n  m_StaticBatchInfo:\n    firstSubMesh: 0\n");
-    let over = |mesh: &str, m: &str| format!("%YAML 1.1\n--- !u!1001 &1\nPrefabInstance:\n  m_Modification:\n    m_Modifications:\n    - target: {{fileID: 7, guid: {mesh}, type: 3}}\n      propertyPath: m_Name\n      value: x\n      objectReference: {{fileID: 0}}\n    - target: {{fileID: 9, guid: {mesh},\n        type: 3}}\n      propertyPath: m_Materials.Array.data[0]\n      value: \n      objectReference: {{fileID: 2100000, guid: {m}, type: 2}}\n  m_SourcePrefab: {{fileID: 100100000, guid: {mesh}, type: 3}}\n");
-    let skin = |mesh: &str, m: &str| format!("%YAML 1.1\n--- !u!137 &3\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Materials:\n  - {{fileID: 2100000, guid: {m}, type: 2}}\n  m_Mesh: {{fileID: 4300000, guid: {mesh}, type: 3}}\n");
-    let (white, none) = ("{r: 1, g: 1, b: 1, a: 1}", "00000000000000000000000000000000");
-    let mut all = vec![];
-    for (c, p, t) in [
-        ('a', "A/Models/Cart_01.fbx", String::new()), ('b', "A/Models/Shed_01.fbx", String::new()), ('c', "A/Models/Pump_01.fbx", String::new()), ('d', "A/Models/Gate_01.fbx", String::new()),
-        ('B', "A/Models/Gate_01.asset", String::new()), ('1', "A/T/Rust.png", String::new()), ('2', "A/T/Moss.png", String::new()), ('3', "A/T/Sky.png", String::new()),
-        ('4', "A/M/Rust.mat", mat("Rust", "_MainTex", &g('1'), white)), ('5', "A/M/Moss.mat", mat("Moss", "_MainTex", &g('2'), white)), ('6', "A/M/Sky.mat", mat("Sky", "_ColorMap", &g('3'), white).replace("fileID: 46, guid: 0000000000000000f", "fileID: 48, guid: 1234567890123456f")),
-        ('7', "A/M/Pink.mat", mat("Plain", "_MainTex", none, "{r: 0.9, g: 0.8, b: 0.05, a: 1}").replace("fileID: 2800000", "fileID: 0")),
-        // one of another name comes first and paints it otherwise
-        ('8', "A/P/Alt.prefab", prefab(&g('a'), &g('5'))), ('9', "A/P/Cart_01.prefab", prefab(&g('a'), &g('4'))),
-        ('C', "A/P/Gate_01.prefab", prefab(&"cd".repeat(16), &g('4'))), ('e', "A/P/Shed_01.prefab", over(&g('b'), &g('7'))), ('f', "A/P/Pump_01.prefab", skin(&g('c'), &g('6'))), ('A', "A/S/Yard.unity", prefab(&g('d'), &g('4'))),
-    ] {
-        let c = if c == 'A' { "ab".repeat(16) } else if c == 'C' { "ac".repeat(16) } else if c == 'B' { "cd".repeat(16) } else { g(c) };
-        all.push((format!("{c}/asset"), if t.is_empty() { vec![0u8; 700] } else { t.into_bytes() }));
-        all.push((format!("{c}/pathname"), format!("{p}\n00").into_bytes()));
-    }
-    let z = package(&all);
-    b.put("from/yard-pack/yard.unitypackage", &z);
-    let o = b.ok(&["learn", "../from/yard-pack/yard.unitypackage"]);
-    assert!(o.contains("yard-pack: what 3 models wear"), "{o}");
-    let o = b.ok(&["index"]);
-    assert!(o.contains("5 files to measure"), "only that pack's: {o}");
-    for (n, c) in [("Cart_01", "red"), ("Pump_01", "blue"), ("Shed_01", "yellow")] { let o = is(n, "yard-pack"); assert!(o.contains(&format!("\"{c}\"")), "{n} {c}: {o}"); }
-    for n in ["Gate_01", "Kerb_01"] { assert!(!coloured(&is(n, "yard-pack")), "{n}"); }
+    let o = is("Cart_01", "yard-pack");
+    assert!(o.contains("\"red\""), "{o}");
+    assert!(!coloured(&is("Kerb_01", "yard-pack")));
     assert!(!coloured(&is("Cart_01", "other-pack")));
-    // the same again changes nothing
-    b.ok(&["learn", "../from/yard-pack/yard.unitypackage"]);
-    assert!(!b.ok(&["index"]).contains("to measure"));
-    for (f, p) in [("../from/yard-pack/yard.unitypackage", "../x"), ("../from/yard-pack/yard.unitypackage", ".."), ("../from/yard-pack/yard.unitypackage", "a/b")] { assert_ne!(b.afk(&["learn", f, "-p", p]).0, 0); }
-    for cut in [0, 5, 10, 200, z.len() / 2, z.len() - 400] {
-        b.put("cut.unitypackage", &z[..cut]);
-        let (c, o) = b.afk(&["learn", "../cut.unitypackage", "-p", "cut"]);
-        assert!(c != 101 && !o.contains("panicked"), "{cut}: {o}");
-    }
 }
 #[test]
 fn a_package_is_carried_and_cannot_write_outside() {

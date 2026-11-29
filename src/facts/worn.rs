@@ -86,8 +86,8 @@ pub fn dress(s: &mut Solid, path: &Path, pack: &str, c: &Cache) {
     };
     let mut which: Vec<usize> = (0..s.mats.len()).filter(|i| bare(&s.mats[*i])).collect();
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-    // what was learnt of the pack is surer than what it says of itself
-    let kept = crate::learn::kept(pack);
+    // a list kept in the home for the pack (an older afk learn wrote them) is surer than what it says of itself
+    let kept = crate::util::home().join("worn").join(pack);
     let learnt = || read_at(&kept.join("list.txt"));
     for l in [c.worn(&kept, learnt), list(path, pack, c)].into_iter().flatten() {
         let Some(slots) = l.get(&stem) else { continue };

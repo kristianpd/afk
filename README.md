@@ -235,7 +235,6 @@ neither column has not been judged and is listed, so new answers are judged inst
 | `afk set [NAME [ROLE=ID...]]` | the sets kept, shown or changed |
 | `afk get ID... DEST` | copy it and what it needs for an engine, with a credit line |
 | `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |
-| `afk learn FILE.unitypackage` | which picture each model of a pack wears |
 | `afk collider ID` | fit simple collision shapes to a model |
 | `afk describe todo\|add\|help` | words from a describer of your choice |
 | `afk reject`, `unreject`, `want`, `log` | per game: what was turned down and wanted |
