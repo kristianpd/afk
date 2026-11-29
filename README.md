@@ -278,6 +278,7 @@ A sheet with no `-o` goes in `afk-sheets` in the temp folder; afk deletes its ow
 | `docs/` | [API.md](docs/API.md): the server's routes; [INDEX.md](docs/INDEX.md): how files are grouped and read; [BENCHMARKS.md](docs/BENCHMARKS.md): what was measured |
 | `tools/trial.py` | tries a new build on a copy of afk's home and says what changed |
 | `tools/rebuild` | builds a Godot project from each of a folder's Unity packages and checks that every scene loads |
+| `tools/verify-unity-import` | makes a small library, puts each kind of asset into a Unity project with `afk get --for unity`, imports it in Unity's batch mode and says per kind: works, loss (said by afk) or broken |
 
 ## Developing
 
@@ -285,7 +286,12 @@ A sheet with no `-o` goes in `afk-sheets` in the temp folder; afk deletes its ow
 env -u AFK_WORDS cargo test --release
 python3 -I tools/trial_test.py
 python3 -I tools/rebuild/rebuild_test.py
+python3 -I tools/verify-unity-import/verify_test.py
 ```
+
+With Unity on the machine (an editor signed in once, so batch mode has a licence),
+`python3 -I tools/verify-unity-import/verify.py --work DIR [--unity PATH]` imports what `get --for unity` makes and checks
+sizes, facing, materials and their pictures, sprite borders and sound lengths. Without Unity it says it skipped.
 
 ## License
 

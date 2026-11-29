@@ -3375,3 +3375,19 @@ fn two_assets_never_share_an_id() {
     let (c, o) = b.afk(&["show", "5839c5c7"]);
     assert!(c != 0 && o.contains("could be") && o.contains(ids[0]) && o.contains(ids[1]), "{o}");
 }
+#[test]
+fn unity_is_given_a_sprite_border_and_told_a_scene_is_one_mesh() {
+    let b = Box_::new("unity-said");
+    b.put("lib/kit/project.godot", b"config_version=5\n");
+    b.put("lib/kit/UI/Panel_Frame.png", &fixture::frame_png(64, 32, 6));
+    let boxes = "[sub_resource type=\"BoxMesh\" id=\"B\"]\n\n[node name=\"Yard\" type=\"Node3D\"]\n\n[node name=\"A\" type=\"MeshInstance3D\" parent=\".\"]\nmesh = SubResource(\"B\")\n\n[node name=\"C\" type=\"MeshInstance3D\" parent=\".\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0, 0)\nmesh = SubResource(\"B\")\n";
+    b.put("lib/kit/Scenes/Yard.tscn", format!("[gd_scene format=3]\n\n{boxes}").as_bytes());
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let o = b.ok(&["get", &b.id("panel frame"), "u", "--for", "unity"]);
+    let meta = std::fs::read_to_string(b.dir.join("game/u/Panel_Frame.png.meta")).unwrap();
+    assert!(meta.contains("textureType: 8") && meta.contains("spriteBorder: {x: 6, y: 6, z: 6, w: 6}"), "{meta}");
+    assert!(o.contains("stretch borders measured from the picture"), "{o}");
+    let o = b.ok(&["get", &b.id("yard"), "s", "--for", "unity"]);
+    assert!(b.dir.join("game/s/Yard.fbx").is_file() && o.contains("Yard: one mesh of what the scene places"), "{o}");
+}

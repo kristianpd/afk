@@ -130,10 +130,17 @@ impl Job {
             self.write(&t, &s.bytes().ok_or(format!("{name}: cannot be read"))?)?;
             t
         } };
+        // what of a sprite may stretch, measured from its picture: Unity's border is left, bottom, right, top
+        let border = if role == "sprite" && self.to == To::Unity { s.pic().as_ref().and_then(art::sprite).filter(|p| p.across.is_some() || p.down.is_some()) } else { None };
+        let border = border.map_or(String::new(), |p| {
+            let ([l, r], [t, b]) = (p.across.unwrap_or_default(), p.down.unwrap_or_default());
+            self.near.insert(format!("{name}: stretch borders measured from the picture (left {l} right {r} top {t} bottom {b})"));
+            format!("  spriteBorder: {{x: {l}, y: {b}, z: {r}, w: {t}}}\n")
+        });
         self.meta(&at, &match role {
             "normal" => "TextureImporter:\n  serializedVersion: 12\n  mipmaps:\n    sRGBTexture: 0\n    enableMipMap: 1\n  textureType: 1\n  textureShape: 1\n".to_string(),
             "data" => "TextureImporter:\n  serializedVersion: 12\n  mipmaps:\n    sRGBTexture: 0\n    enableMipMap: 1\n  textureType: 0\n  textureShape: 1\n".into(),
-            "sprite" => "TextureImporter:\n  serializedVersion: 12\n  mipmaps:\n    sRGBTexture: 1\n    enableMipMap: 0\n  spriteMode: 1\n  alphaIsTransparency: 1\n  textureType: 8\n  textureShape: 1\n".into(),
+            "sprite" => "TextureImporter:\n  serializedVersion: 12\n  mipmaps:\n    sRGBTexture: 1\n    enableMipMap: 0\n  spriteMode: 1\n  alphaIsTransparency: 1\n  textureType: 8\n  textureShape: 1\n".to_string() + &border,
             _ => "TextureImporter:\n  serializedVersion: 12\n  mipmaps:\n    sRGBTexture: 1\n    enableMipMap: 1\n  textureType: 0\n  textureShape: 1\n".into(),
         })?;
         self.put.insert(key, at.clone());
@@ -416,6 +423,7 @@ impl Job {
             return Ok(t);
         }
         let at = format!("{at}.{}", if self.to == To::Unity { "fbx" } else { "glb" });
+        if matches!(ext.as_str(), "tscn" | "prefab" | "unity") { self.near.insert(format!("{}: one mesh of what the scene places, each part where it stood; the parts are not apart", stem(at.rsplit('/').next().unwrap_or(&at)))); }
         self.made(&s, &at, &find)?;
         self.scaled(&at)?;
         Ok(at)
