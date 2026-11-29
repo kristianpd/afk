@@ -60,15 +60,10 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
         }
     }
     let main_at = want.iter().find(|w| w.0 == full).map(|w| w.1.clone()).unwrap_or_else(|| name(&full));
-    let e = |e: std::io::Error| e.to_string();
     let (mut copied, mut kept) = (Vec::new(), Vec::new());
     for (from, rel) in want {
         let to = dest.join(rel);
-        let same = std::fs::metadata(&to).ok().map(|m| m.len());
-        if same.is_some() && !force { kept.push(to); continue; }
-        if let Some(d) = to.parent() { std::fs::create_dir_all(d).map_err(e)?; }
-        std::fs::copy(&from, &to).map_err(|x| format!("{}: {x}", from.display()))?;
-        copied.push(to);
+        if crate::dest::copy(dest, &to, &from, force)? { copied.push(to); } else { kept.push(to); }
     }
     Ok(Got { at: main_at, copied, kept, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main) })
 }
@@ -114,7 +109,7 @@ pub fn rebase(dest: &Path, wrote: &[PathBuf], kept: &[PathBuf]) -> Option<String
             if rest[first.len()..].starts_with('/') && tops.contains(first) { o.push_str(&pre); o.push('/'); }
         }
         o.push_str(rest);
-        if o != t && std::fs::write(f, o).is_ok() { moved += 1; }
+        if o != t && crate::dest::own(dest, f, o.as_bytes()).is_ok() { moved += 1; }
     }
     let mut said = String::new();
     if moved > 0 { said = format!("res:// paths in {moved} files now start at res://{pre}/, where DEST is in its project"); }
@@ -128,14 +123,6 @@ pub fn credit(r: &Rec, root: &Path, main: &str) -> String {
     let pack = pack_dir(root, main, &r.pack);
     let licence = std::fs::read_dir(&pack).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).find(|n| { let n = n.to_lowercase(); n.contains("licen") || n.contains("eula") || n == "pack.md" })).unwrap_or(None);
     format!("- {} from {}{}", r.name, r.pack, licence.map(|l| format!(" (see {} in the pack)", l)).unwrap_or_else(|| " (licence not found in the pack)".into()))
-}
-/// A credit line added to a credits file, once.
-pub fn credit_to(p: &Path, l: &str) -> Result<(), String> {
-    let t = std::fs::read_to_string(p).unwrap_or_default();
-    if t.lines().any(|x| x == l) { return Ok(()); }
-    if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
-    let sep = if t.is_empty() || t.ends_with('\n') { "" } else { "\n" };
-    std::fs::write(p, format!("{t}{sep}{l}\n")).map_err(|e| e.to_string())
 }
 /// A Unity file and everything it points at by guid, each with its note, all byte for byte in their places.
 pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<Got, String> {
@@ -164,10 +151,7 @@ pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<
         let Ok(rel) = f.strip_prefix(&root) else { continue };
         if !f.is_file() { continue; }
         let at = dest.join(rel);
-        if at.exists() && !force { kept.push(at); continue; }
-        if let Some(d) = at.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
-        std::fs::copy(&f, &at).map_err(|x| format!("{}: {x}", f.display()))?;
-        copied.push(at);
+        if crate::dest::copy(dest, &at, &f, force)? { copied.push(at); } else { kept.push(at); }
     } }
     Ok(Got { at: PathBuf::new(), copied, kept, missing: missing.into_iter().collect(), rooted: false, credit: String::new() })
 }

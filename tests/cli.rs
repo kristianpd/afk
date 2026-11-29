@@ -240,6 +240,40 @@ fn get_copies_model_texture_and_credit() {
     assert_eq!(std::fs::read_to_string(d.join("CREDITS.md")).unwrap(), credit);
 }
 
+#[cfg(unix)]
+#[test]
+fn get_writes_under_dest_alone_and_a_retry_keeps_what_is_there() {
+    use std::os::unix::fs::symlink;
+    let b = Box_::new("dest");
+    b.library();
+    let tower = b.id("guard tower");
+    let away = b.dir.join("away");
+    b.put("away/theirs.png", b"theirs");
+    // a link in DEST that leads out of it is never written through, with --force or without, by a copy or an engine's writer
+    for (dest, link, extra) in [("out", "atlas.png", &[][..]), ("out2", "CREDITS.md", &[][..]), ("out3", "SM_Bld_GuardTower_01.fbx.import", &["--for", "godot"][..])] {
+        std::fs::create_dir_all(b.dir.join("game").join(dest)).unwrap();
+        symlink(away.join("theirs.png"), b.dir.join("game").join(dest).join(link)).unwrap();
+        for force in [false, true] {
+            let mut args = vec!["get", tower.as_str(), dest];
+            args.extend_from_slice(extra);
+            if force { args.push("--force"); }
+            let (c, o) = b.afk(&args);
+            assert!(c != 0 && o.contains("leads out of"), "{dest} {force}: {o}");
+        }
+    }
+    assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1, "nothing written outside DEST");
+    assert_eq!(std::fs::read(away.join("theirs.png")).unwrap(), b"theirs");
+    // a retry keeps what the game changed, and adds to the credits it keeps
+    b.put("game/g/CREDITS.md", b"- our own music\n");
+    b.ok(&["get", &tower, "g", "--for", "godot"]);
+    let import = b.dir.join("game/g/SM_Bld_GuardTower_01.fbx.import");
+    std::fs::write(&import, b"edited").unwrap();
+    let o = b.ok(&["get", &tower, "g", "--for", "godot"]);
+    assert!(o.contains("already there") && std::fs::read(&import).unwrap() == b"edited", "{o}");
+    let credits = std::fs::read_to_string(b.dir.join("game/g/CREDITS.md")).unwrap();
+    assert!(credits.starts_with("- our own music\n") && credits.matches("SM_Bld_GuardTower_01 from fort-pack").count() == 1, "{credits}");
+}
+
 #[test]
 fn get_follows_godot_paths() { godot_get("tscn", true); }
 #[test]

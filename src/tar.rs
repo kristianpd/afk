@@ -1,8 +1,6 @@
 //! A POSIX ustar archive, written and read by hand. Regular files only; an
 //! archive from outside is checked whole before anything is written.
 
-use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const BLOCK: usize = 512;
@@ -162,75 +160,27 @@ fn scan(tar: &[u8], most: u64) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-/// Checks that no part of `rel` under `dest` is a symlink or a file in the way.
-/// Says whether the whole path is already there.
-fn under(dest: &Path, rel: &str, dir: bool) -> Result<bool, String> {
-    let mut p = dest.to_path_buf();
-    let parts: Vec<&str> = rel.split('/').collect();
-    for (i, c) in parts.iter().enumerate() {
-        p.push(c);
-        match fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_symlink() => return Err(format!("symlink in the way: {}", p.display())),
-            Ok(m) => {
-                let last = i + 1 == parts.len();
-                if !last && !m.is_dir() {
-                    return Err(format!("not a folder: {}", p.display()));
-                }
-                if last && m.is_dir() != dir {
-                    return Err(format!("wrong kind in the way: {}", p.display()));
-                }
-                if last {
-                    return Ok(true);
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(format!("{}: {}", p.display(), e)),
-        }
-    }
-    Ok(false)
-}
-
-/// Writes each regular file of an untrusted tar under `dest`; says for each
-/// whether it was written or kept (already there, no `force`). The whole
-/// archive is checked first, so a bad one writes nothing. `most` bounds the
-/// bytes of all files together. A file `aside` takes is not written but handed back with its bytes.
+/// Writes each regular file of an untrusted tar under `dest`, as every write of `get` goes (crate::dest); says
+/// for each whether it was written or kept (already there, no `force`). The whole archive is checked first, so a
+/// bad one writes nothing. `most` bounds the bytes of all files together. A file `aside` takes is not written but
+/// handed back with its bytes.
 pub fn unpack(tar: &[u8], dest: &Path, force: bool, most: u64, aside: &dyn Fn(&str) -> bool) -> Result<(Vec<(PathBuf, bool)>, Vec<(String, Vec<u8>)>), String> {
     let items = scan(tar, most)?;
     let (set, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|it| !it.dir && aside(&it.rel));
     let set = set.into_iter().map(|it| (it.rel, tar[it.start..it.start + it.size].to_vec())).collect();
+    let at = |it: &Item| if it.dir { dest.join(&it.rel).join("x") } else { dest.join(&it.rel) };
     for it in &items {
-        under(dest, &it.rel, it.dir)?;
+        crate::dest::check(dest, &at(it))?;
     }
     let mut done = Vec::new();
     for it in &items {
-        let exists = under(dest, &it.rel, it.dir)?;
         let path = dest.join(&it.rel);
         if it.dir {
-            fs::create_dir_all(&path).map_err(|e| format!("{}: {}", path.display(), e))?;
+            crate::dest::folder(dest, &path)?;
             continue;
         }
-        if exists && !force {
-            done.push((path, false));
-            continue;
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {}", parent.display(), e))?;
-        }
-        let data = &tar[it.start..it.start + it.size];
-        let put = if force {
-            fs::write(&path, data)
-        } else {
-            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut f) => f.write_all(data),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    done.push((path, false));
-                    continue;
-                }
-                Err(e) => Err(e),
-            }
-        };
-        put.map_err(|e| format!("{}: {}", path.display(), e))?;
-        done.push((path, true));
+        let wrote = crate::dest::write(dest, &path, &tar[it.start..it.start + it.size], force)?;
+        done.push((path, wrote));
     }
     Ok((done, set))
 }
@@ -238,6 +188,7 @@ pub fn unpack(tar: &[u8], dest: &Path, force: bool, most: u64, aside: &dyn Fn(&s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn fresh(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("afk-tar-{}-{}", std::process::id(), name));

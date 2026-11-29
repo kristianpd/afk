@@ -13,6 +13,7 @@ mod exts;
 mod fixture;
 mod facts;
 mod fit;
+mod dest;
 mod get;
 mod index;
 mod kin;
@@ -234,7 +235,8 @@ fn run_far(rm: &remote::Remote, cmd: &str, raw: &[String], a: &Args, cx: &Ctx, o
             if let Some(i) = ids.iter().find(|i| !notes::id_ok(i)) { return Err(format!("{i}: an id here; afk find gives them")); }
             let mut opts = Vec::new();
             for k in serve::routes::GET_OPTS { if let Some(v) = a.get(k) { opts.push(if v.is_empty() { format!("--{k}") } else { format!("--{k}={v}") }); } }
-            remote::get(rm, ids, a.get("set"), a.get("for"), &opts, Path::new(dest), a.on("force"), &credits(a, Path::new(dest)), out)
+            let dest = Path::new(dest);
+            remote::get(rm, ids, a.get("set"), a.get("for"), &opts, dest, a.on("force"), (&credits(a, dest), a.get("credits").is_none()), out)
         }
         "set" => { if let Some(k) = a.opts.keys().next() { return Err(away(k)); } remote::set(rm, &a.words, out) }
         "where" => { remote::where_(&cx.home, out)?; Ok(0) }
@@ -512,7 +514,7 @@ fn get_ready(a: &Args, todo: &[Todo], dest: &Path, out: &mut String) -> Result<(
         let go = || -> Result<String, String> {
             let p = art::load(&picture(r).ok_or("no PNG of it")?)?;
             let (p, f) = art::ready(&p, s.unwrap_or(8192)).ok_or("nothing is drawn in it")?;
-            std::fs::write(&to, art::encode(&p)).map_err(|e| e.to_string())?;
+            if !dest::write(dest, &to, &art::encode(&p), a.on("force"))? { return Err(format!("already there {}", to.display())); }
             Ok(format!("{{\"id\":\"{:08x}\",\"of\":{},\"px\":[{},{}],{}}}", r.id, json_str(&r.name), p.w, p.h, f.json()))
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(Err("reader failed".into())).map_err(|e| format!("{}: {e}", r.name))
@@ -525,7 +527,7 @@ fn get_ready(a: &Args, todo: &[Todo], dest: &Path, out: &mut String) -> Result<(
         }
     }
     let t: Vec<String> = have.iter().map(|(k, v)| format!("\"{k}\": {v}")).collect();
-    std::fs::write(&list, format!("{{\n{}\n}}\n", t.join(",\n"))).map_err(|e| e.to_string())?;
+    dest::own(dest, &list, format!("{{\n{}\n}}\n", t.join(",\n")).as_bytes())?;
     let _ = writeln!(out, "made {n} ready in {}; borders and what to tint: {}", dest.display(), list.display());
     Ok(())
 }
@@ -555,9 +557,7 @@ fn remade(a: &Args, r: &Rec) -> Result<Option<(Vec<u8>, String, Vec<String>)>, S
 fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Result<(), String> {
     if let Some((b, name, said)) = remade(a, r)? {
         let to = dest.join(project::file(&name));
-        if to.exists() && !a.on("force") { let _ = writeln!(out, "already there {}", to.display()); return Ok(()); }
-        std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-        std::fs::write(&to, b).map_err(|e| e.to_string())?;
+        if !dest::write(dest, &to, &b, a.on("force"))? { let _ = writeln!(out, "already there {}", to.display()); return Ok(()); }
         let _ = writeln!(out, "made {}{}", to.display(), if said.is_empty() { String::new() } else { format!("  ({})", said.join(", ")) });
         let c = format!("- {} from {} (changed: {})", r.name, r.pack, said.join(", "));
         credit(a, dest, &c)?;
@@ -739,7 +739,7 @@ fn carry(a: &Args, out: &mut String) -> Result<(), String> {
     let to = migrate::to(a.get("to").ok_or("migrate needs --to godot, unity or gltf")?)?;
     let (src, dest) = (Path::new(&a.words[0]), Path::new(&a.words[1]));
     let (job, said) = migrate::migrate(src, dest, to, a.on("force"))?;
-    std::fs::write(dest.join("migration.txt"), format!("{said}{}", job.told(usize::MAX, "\n  "))).map_err(|e| format!("{}: {e}", dest.display()))?;
+    dest::own(dest, &dest.join("migration.txt"), format!("{said}{}", job.told(usize::MAX, "\n  ")).as_bytes())?;
     out.push_str(&said);
     let _ = writeln!(out, "wrote {} files{}", job.wrote.len(), if job.kept.is_empty() { String::new() } else { format!(", {} already there (--force writes over them)", job.kept.len()) });
     out.push_str(&job.told(30, "\n  "));
@@ -2106,7 +2106,7 @@ fn shared_start(names: &[&str]) -> String {
     for n in names { if let Some(i) = n.find('_') { *count.entry(&n[..=i]).or_default() += 1; } }
     count.into_iter().filter(|(_, c)| *c * 4 >= names.len() * 3).max_by_key(|(_, c)| *c).map(|(w, _)| w.to_string()).unwrap_or_default()
 }
-fn credit(a: &Args, dest: &Path, l: &str) -> Result<(), String> { get::credit_to(&credits(a, dest), l) }
+fn credit(a: &Args, dest: &Path, l: &str) -> Result<(), String> { dest::add_line(a.get("credits").is_none().then_some(dest), &credits(a, dest), l) }
 
 #[cfg(test)]
 mod tests {

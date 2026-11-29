@@ -55,7 +55,7 @@ pub struct Job {
     pub scale: Option<f32>,
 }
 fn stem(n: &str) -> &str { n.rsplit_once('.').map_or(n, |x| x.0) }
-fn absolute(p: &Path) -> PathBuf { if p.is_absolute() { p.into() } else { std::env::current_dir().unwrap_or_default().join(p) } }
+use crate::dest::absolute;
 impl Job {
     pub fn new(to: To, dest: &Path, force: bool) -> Job {
         let full = absolute(dest);
@@ -74,10 +74,7 @@ impl Job {
     pub fn write(&mut self, at: &str, b: &[u8]) -> Result<(), String> {
         let p = self.dest.join(at);
         if at.split('/').any(|c| c == ".." || c.is_empty()) { return Err(format!("{at}: not a place under DEST")); }
-        if p.exists() && !self.force { self.kept.push(p); return Ok(()); }
-        if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?; }
-        std::fs::write(&p, b).map_err(|e| format!("{}: {e}", p.display()))?;
-        self.wrote.push(p);
+        if crate::dest::write(&self.dest, &p, b, self.force)? { self.wrote.push(p); } else { self.kept.push(p); }
         Ok(())
     }
     pub fn copy(&mut self, from: &Path, at: &str) -> Result<(), String> {

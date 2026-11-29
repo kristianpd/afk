@@ -200,7 +200,7 @@ pub fn name_of(r: &Remote, id: &str) -> Result<String, String> {
 /// `afk get` asked of the server: `opts` are the options that shape the files (routes::GET_OPTS), as typed. The
 /// tar is unpacked under DEST; what the server said of the files is said here, and its credits are added to `credits`.
 #[allow(clippy::too_many_arguments)]
-pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts: &[String], dest: &Path, force: bool, credits: &Path, out: &mut String) -> Result<i32, String> {
+pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts: &[String], dest: &Path, force: bool, credits: (&Path, bool), out: &mut String) -> Result<i32, String> {
     let what = match set { Some(s) => format!("\"set\":{}", json_str(s)), None => format!("\"ids\":[{}]", ids.iter().map(|i| json_str(i)).collect::<Vec<_>>().join(",")) };
     let to = to.map(|t| format!(",\"for\":{}", json_str(t))).unwrap_or_default();
     let opts = if opts.is_empty() { String::new() } else { format!(",\"options\":[{}]", opts.iter().map(|o| json_str(o)).collect::<Vec<_>>().join(",")) };
@@ -231,8 +231,8 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts
         None => {}
     }
     if let Some((_, b)) = aside.iter().find(|x| x.0 == "CREDITS.md") {
-        for l in text(b).lines().filter(|l| l.starts_with("- ")).take(1000) { crate::get::credit_to(credits, &l.chars().filter(|c| !c.is_control()).collect::<String>())?; }
-        let _ = writeln!(out, "credit {}", credits.display());
+        for l in text(b).lines().filter(|l| l.starts_with("- ")).take(1000) { crate::dest::add_line(credits.1.then_some(dest), credits.0, &l.chars().filter(|c| !c.is_control()).collect::<String>())?; }
+        let _ = writeln!(out, "credit {}", credits.0.display());
     }
     Ok(0)
 }
