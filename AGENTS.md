@@ -64,7 +64,8 @@ public-domain models and are credited (`docs/CREDITS.md`).
 
 - afk never writes to a source folder. What it makes goes in its own home, or where a command was told.
 - `get` writes only under its destination, including where a path would lead through a link, and never over
-  a file without `--force`.
+  a file without `--force`; a file it writes over is replaced by a new one, so a hard link to the old one is
+  not changed. `get --again --into` checks each folder under the game it writes into.
 - `get` refuses a destination at, under or above a source folder, and never copies a file onto itself.
 - A tar from a server is checked whole before one file is written. A package is unpacked only into afk's
   own folder, every name in it made a plain name.

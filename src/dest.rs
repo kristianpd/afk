@@ -55,7 +55,8 @@ pub fn folder(dest: &Path, p: &Path) -> Result<(), String> {
 /// Writes `b` at `p` under DEST: true when written, false when a file was there and `force` was not given.
 pub fn write(dest: &Path, p: &Path, b: &[u8], force: bool) -> Result<bool, String> {
     made(dest, p)?;
-    if force { std::fs::write(p, b).map_err(|e| format!("{}: {e}", p.display()))?; return Ok(true); }
+    // a file written over is a new one: what is hard linked to the old one elsewhere is not changed
+    if force { crate::util::write_atomic(p, b).map_err(|e| format!("{}: {e}", p.display()))?; return Ok(true); }
     match std::fs::OpenOptions::new().write(true).create_new(true).open(p) {
         Ok(mut f) => f.write_all(b).map_err(|e| format!("{}: {e}", p.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
@@ -69,11 +70,13 @@ pub fn copy(dest: &Path, p: &Path, from: &Path, force: bool) -> Result<bool, Str
     made(dest, p)?;
     if same_file(from, p) { return Err(format!("{}: it is the file it would be copied from", p.display())); }
     let mut src = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    let f = if force { std::fs::File::create(p) } else {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(p) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-            f => f,
-        }
+    if force {
+        crate::util::replace(p, &mut |f| std::io::copy(&mut src, f).map(|_| ())).map_err(|e| format!("{}: {e}", p.display()))?;
+        return Ok(true);
+    }
+    let f = match std::fs::OpenOptions::new().write(true).create_new(true).open(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        f => f,
     };
     let mut f = f.map_err(|e| format!("{}: {e}", p.display()))?;
     std::io::copy(&mut src, &mut f).map_err(|e| format!("{}: {e}", from.display()))?;

@@ -193,11 +193,27 @@ impl Map {
 #[cfg(unix)]
 impl Drop for Map { fn drop(&mut self) { if self.len > 0 { unsafe { munmap(self.ptr as *mut u8, self.len); } } } }
 
-/// Write through a temporary file, so a reader never sees half of it.
+/// Write through a temporary file, so a reader never sees half of it, and what was at `p` is replaced and not
+/// written through: a file hard linked to it elsewhere stays as it was.
 pub fn write_atomic(p: &Path, b: &[u8]) -> std::io::Result<()> {
-    let t = p.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&t, b)?;
-    std::fs::rename(&t, p)
+    use std::io::Write;
+    replace(p, &mut |f| f.write_all(b))
+}
+/// A new file at `p`, filled by `fill` beside it, made by this call alone, and put in place whole.
+pub fn replace(p: &Path, fill: &mut dyn FnMut(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    for _ in 0..64 {
+        let t = p.with_file_name(format!(".afk-{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&t) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let r = fill(&mut f).and_then(|_| { drop(f); std::fs::rename(&t, p) });
+        if r.is_err() { let _ = std::fs::remove_file(&t); }
+        return r;
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name for a temporary file"))
 }
 
 pub fn json_str(s: &str) -> String {

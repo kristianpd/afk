@@ -656,8 +656,11 @@ fn again(a: &Args, out: &mut String, go: &mut dyn FnMut(&Args, &mut String) -> R
             if !keep { let _ = writeln!(out, "{}: {o} left out, not for {engine}", l.name); }
             keep
         }).map(String::from).collect();
-        // --into keeps each one's folder from the game's root, under DEST
-        let into = match a.get("into") { Some(d) => if l.dest.is_empty() { PathBuf::from(d) } else { Path::new(d).join(&l.dest) }, None => at };
+        // --into keeps each one's folder from the game's root, under DEST, checked there as it is
+        let into = match a.get("into") {
+            Some(d) => match game_place(Path::new(d), &l.dest) { Some(p) => p, None => { let _ = writeln!(out, "{} {}: {:?} is not a folder of the game in {d}, so it is passed over", l.id, l.name, l.dest); failed += 1; continue } },
+            None => at,
+        };
         // a server takes 200 ids at once
         match groups.iter_mut().find(|g| g.0 == into && g.1 == opts && g.2.len() < 200) { Some(g) => g.2.push(l.id.clone()), None => groups.push((into, opts, vec![l.id.clone()])) }
     }

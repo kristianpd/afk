@@ -378,6 +378,40 @@ fn get_keeps_a_manifest_in_the_game_and_gets_it_again_for_another_engine() {
     assert_ne!(b.afk(&["get", "--again", b.dir.join("empty").to_str().unwrap(), "--for", "godot"]).0, 0, "nothing to get again");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_get_into_a_game_writes_nothing_outside_it_through_a_link_or_a_hard_link() {
+    let b = Box_::new("receiving");
+    b.library();
+    let crate_id = b.id("crate");
+    b.put("game/project.godot", b"[application]\n");
+    b.ok(&["get", &crate_id, "assets/props", "--as", "fbx"]);
+    // another game, whose assets folder is a link to a folder outside it
+    std::fs::create_dir_all(b.dir.join("new/.git")).unwrap();
+    std::fs::create_dir_all(b.dir.join("away")).unwrap();
+    std::os::unix::fs::symlink(b.dir.join("away"), b.dir.join("new/assets")).unwrap();
+    let (c, o) = b.afk(&["get", "--again", "--for", "godot", "--into", b.dir.join("new").to_str().unwrap()]);
+    assert!(c != 0 && o.contains("is not a folder of the game"), "{o}");
+    assert_eq!(std::fs::read_dir(b.dir.join("away")).unwrap().count(), 0, "{o}");
+    // a file forced over is a new file: one hard linked to it elsewhere stays as it was
+    let theirs = b.dir.join("theirs.fbx");
+    std::fs::write(&theirs, b"theirs").unwrap();
+    let ours = b.dir.join("game/assets/props/SM_Prop_Crate_01.fbx");
+    std::fs::remove_file(&ours).unwrap();
+    std::fs::hard_link(&theirs, &ours).unwrap();
+    b.ok(&["get", &crate_id, "assets/props", "--as", "fbx", "--force"]);
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    assert_ne!(std::fs::read(&ours).unwrap(), b"theirs");
+    let tower = b.id("guard tower");
+    b.ok(&["get", &tower, "conv", "--for", "unity"]);
+    let made = b.dir.join("game/conv/SM_Bld_GuardTower_01.fbx");
+    std::fs::remove_file(&made).unwrap();
+    std::fs::hard_link(&theirs, &made).unwrap();
+    b.ok(&["get", &tower, "conv", "--for", "unity", "--force"]);
+    assert_ne!(std::fs::read(&made).unwrap(), b"theirs");
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+}
+
 #[test]
 fn get_for_an_engine_shapes_what_it_is_asked_to_or_says_it_did_not() {
     let b = Box_::new("shaped");
