@@ -15,7 +15,7 @@ index run on that "copy" rewrites the real one.
 | `index.tsv` | one asset a line, every column of `Rec::HEAD` | `index` |
 | `index.bin` | the word index every search reads | `index`, `rebuild` |
 | `packs.tsv`, `styles.tsv` | each pack's summary and measured style | `index`, `rebuild` |
-| `labels.tsv`, `themes.tsv`, `synonyms.txt` | what the user said: pack words, saved themes, own synonyms | the user |
+| `labels.tsv`, `synonyms.txt` | what the user said: pack words, own synonyms | the user |
 | `words/NAME.tsv` | a describer's lines, **by asset id** | `describe` |
 | `seen.tsv` | what searches have shown | `find` |
 

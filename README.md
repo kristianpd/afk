@@ -87,12 +87,7 @@ $ afk get b5c46cc9 art/vehicles                                         # the fi
 
 ## Principles
 
-- **Generic.** afk knows file formats, not stores, vendors or packs. Packs are folders.
-- **Two small dependencies**: `miniz_oxide` and `ruzstd`, for compressed data inside files.
-- **Files are untrusted.** Readers return an error on damage and never panic, run anything, or allocate by an unchecked length.
-- **Fast.** The bar is 50 ms for a search at two million assets, common words included (under 40 ms on a laptop; a small home server takes about twice as long).
-- **Text first, pictures on demand.** Every answer is short lines an agent can read; a sheet is drawn only when asked.
-- **Deterministic.** The same library gives the same ids, facts and sheets.
+The rules afk is held to (generic, read only, files untrusted, two dependencies, fast, the same every time) are in [AGENTS.md](AGENTS.md).
 
 ## For agents
 
@@ -188,7 +183,7 @@ A name or tag a person gave a thing is searched like its own name, and what they
 ## Bring your own describer
 
 Measurements cannot say style, mood or what a thing really is. Any vision model can, and afk keeps what it says.
-afk never calls a model itself: you run the loop below with the model you choose (we use Claude Sonnet; see [Benchmarks](#benchmarks)). Several describers can work at once, and each describer's words are kept apart under its `--by` name.
+afk never calls a model itself: you run the loop below with the model you choose (we use Claude Sonnet; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Several describers can work at once, and each describer's words are kept apart under its `--by` name.
 
 ```
 afk describe help                        # the format and the loop, to hand to the model
@@ -208,17 +203,9 @@ a955ac5d  tent  props  1.8x1.2x3.0m
 Several describers are kept side by side; `AFK_WORDS=NAME` chooses whose words are searched,
 `AFK_WORDS=none` searches none. A result line leaves out the `also:` words and a mood of `-`; `afk show ID` says them all.
 
-## Benchmarks
+## Ranking
 
-Libraries: a commercial library of about 170 low-poly packs (~100k assets), and a test library of
-18 packs (34k assets).
-
-| | |
-|---|---|
-| `find`, 102k assets, no descriptions | 9-13 ms warm |
-| `find`, 100k assets described | 15-23 ms warm |
-| storing 100k descriptions | 2 s |
-| indexing the 34k-asset test library, facts cached | 16 s |
+What afk measured of its speed, describers and picking is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 **Rankers.** Results are ranked by BM25 over weighted fields (name, folder, pack, a describer's words; the describer's words stand in for the name where it lacks one), with the question's head noun weighted above the words before it and two of its words side by side in a name counted once more. What has every word still comes first. `AFK_RANK=tuned` brings back the older hand-tuned ranker for one release, to compare the two with `afk score`.
 
@@ -229,65 +216,32 @@ keeps the run as `GOLD.base.tsv`, and later runs say which queries got better or
 A query `like ID` is run as `afk like`. An optional fourth column holds the answers judged wrong; a result in
 neither column has not been judged and is listed, so new answers are judged instead of counted wrong.
 
-**Describing.** 36 mixed assets described, then scored by a blind judge (out of 180) and counted for
-invented details:
-
-| Describer | Score | Invented |
-|---|---|---|
-| Claude Sonnet, sheets of 9 | 179 | 0 |
-| Claude Sonnet, one sheet of 36 | 178 | 1 |
-| Claude Opus, one sheet of 36 | 177 | 1 |
-| Claude Sonnet, one picture per call | 175 | 1 |
-| Claude Haiku | 162-166 | 4-5 |
-
-Sheets lose nothing and take about ten times fewer calls (4 calls against 39).
-Sonnet is the sweet spot: Opus is no better for the same cost, and Haiku invents details. These are
-examples of one family's sizes; afk works the same with any model that can read a picture.
-
-**Picking.** An agent (Claude Sonnet) was given six broad game ideas and asked to pick a set of assets for each,
-with one of three setups, from a library of 21 packs (about 34,000 assets). The descriptions, also Sonnet's, reached
-about nine models in ten and three interface pieces in four, and no sounds or animations. Graded blind by Claude
-Opus: coverage of what the idea needs, quality of the picks, whether the set keeps one look (0-2), and tool calls
-(at most 40):
-
-| Setup | Coverage | Pick quality | One look | Calls |
-|---|---|---|---|---|
-| plain file tools | 93% | 95% | 1.7 | 24 |
-| afk, no descriptions | 94% | 95% | 1.5 | 30 |
-| afk, described | 94% | 96% | 1.7 | 26 |
-
-**The three setups came out level.** The plain-file picks, made in an earlier run and graded again here, scored
-96% coverage and 1.8 for one look the first time, so differences this small are within the grader's own spread.
-Descriptions saved afk 2 to 8 calls on every idea and did not measurably change how good the picks were. A run
-took about as many tokens either way (about 95,000 with afk, 100,000 with file tools). This is six ideas in a
-small, clearly named library, which suits file tools; a larger library was not tried.
-
 ## Commands
 
-`afk help` is short; `afk help all` has every flag.
+`afk help` is short; `afk help all` has every flag and what each does.
 
 | Command | What it does |
 |---|---|
-| `afk add FOLDER [--game]` | search a folder too (`--game`: a project that uses assets); also takes `.unitypackage` files. A pack two folders hold (one engine's package and another's build of it) is one pack: the folder added first speaks for each thing, the other's files are further builds of it |
-| `afk index [--names]` | read what changed; `--names` skips measuring |
-| `afk theme "pirate tavern"` | start a scene here: the packs that hold a theme (each word counts, fully by name or labels, less by how many of their things have it, more when few packs answer it), what each has and holds, the 4 packs that go with each, what sounds, UI and animations elsewhere have the words, and one sheet a row a pack of their look; `-n`, `-k KIND`, `--no-sheet` |
-| `afk find "a, b, c"` | search, a question between commas: `-k KIND`, `-s 8..14` metres, `-t` triangles (printed), `-p PACK`, `--near PACK` (that pack's things first, then the packs that go with it, then the packs of its style; only things named for what was asked move up, and the rest is marked `(other style)`; also on `sheet` and `like`), `-c` collider (printed), `--with broken` (printed), `-n`, `--sheet`, `--to-scale`, `--json` |
-| `afk score GOLD.tsv [--accept]` | a search benchmark: queries with the right answers, hit@5, recall@10 and MRR; against the kept base it says better or worse and exits 1 if it fell |
+| `afk add FOLDER [--game]` | search a folder or `.unitypackage` too |
+| `afk index [--names]` | read what changed |
+| `afk theme "pirate tavern"` | the packs that hold a theme, the packs that go with each, one sheet of their look |
+| `afk find "a, b, c"` | search, a question between commas, by kind, size, pack or look |
+| `afk score GOLD.tsv [--accept]` | a search benchmark: hit@5, recall@10 and MRR against a gold file |
 | `afk like ID` | what looks, sounds or is shaped most like it |
-| `afk show ID...` | everything known, with full paths; `--paths` one line each; `--for ENGINE` adds the file that engine reads |
-| `afk pick ROLE=ID...` | the answer (`--save NAME` keeps it as a set): role, id, kind, pack and real path of each, one sheet of the set; `--for godot\|unity\|unreal` prints the file that engine reads as it is (its own scene or prefab, else a model file it reads), wherever the library keeps it, or says that `afk get ID DEST --for ENGINE` makes one; refuses what no sheet has shown in the last 2 hours (`AFK_SEEN_HOURS`, `AFK_SEEN=FILE`) |
-| `afk packs [WORDS]` / `afk packs PACK` | the packs; what one named in full holds, variants folded, and the 8 packs nearest its look (`goes with:`) |
-| `afk sheet ID\|"QUESTION"...` | numbered pictures: `--on dark\|light\|check`, `--cell`, `--variants`, `--to-scale`, `-p PACK` |
-| `afk set [NAME [ROLE=ID...]]` | the sets kept; one role by role, or changed (`ROLE=` takes a role out) |
-| `afk get ID... DEST` | copy it and what it needs, with a credit line; `--set NAME` copies a set's things; `--related`, sound and texture shaping, `--for godot` (other engines experimental); `--real-size` scales a model several times off its real thing (a cow saved half a metre long) in its import settings; a TIFF or PSD picture the engine does not read comes as a PNG; `--for godot --collider` gives a model with no collision shapes a body of fitted ones; into a folder deep in a Godot project, the `res://` paths of what it wrote are made to start at that folder (a binary resource is named, not rewritten) |
+| `afk show ID...` | everything known, with full paths |
+| `afk pick ROLE=ID...` | the answer: real paths of each and one sheet of the set |
+| `afk packs [WORDS]` / `afk packs PACK` | the packs; what one holds and the packs nearest its look |
+| `afk sheet ID\|"QUESTION"...` | numbered pictures |
+| `afk set [NAME [ROLE=ID...]]` | the sets kept, shown or changed |
+| `afk get ID... DEST` | copy it and what it needs for an engine, with a credit line |
 | `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |
 | `afk learn FILE.unitypackage` | which picture each model of a pack wears |
-| `afk collider ID` | fit simple collision shapes to an FBX, glTF or OBJ; `--json` or `--godot FILE.tscn` |
+| `afk collider ID` | fit simple collision shapes to a model |
 | `afk describe todo\|add\|help` | words from a describer of your choice |
-| `afk reject`, `unreject`, `want`, `log` | per game: what was turned down and wanted, in `.afk/log.tsv` |
+| `afk reject`, `unreject`, `want`, `log` | per game: what was turned down and wanted |
 | `afk remove`, `sources`, `label` | manage folders, label packs |
 | `afk where` | the index file's path, or the server signed in to |
-| `afk serve`, `token` | answer other machines, agents and browsers; make, list and drop their keys ([above](#the-server-other-machines-agents-and-a-browser)) |
+| `afk serve`, `token` | answer other machines, agents and browsers; their keys ([above](#the-server-other-machines-agents-and-a-browser)) |
 | `afk login URL`, `logout` | use a server's library from this machine, or stop |
 | `afk mcp` | the MCP tools over standard input and output |
 
@@ -320,7 +274,8 @@ A sheet with no `-o` goes in `afk-sheets` in the temp folder; afk deletes its ow
 | `web/` | the browser pages: plain HTML, CSS and JavaScript, no build step; `web/test/walk.mjs` walks them in a headless Chrome |
 | `skill/afk` | the skill that teaches an agent to pick assets |
 | `nas/` | containers that import new packages and run the server on the library's machine |
-| `docs/` | [API.md](docs/API.md): the server's routes; [INDEX.md](docs/INDEX.md): how files are grouped and read |
+| `AGENTS.md` | the rules for whoever changes afk |
+| `docs/` | [API.md](docs/API.md): the server's routes; [INDEX.md](docs/INDEX.md): how files are grouped and read; [BENCHMARKS.md](docs/BENCHMARKS.md): what was measured |
 | `tools/trial.py` | tries a new build on a copy of afk's home and says what changed |
 | `tools/rebuild` | builds a Godot project from each of a folder's Unity packages and checks that every scene loads |
 
