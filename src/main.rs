@@ -611,13 +611,13 @@ fn again(a: &Args, out: &mut String, go: &mut dyn FnMut(&Args, &mut String) -> R
     if a.words.len() > 1 || a.on("set") { return Err("afk get --again [DIR] --for ENGINE [--into DEST]: DIR is the game, the folder the manifest is found from".into()); }
     if let Some(k) = a.opts.keys().find(|k| !matches!(k.as_str(), "again" | "for" | "into" | "force" | "credits")) { return Err(format!("--{k}: --again takes the options each was got with")); }
     let root = manifest::root(Path::new(a.words.first().map_or(".", |w| w.as_str())));
-    let lines = manifest::read(&root);
+    let lines = manifest::read(&root)?;
     if lines.is_empty() { return Err(format!("nothing in {}; afk get writes it", root.join(manifest::FILE).display())); }
     let engine = if to == "glb" { "gltf" } else { to };
-    // each asset once: its first line for another engine, else its line for this one
+    // each asset once a folder: its first line for another engine, else its line for this one
     let mut each: Vec<manifest::Line> = Vec::new();
     for l in lines {
-        match each.iter_mut().find(|x| x.id == l.id) { Some(x) => if x.engine == engine && l.engine != engine { *x = l; }, None => each.push(l) }
+        match each.iter_mut().find(|x| x.id == l.id && x.dest == l.dest) { Some(x) => if x.engine == engine && l.engine != engine { *x = l; }, None => each.push(l) }
     }
     let godot_only = ["collider", "fit", "within", "max", "still", "limbs", "real-size"];
     let mut groups: Vec<(PathBuf, Vec<String>, Vec<String>)> = Vec::new();

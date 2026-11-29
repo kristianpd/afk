@@ -1,13 +1,11 @@
-//! What `afk get` put in a game, kept in the game: `.afk/assets.tsv` at the game's root, a line an asset and
-//! engine. The root is the folder above DEST that holds project.godot (as res:// paths are rewritten) or a Unity
+//! What `afk get` put in a game, kept in the game: `.afk/assets.tsv` at the game's root, a line an asset,
+//! engine and folder. The root is the folder above DEST that holds project.godot (as res:// paths are rewritten) or a Unity
 //! project's Assets and ProjectSettings, else DEST itself. `afk get --again` reads it to get the same things for
 //! another engine. Ids survive a re-index, so a line still names its asset after one.
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = ".afk/assets.tsv";
 const HEAD: &str = "# id\tkind\tname\tpack\tengine\tdest\tpaths\toptions\tdate";
-/// Lines a manifest holds at most; past it the oldest go.
-const MOST: usize = 100_000;
 
 /// One asset got for one engine (`-` for the files as they are). `dest` and `paths` are from the root, `paths`
 /// split by `;`; `options` are the get options that shaped the files, as typed.
@@ -42,24 +40,38 @@ pub fn from_root(root: &Path, p: &Path) -> Option<String> {
     Some(r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }
 
-pub fn read(root: &Path) -> Vec<Line> {
+/// Every line of the manifest: those afk reads, and those it cannot (a comment, a line from a newer afk, bytes that
+/// are not text) as they are, so a write keeps them. Nothing when there is none; an error when it is too big to read.
+pub fn lines(root: &Path) -> Result<(Vec<Line>, Vec<Vec<u8>>), String> {
     let p = root.join(FILE);
-    if std::fs::metadata(&p).map_or(true, |m| m.len() > 256 << 20) { return vec![]; }
-    std::fs::read_to_string(p).unwrap_or_default().lines().filter_map(Line::parse).collect()
-}
-
-/// Adds these lines to the manifest of DEST's game: a line of the same id and engine is replaced where it is,
-/// the rest go at the end. Says where the manifest is.
-pub fn add(root: &Path, new: Vec<Line>) -> Result<PathBuf, String> {
-    let mut all = read(root);
-    for l in new {
-        match all.iter_mut().find(|x| x.id == l.id && x.engine == l.engine) { Some(x) => *x = l, None => all.push(l) }
+    let m = match std::fs::metadata(&p) { Ok(m) => m, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()), Err(e) => return Err(format!("{}: {e}", p.display())) };
+    if m.len() > 256 << 20 { return Err(format!("{}: past 256 MB, so afk leaves it as it is", p.display())); }
+    let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let (mut good, mut kept) = (Vec::new(), Vec::new());
+    for l in b.split(|c| *c == b'\n') {
+        let l = l.strip_suffix(b"\r").unwrap_or(l);
+        if l.is_empty() || l == HEAD.as_bytes() { continue; }
+        match std::str::from_utf8(l).ok().and_then(Line::parse) { Some(x) => good.push(x), None => kept.push(l.to_vec()) }
     }
-    if all.len() > MOST { all.drain(..all.len() - MOST); }
-    let mut t = format!("{HEAD}\n");
-    for l in &all { t.push_str(&l.text()); t.push('\n'); }
+    Ok((good, kept))
+}
+/// The lines afk reads.
+pub fn read(root: &Path) -> Result<Vec<Line>, String> { lines(root).map(|x| x.0) }
+
+/// Adds these lines to the manifest of DEST's game: a line of the same id, engine and folder is replaced, a line afk
+/// cannot read is kept as it is, and the file is written whole or not at all, its lines in order of id (so two
+/// branches that each add one merge). Says where the manifest is.
+pub fn add(root: &Path, new: Vec<Line>) -> Result<PathBuf, String> {
+    let (mut all, kept) = lines(root)?;
+    for l in new {
+        match all.iter_mut().find(|x| x.id == l.id && x.engine == l.engine && x.dest == l.dest) { Some(x) => *x = l, None => all.push(l) }
+    }
+    all.sort_by(|a, b| (&a.id, &a.engine, &a.dest).cmp(&(&b.id, &b.engine, &b.dest)));
+    let mut t = format!("{HEAD}\n").into_bytes();
+    for l in &kept { t.extend_from_slice(l); t.push(b'\n'); }
+    for l in &all { t.extend_from_slice(l.text().as_bytes()); t.push(b'\n'); }
     let p = root.join(FILE);
-    crate::dest::own(root, &p, t.as_bytes())?;
+    crate::dest::own(root, &p, &t)?;
     Ok(p)
 }
 
@@ -88,5 +100,24 @@ mod tests {
         assert_eq!(Line { paths: l.paths.clone(), ..back }, l);
         for bad in ["", "# id", "zz\tmodel", "0a1b2c3d\tmodel\tHut", "../../x\ta\tb\tc\td\te\tf\tg\th"] { assert!(Line::parse(bad).is_none(), "{bad}"); }
         assert_eq!(today().len(), 10);
+    }
+
+    #[test]
+    fn a_write_keeps_what_it_cannot_read_and_each_folder_its_own_line() {
+        let root = std::env::temp_dir().join(format!("afk-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".afk")).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let l = |id: &str, dest: &str| Line { id: id.into(), kind: "model".into(), name: "Hut".into(), pack: "p".into(), engine: "godot".into(), dest: dest.into(), paths: vec![format!("{dest}/Hut.fbx")], options: String::new(), date: "2026-11-29".into() };
+        let mut was = format!("{HEAD}\n# ours: keep\n{}\textra\n", l("0000000a", "x").text()).into_bytes();
+        was.extend_from_slice(b"\xff\xfe not text\n");
+        was.extend_from_slice(format!("{}\n", l("0000000f", "a").text()).as_bytes());
+        std::fs::write(root.join(FILE), &was).unwrap();
+        add(&root, vec![l("0000000f", "b"), l("00000001", "a")]).unwrap();
+        let b = std::fs::read(root.join(FILE)).unwrap();
+        for keep in [&b"# ours: keep\n"[..], b"\textra\n", b"\xff\xfe not text\n"] { assert!(b.windows(keep.len()).any(|w| w == keep), "{}", String::from_utf8_lossy(&b)); }
+        let got = read(&root).unwrap();
+        assert_eq!(got.iter().map(|x| (x.id.as_str(), x.dest.as_str())).collect::<Vec<_>>(), [("00000001", "a"), ("0000000f", "a"), ("0000000f", "b")], "sorted by id, a line a folder");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

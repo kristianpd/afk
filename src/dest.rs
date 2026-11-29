@@ -80,8 +80,11 @@ pub fn copy(dest: &Path, p: &Path, from: &Path, force: bool) -> Result<bool, Str
     Ok(true)
 }
 
-/// afk's own file at `p` under DEST, replaced whole.
-pub fn own(dest: &Path, p: &Path, b: &[u8]) -> Result<(), String> { write(dest, p, b, true).map(|_| ()) }
+/// afk's own file at `p` under DEST, replaced whole or not at all.
+pub fn own(dest: &Path, p: &Path, b: &[u8]) -> Result<(), String> {
+    made(dest, p)?;
+    crate::util::write_atomic(p, b).map_err(|e| format!("{}: {e}", p.display()))
+}
 
 /// A line added to the end of a file, once: a credit. `dest` is where the file must be, when afk chose it; a
 /// file the caller named (`--credits FILE`) is theirs.
