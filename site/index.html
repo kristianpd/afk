@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="afk, the asset fitting kit: the game assets you own, working in the engine you use.">
+<title>afk: asset fitting kit</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a surveyor's sheet. One measured column, a ruler down the left edge of each section,
+   asset ids and metres set in mono like dimension labels. Boldness lives in the hero terminal. */
+:root {
+  --paper: #f3f5f8; --panel: #ffffff; --ink: #121a2b; --soft: #55607a; --line: #d5dbe6;
+  --blue: #1d4ed8; --blue-wash: #e4ebfd; --tape: #f2b705; --tape-ink: #4a3800;
+  --term: #0f1626; --term-ink: #d9e1f2; --term-dim: #8493b3; --term-id: #8fb4ff; --term-hit: #f2c94c;
+  --display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", sans-serif;
+  --body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #0d1320; --panel: #151d2e; --ink: #e8edf7; --soft: #9aa6c0; --line: #2a3550;
+  --blue: #8fb4ff; --blue-wash: #1b2a4d; --tape: #f2b705; --tape-ink: #2b2100;
+  --term: #080d18; --term-ink: #d9e1f2; --term-dim: #7f8dac; --term-id: #8fb4ff; --term-hit: #f2c94c;
+  color-scheme: dark } }
+:root[data-theme="dark"] {
+  --paper: #0d1320; --panel: #151d2e; --ink: #e8edf7; --soft: #9aa6c0; --line: #2a3550;
+  --blue: #8fb4ff; --blue-wash: #1b2a4d; --tape: #f2b705; --tape-ink: #2b2100;
+  --term: #080d18; --term-ink: #d9e1f2; --term-dim: #7f8dac; --term-id: #8fb4ff; --term-hit: #f2c94c;
+  color-scheme: dark }
+
+body { background: var(--paper); color: var(--ink); font: 400 17px/1.6 var(--body); }
+.wrap { max-width: 1040px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; line-height: 1.08; }
+h1 { font-size: clamp(2.3rem, 6vw, 4.1rem); font-weight: 700; letter-spacing: -0.02em; }
+h2 { font-size: clamp(1.6rem, 3.4vw, 2.3rem); font-weight: 700; letter-spacing: -0.01em; }
+h3 { font-size: 1.12rem; font-weight: 700; line-height: 1.25; }
+p { margin: 0; max-width: 65ch; }
+code, .mono { font-family: var(--mono); font-size: 0.9em; }
+a { color: var(--blue); }
+a:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+.draft { background: var(--tape); color: var(--tape-ink); font: 500 0.82rem/1.4 var(--mono); }
+.draft .wrap { padding-block: 0.5rem; }
+
+header.top .wrap { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.5rem 1.5rem; padding-block: 1.25rem; }
+.mark { font: 700 1.5rem/1 var(--display); letter-spacing: -0.02em; }
+.mark span { color: var(--soft); font: 400 0.85rem var(--mono); margin-left: 0.6rem; }
+nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; font-size: 0.92rem; }
+nav a { color: var(--soft); text-decoration: none; }
+nav a:hover { color: var(--ink); }
+
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 2.5rem; padding-block: 2.5rem 3.5rem; align-items: start; }
+.hero-copy { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
+.lede { font-size: 1.18rem; color: var(--soft); }
+.lede strong { color: var(--ink); font-weight: 600; }
+.steps3 { display: flex; flex-wrap: wrap; gap: 0.5rem; list-style: none; padding: 0; margin: 0; font: 500 0.9rem var(--mono); }
+.steps3 li { background: var(--blue-wash); color: var(--blue); padding: 0.3rem 0.7rem; border-radius: 3px; }
+
+.term { background: var(--term); color: var(--term-ink); border-radius: 6px; overflow-x: auto; min-width: 0; font: 400 0.8rem/1.55 var(--mono); padding: 1rem 1.1rem; }
+.term pre { margin: 0; font: inherit; white-space: pre; }
+.term .p { color: var(--term-dim); } .term .id { color: var(--term-id); } .term .hit { color: var(--term-hit); } .term .dim { color: var(--term-dim); }
+
+.sheet { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; }
+.sheet .crop { max-height: 430px; overflow: hidden; border-radius: 3px; background: #fff; display: flex; justify-content: center; }
+.sheet img { width: 100%; max-width: 338px; height: auto; display: block; }
+.sheet figcaption, .cap { font-size: 0.82rem; color: var(--soft); line-height: 1.45; }
+figure { margin: 0; }
+
+section { border-top: 1px solid var(--line); }
+section > .wrap { padding-block: 3.25rem; display: flex; flex-direction: column; gap: 1.75rem; }
+.eyebrow { font: 500 0.78rem var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--blue); }
+.head { display: flex; flex-direction: column; gap: 0.75rem; }
+.head p { color: var(--soft); }
+
+/* the pipeline: three measured columns joined by a ruler */
+.pipe { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.pipe > div { padding: 1.4rem 1.3rem; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; }
+.pipe > div + div { border-left: 1px dashed var(--line); }
+.pipe .n { font: 500 0.78rem var(--mono); color: var(--soft); }
+.pipe ul { margin: 0; padding-left: 1.1rem; color: var(--soft); font-size: 0.95rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.ruler { height: 14px; background: repeating-linear-gradient(90deg, var(--soft) 0 1px, transparent 1px 10px), repeating-linear-gradient(90deg, var(--ink) 0 2px, transparent 2px 100px); opacity: 0.35; border-bottom: 1px solid var(--soft); }
+
+.terms { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 1.5rem 2.25rem; }
+.terms div { display: flex; flex-direction: column; gap: 0.35rem; min-width: 0; }
+.terms p { font-size: 0.97rem; color: var(--soft); }
+.terms .tag { font: 500 0.78rem var(--mono); color: var(--blue); }
+
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 0.95rem; }
+th, td { text-align: left; padding: 0.65rem 0.9rem 0.65rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font: 500 0.78rem var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--soft); }
+.pill { display: inline-block; font: 500 0.76rem var(--mono); padding: 0.1rem 0.5rem; border-radius: 3px; white-space: nowrap; }
+.yes { background: var(--blue-wash); color: var(--blue); }
+.part { background: var(--tape); color: var(--tape-ink); }
+.no { border: 1px solid var(--line); color: var(--soft); }
+
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem; align-items: start; }
+.two > * { min-width: 0; }
+.stack { display: flex; flex-direction: column; gap: 1.1rem; }
+.hooks { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1rem; }
+.hook { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1.1rem 1.15rem; display: flex; flex-direction: column; gap: 0.45rem; min-width: 0; }
+.hook p { font-size: 0.94rem; color: var(--soft); }
+.hook .who { font: 500 0.76rem var(--mono); color: var(--blue); text-transform: uppercase; letter-spacing: 0.06em; }
+
+.status { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.status li { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 1rem; padding: 0.8rem 0; border-bottom: 1px solid var(--line); }
+.status li p { font-size: 0.97rem; color: var(--soft); }
+.rules { columns: 2 300px; column-gap: 2.5rem; margin: 0; padding-left: 1.1rem; color: var(--soft); font-size: 0.97rem; }
+.rules li { break-inside: avoid; margin-bottom: 0.55rem; }
+.rules strong { color: var(--ink); font-weight: 600; }
+footer .wrap { padding-block: 2rem 3rem; color: var(--soft); font-size: 0.88rem; border-top: 1px solid var(--line); }
+
+@media (max-width: 760px) {
+  .hero .wrap, .two { grid-template-columns: minmax(0, 1fr); }
+  .pipe { grid-template-columns: minmax(0, 1fr); }
+  .pipe > div + div { border-left: 0; border-top: 1px dashed var(--line); }
+  .status li { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
+}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <div class="mark">afk<span>the asset fitting kit</span></div>
+  <nav aria-label="Sections">
+    <a href="#idea">The idea</a><a href="#concepts">Concepts</a><a href="#travels">What travels</a><a href="#hooks">How it hooks in</a><a href="#status">Status</a>
+  </nav>
+</div></header>
+
+<div class="hero"><div class="wrap">
+  <div class="hero-copy">
+    <h1>The assets you own, working in the engine you use.</h1>
+    <p class="lede">afk turns folders of bought and free game assets into <strong>one library an agent can search, look at and build from</strong>. It measures every file, draws candidates side by side, and hands out the files your engine reads, with their materials and a record of what it could not carry.</p>
+    <ul class="steps3"><li>see</li><li>fit</li><li>remember</li></ul>
+    <div class="term" role="img" aria-label="Terminal: afk find for a tent, fire and a pickup truck, then afk get for Godot">
+<pre><span class="p">$</span> afk find "tent, fire, pickup truck" -k model --sheet
+sheet: /tmp/afk-sheets/afk-sheet-39919-0.png
+<span class="dim"># tent: 1 match</span>
+<span class="id">a955ac5d</span>  tent  props  <span class="hit">1.8x1.2x3.0m</span>
+<span class="dim"># fire: 2 match</span>
+<span class="id">95be112d</span>  fire_hydrant  props  <span class="hit">0.5x0.8x0.4m</span>
+<span class="id">4ea54fa7</span>  bonfire  props  <span class="hit">0.9x1.0x0.9m</span>
+<span class="dim"># pickup truck: 2 match</span>
+<span class="id">b5c46cc9</span>  pickup_truck  vehicles  <span class="hit">2.3x1.9x5.2m</span>
+
+<span class="p">$</span> afk get a955ac5d 4ea54fa7 b5c46cc9 game/assets/camp --for godot</pre>
+    </div>
+  </div>
+  <figure class="sheet">
+    <div class="crop"><img src="sheet-find.png" alt="A numbered sheet of rendered models: a tent, a fire hydrant, a bonfire, bags and pickup trucks, each with its longest side in metres"></div>
+    <figcaption>A sheet is one picture of many candidates, numbered, with sizes. Number 2 answers "fire" with a hydrant: the name matched, the picture says no.</figcaption>
+  </figure>
+</div></div>
+
+<section id="idea"><div class="wrap">
+  <div class="head">
+    <div class="eyebrow">The idea</div>
+    <h2>Three jobs, in the order a game needs them</h2>
+    <p>afk makes the game assets you own usable by an agent in the engine your game is built in. It gathers assets from many sources into one read-only library, measures and draws them so an agent can see what the library holds and choose by size and look, and hands them out as files the engine loads, saying what was carried, approximated and left behind. Art travels between engines and logic stays with its engine: the game keeps a list of what it took, so the same art can be handed out again for another engine.</p>
+  </div>
+  <div>
+    <div class="ruler" aria-hidden="true"></div>
+    <div class="pipe">
+      <div><div class="n">1 · sources</div><h3>Bring in</h3>
+        <ul><li>plain folders of models, textures, sounds</li><li>Unity packages, read without Unity</li><li>Godot and Unity projects</li></ul>
+        <p class="cap">Nothing is changed in what you brought. The same file in six packs is known as one.</p></div>
+      <div><div class="n">2 · the library</div><h3>Find and look</h3>
+        <ul><li>search by name, folder and measured facts</li><li>size in metres, triangles, colours, loudness, length</li><li>numbered sheets: 36 candidates in one picture</li></ul>
+        <p class="cap">Every asset has an id that survives an unchanged re-index.</p></div>
+      <div><div class="n">3 · engines</div><h3>Hand out <span class="mono" style="font-weight:400">(afk get)</span></h3>
+        <ul><li>the files the engine reads, made on demand</li><li>materials and scale carried over; a model its pack made far too small set right with <code>--real-size</code></li><li>a prefab's own collision kept; new shapes fitted for Godot</li><li>a manifest in the game, so a set can be replayed for another engine</li></ul>
+        <p class="cap">Each hand-out says what was carried, approximated and left behind.</p></div>
+    </div>
+  </div>
+  <p>An agent with <code>ls</code> and <code>grep</code> can already find a file by its name. What it cannot do is look at a model, know it is 100 times too small, or make it stand in a scene with its materials. That is the part afk is for.</p>
+</div></section>
+
+<section id="concepts"><div class="wrap">
+  <div class="head">
+    <div class="eyebrow">Concepts</div>
+    <h2>Nine words cover the whole tool</h2>
+    <p>A role, used below, is a slot a scene needs filled: a tent, a guard tower, a footstep sound.</p>
+  </div>
+  <div class="terms">
+    <div><span class="tag">afk add</span><h3>Source</h3><p>Where assets come from: a folder, an engine package, an engine project. afk reads it in place and never writes to it.</p></div>
+    <div><span class="tag">afk packs</span><h3>Pack</h3><p>One bundle inside a source, usually one vendor's set on one theme. Packs have a measured look, so afk can say which packs go together.</p></div>
+    <div><span class="tag">a955ac5d</span><h3>Asset and id</h3><p>One thing a game would use: a model, sprite, UI piece, texture, material, sound, animation. Its builds for different engines are grouped under one eight-character id.</p></div>
+    <div><span class="tag">afk show</span><h3>Facts</h3><p>What was measured from the file itself: metres, triangles, colours, materials, loudness, whether it loops. No model guesses them.</p></div>
+    <div><span class="tag">--sheet</span><h3>Sheet</h3><p>One picture of numbered candidates, drawn by afk's own renderer, each with its longest side in metres; <code>--to-scale</code> draws them at one scale. One look replaces opening thirty files.</p></div>
+    <div><span class="tag">afk pick</span><h3>Set</h3><p>A named list of picks, one per role: <code>tent=a955ac5d</code>. Shared by the command line, agents and the browser pages.</p></div>
+    <div><span class="tag">--for godot</span><h3>Engine</h3><p>Who the files are for. afk keeps originals and makes an engine's files only when you ask, and each time lists what was carried, approximated and left behind.</p></div>
+    <div><span class="tag">.afk/assets.tsv</span><h3>Manifest</h3><p>A line in the game's folder for everything afk put there: id, where it went, the options used. <code>afk get --again --for unity</code> replays it.</p></div>
+    <div><span class="tag">--near PACK</span><h3>Look</h3><p>A pack's measured style: flat-coloured or detailed, how dense its models are. <code>--near</code> puts packs of one look first, so pieces from several packs sit together.</p></div>
+  </div>
+</div></section>
+
+<section id="travels"><div class="wrap">
+  <div class="head">
+    <div class="eyebrow">What travels</div>
+    <h2>Art moves between engines. Logic stays home.</h2>
+    <p>Rebuilding a game in another engine means rewriting its code either way. The art does not have to be bought, found and fitted again.</p>
+  </div>
+  <div class="scroll"><table>
+    <thead><tr><th>Kind</th><th>Travels</th><th>How</th></tr></thead>
+    <tbody>
+      <tr><td>Textures and sprites</td><td><span class="pill yes">yes</span></td><td>As they are. A UI panel's stretch borders are measured from the picture and written for Unity.</td></tr>
+      <tr><td>Sounds and music</td><td><span class="pill yes">yes</span></td><td>As they are.</td></tr>
+      <tr><td>Models</td><td><span class="pill yes">yes</span></td><td>The original file where the engine reads it; a rebuilt mesh otherwise, sized in metres. <code>--real-size</code> scales a model its pack made a hundred times too small or large.</td></tr>
+      <tr><td>Materials</td><td><span class="pill part">common parts</span></td><td>Colour, normal, metal, roughness, glow, see-through. A custom shader is approximated and said to be. A Unity material drawn by a Shader Graph is made a Standard material when the receiving project cannot draw the graph.</td></tr>
+      <tr><td>Scenes of still things</td><td><span class="pill part">one way so far</span></td><td>Unity prefabs become Godot scenes with their parts. A Godot scene reaches Unity as one merged mesh, and afk says so. A game's own level scenes are not carried.</td></tr>
+      <tr><td>Collision</td><td><span class="pill part">Godot only</span></td><td>A prefab's own shapes are kept. New simple shapes are fitted to the mesh for Godot when asked for, and said to be left out for Unity and glTF.</td></tr>
+      <tr><td>Scripts, shaders, particle effects, animation graphs, UI layouts</td><td><span class="pill no">no</span></td><td>They belong to their engine. No script is ever copied, so a prefab that used them arrives with its art, the receiving project still compiles, and afk names each script whose component will show as missing.</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section id="hooks"><div class="wrap">
+  <div class="head">
+    <div class="eyebrow">How it hooks in</div>
+    <h2>One library, five ways to reach it</h2>
+    <p>The library lives on one machine. Everything else is a way in.</p>
+  </div>
+  <div class="hooks">
+    <div class="hook"><span class="who">You or an agent with a shell</span><h3>Command line</h3><p>One binary, two dependencies. Short text answers, a picture only when asked.</p></div>
+    <div class="hook"><span class="who">Coding agents</span><h3>Skill</h3><p>One file that teaches an agent the loop below. The game's repository needs nothing else.</p></div>
+    <div class="hook"><span class="who">Other machines at home</span><h3>Server</h3><p><code>afk serve</code> on the machine with the library, <code>afk login</code> everywhere else. The same commands then work remotely.</p></div>
+    <div class="hook"><span class="who">Agents without a shell</span><h3>MCP</h3><p>Search, look, pick and save sets over the Model Context Protocol. Files still come through <code>afk get</code>.</p></div>
+    <div class="hook"><span class="who">A person</span><h3>Browser pages</h3><p>Browse, listen, tag, compare, and keep or change sets an agent drafted.</p></div>
+  </div>
+  <div class="two">
+    <div class="stack">
+      <h3>The loop an agent runs</h3>
+      <p>Given "build a desert checkpoint", an agent asks what the library has on the theme, searches every role in one call, looks at one sheet, saves its picks as a set and puts the files in the game.</p>
+      <p class="cap">Four commands at best. In our last test agents took about 30 calls either way; cutting that is the work ahead.</p>
+    </div>
+    <div class="term" role="img" aria-label="Terminal: the five commands of the loop">
+<pre><span class="p">$</span> afk theme "desert checkpoint"
+<span class="p">$</span> afk find "guard tower, sandbag wall, barrier" \
+      --near PACK --sheet
+<span class="p">$</span> afk pick tower=<span class="id">3f9c21aa</span> wall=<span class="id">77d0e4b1</span> --save checkpoint
+<span class="p">$</span> afk get --set checkpoint game/assets/checkpoint \
+      --for godot --collider
+<span class="dim"># later, the same picks for another engine</span>
+<span class="p">$</span> afk get --again game --for unity --into unity/Assets</pre>
+    </div>
+  </div>
+</div></section>
+
+<section id="status"><div class="wrap">
+  <div class="head">
+    <div class="eyebrow">Status</div>
+    <h2>What is proven and what is not</h2>
+  </div>
+  <ul class="status">
+    <li><span><span class="pill yes">works</span></span><p>Bringing in folders and Unity packages, measuring, sheets, search and sets. Godot loads every scene converted from a package in a check run by hand.</p></li>
+    <li><span><span class="pill yes">checked in Unity</span></span><p>A repeatable check opens what afk handed out in Unity 6, in batch mode: a textured model, a see-through material, a UI panel with stretch borders, a sound, a prefab whose scripts stay behind and a Shader Graph material. The project compiles, sizes are within 1%, textures are bound and no material shows the error shader.</p></li>
+    <li><span><span class="pill yes">tried on real packs</span></span><p>Props, a tower, a UI button and a sound from bought packs, handed out through the server into a Godot game, loaded there with their sizes and collision, then replayed for Unity from the manifest and loaded there too.</p></li>
+    <li><span><span class="pill yes">tested</span></span><p>A hand-out through the server writes the same bytes as one on the library's machine, into an empty project and into one that already holds assets. A hand-out into the library itself is refused, the game's own settings are never replaced, and a manifest replays for another engine with each asset in its folder.</p></li>
+    <li><span><span class="pill part">unproven</span></span><p>Godot loading what a hand-out wrote, collision included, has been checked by hand but not by a check anyone can rerun. Skeletons and clips have not been checked in Unity, and glTF output has not been opened in any engine.</p></li>
+    <li><span><span class="pill part">level, not ahead</span></span><p>In a small, tidily named library, agents picked as well with plain file tools as with afk. The test stopped at the pick and never checked the asset in the game. The next test will.</p></li>
+    <li><span><span class="pill part">target</span></span><p>A search answers in under 50 ms at two million assets. Ordinary words meet it. Very common words and searches kept to one pack do not yet, and there is no benchmark anyone can rerun.</p></li>
+    <li><span><span class="pill no">not built</span></span><p>An overview of what the library is rich and thin in and Godot scenes into Unity prefabs with their parts.</p></li>
+  </ul>
+  <div class="head"><h3>The rules it is built under</h3></div>
+  <ul class="rules">
+    <li><strong>Read only.</strong> A source is never written to. Hand-outs go only under the folder you name and never over a file without <code>--force</code>.</li>
+    <li><strong>Files are untrusted.</strong> Nothing in an asset is ever run. A damaged file gives an error, not a crash.</li>
+    <li><strong>Two dependencies.</strong> Nothing else to trust or keep up to date.</li>
+    <li><strong>No account, no engine, no model in the loop.</strong> Descriptions written by a model are optional and kept apart.</li>
+    <li><strong>Generic.</strong> No game, vendor or pack is named in the code.</li>
+    <li><strong>Output is for agents.</strong> Short lines, stable ids, a plain "no good match".</li>
+  </ul>
+</div></section>
+
+<footer><div class="wrap">afk is in development, MIT licensed. Source, rules and docs: <a href="https://github.com/kristianpd/afk">github.com/kristianpd/afk</a>. The sheet shows public-domain models.</div></footer>
+</body>
+</html>
