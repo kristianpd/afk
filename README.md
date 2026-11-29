@@ -41,15 +41,19 @@ Art moves between engines; logic stays with its engine.
 - **Sounds**: as they are (`--mono`, `--rate`, `--trim`, `--level` reshape a WAV).
 - **Models**: the original file where the engine reads it, else a rebuilt mesh sized in metres, with skeleton and clips.
 - **Materials**: colour, normal, metal, roughness, glow, see-through. A shader of its own is approximated, and said to be.
+  A Unity material drawn by a Shader Graph is made a Standard material when the receiving project cannot draw the graph.
 - **Scenes of still things**: Unity prefabs become Godot scenes with their parts; a Godot scene reaches Unity as one
   mesh, and afk says so. A game's own scenes are not carried.
-- **Collision**: Godot only. A prefab's own shapes are kept; `--collider` fits simple shapes to a model that has none.
+- **Collision**: a prefab's own shapes are kept. `--collider` fits simple shapes to a model that has none, for Godot only.
 - **Not carried**: scripts, shaders, particle effects, animation graphs, interface layouts. afk says they were left behind.
+  No script is copied even into Unity, so the receiving project still compiles; afk names each one whose component shows
+  as missing.
 
 **Engines.** Godot is the engine afk is built for. `tools/rebuild` has Godot load every scene `afk migrate` makes
 from a package; what `get --for godot` writes has not yet been loaded by a check. Unity is experimental:
 `tools/verify-unity-import` has Unity load a GLB model with its maps, a see-through material, a sprite with stretch
-borders and a sound, got with `get --for unity`; FBX, skeletons and clips are not yet checked there. glTF is the
+borders and a sound, got with `get --for unity`, and, from a pack in Unity form, a prefab using scripts and a material
+drawn by a Shader Graph; FBX, skeletons and clips are not yet checked there. glTF is the
 neutral output for any other engine and has not been opened in one. There is no Unreal writer.
 
 **The manifest.** Every `afk get` adds a line to `.afk/assets.tsv` at the game's root: id, kind, name, pack, engine,
