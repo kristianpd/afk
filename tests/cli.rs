@@ -275,6 +275,43 @@ fn get_writes_under_dest_alone_and_a_retry_keeps_what_is_there() {
 }
 
 #[test]
+fn get_keeps_a_manifest_in_the_game_and_gets_it_again_for_another_engine() {
+    let b = Box_::new("manifest");
+    b.library();
+    let (tower, crate_id) = (b.id("guard tower"), b.id("crate"));
+    b.put("game/project.godot", b"[application]\n");
+    let o = b.ok(&["get", &tower, "assets/kit", "--for", "godot", "--collider"]);
+    let m = b.dir.join("game/.afk/assets.tsv");
+    assert!(o.contains(&format!("manifest {}: 1 line", m.display())), "{o}");
+    b.ok(&["get", &crate_id, "assets/props", "--as", "fbx"]);
+    // the same id and engine again replaces its line
+    b.ok(&["get", &tower, "assets/kit", "--for", "godot", "--collider", "--fit", "tight"]);
+    let t = std::fs::read_to_string(&m).unwrap();
+    let rows: Vec<Vec<&str>> = t.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 2, "{t}");
+    let r = &rows[0];
+    assert!(r[0] == tower && r[1] == "model" && r[2] == "SM_Bld_GuardTower_01" && r[3] == "fort-pack" && r[4] == "godot" && r[5] == "assets/kit" && r[7] == "--collider --fit=tight" && r[8].len() == 10, "{t}");
+    assert!(r[6].split(';').any(|p| p == "assets/kit/SM_Bld_GuardTower_01.fbx") && r[6].contains("assets/kit/SM_Bld_GuardTower_01_body.tscn"), "{t}");
+    assert!(rows[1][0] == crate_id && rows[1][4] == "-" && rows[1][5] == "assets/props" && rows[1][6].contains("assets/props/SM_Prop_Crate_01.fbx") && rows[1][7] == "--as=fbx", "{t}");
+    // again for another engine: each into the folder it went to, without what only Godot takes
+    let o = b.ok(&["get", "--again", "--for", "unity"]);
+    assert!(o.contains("SM_Bld_GuardTower_01: --collider left out, not for unity") && o.contains("again: 1 for unity into"), "{o}");
+    assert!(b.dir.join("game/assets/kit/SM_Bld_GuardTower_01.fbx.meta").is_file() && b.dir.join("game/assets/props/SM_Prop_Crate_01.fbx.meta").is_file(), "{o}");
+    let t = std::fs::read_to_string(&m).unwrap();
+    assert_eq!(t.lines().filter(|l| l.contains("\tunity\t")).count(), 2, "{t}");
+    assert_eq!(t.lines().filter(|l| l.contains("\tgodot\t")).count(), 1, "the line it was got again from stays: {t}");
+    // or all into one folder
+    let o = b.ok(&["get", "--again", ".", "--for", "gltf", "--into", "gl"]);
+    assert!(b.dir.join("game/gl/SM_Bld_GuardTower_01.glb").is_file() && b.dir.join("game/gl/SM_Prop_Crate_01.glb").is_file(), "{o}");
+    assert_ne!(b.afk(&["get", "--again", "--for", "unity", "--collider"]).0, 0);
+    // with no project above DEST, the manifest is DEST's
+    std::fs::remove_file(b.dir.join("game/project.godot")).unwrap();
+    b.ok(&["get", &crate_id, "loose"]);
+    assert!(std::fs::read_to_string(b.dir.join("game/loose/.afk/assets.tsv")).unwrap().contains(&format!("{crate_id}\tmodel\tSM_Prop_Crate_01\tfort-pack\t-\t\tSM_Prop_Crate_01.prefab")));
+    assert_ne!(b.afk(&["get", "--again", "empty", "--for", "godot"]).0, 0, "nothing to get again");
+}
+
+#[test]
 fn get_follows_godot_paths() { godot_get("tscn", true); }
 #[test]
 fn get_follows_godot_paths_without_a_project_file() { godot_get("tscn-bare", false); }

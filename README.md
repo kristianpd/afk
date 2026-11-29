@@ -105,7 +105,7 @@ mkdir -p ~/.claude/skills && cp -r skill/afk ~/.claude/skills/afk
 3. **Cut by size.** Compare each line's metres with the real thing; `-s 1..4` keeps only that longest side.
 4. **Look at the sheet** and choose by number. Never pick what has not been seen.
 5. **Answer with `afk pick ROLE=ID... --for ENGINE`**: real paths of the files that engine reads and one sheet of the set; swap the odd one out and pick again.
-6. **Copy them in** with `afk get ID... DEST --for ENGINE`.
+6. **Copy them in** with `afk get ID... DEST --for ENGINE`; the game's `.afk/assets.tsv` notes what went where.
 
 **Sheets.** Pictures are numbered, with the name under each and the longest side above. One sheet of up to
 36 assets costs about as much as two single pictures, so looking at candidates is cheap. Too many for one
@@ -234,6 +234,7 @@ neither column has not been judged and is listed, so new answers are judged inst
 | `afk sheet ID\|"QUESTION"...` | numbered pictures |
 | `afk set [NAME [ROLE=ID...]]` | the sets kept, shown or changed |
 | `afk get ID... DEST` | copy it and what it needs for an engine, with a credit line |
+| `afk get --again [DIR] --for ENGINE` | what the game's `.afk/assets.tsv` says get put in it, again for another engine |
 | `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |
 | `afk collider ID` | fit simple collision shapes to a model |
 | `afk describe todo\|add\|help` | words from a describer of your choice |

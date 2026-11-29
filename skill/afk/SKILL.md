@@ -44,7 +44,8 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    `--collider` for what must collide: a model keeps its own collision shapes; one with none gets `NAME_body.tscn` (it
    and a still body of fitted shapes): place the file its line names. The line says how close they are (`--fit tight`;
    `--still` for ground and walls). Fitted shapes do not follow bones. Its last lines say what was `carried over`,
-   `approximated` and `left behind`: read them, and say what was lost.
+   `approximated` and `left behind`: read them, and say what was lost. Every get is noted in the game's
+   `.afk/assets.tsv` (id, engine, where, options); `afk get --again --for ENGINE` gets all of it again for another engine.
 
 A line says what choosing needs; `afk show ID` all of it. `-t`, `-c`, `--with broken|open|lit|...` filter and print
 theirs. Sheets get a new file (`-o FILE.png` to keep one). Do not pipe afk through head or grep: the lines are short and the first is the sheet.

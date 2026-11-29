@@ -27,6 +27,9 @@ pub const RUNS: [&str; 10] = ["find", "show", "like", "theme", "packs", "sheet",
 /// The options `get` takes here besides `for`: what shapes the files. Where they go, what is overwritten and where
 /// the credits are kept is the caller's (DEST, --force, --credits).
 pub const GET_OPTS: [&str; 15] = ["as", "collider", "real-size", "mono", "rate", "trim", "level", "side", "flip-green", "related", "fit", "within", "max", "still", "limbs"];
+/// What the server's own get is told: its manifest goes in DEST, the folder the tar is made of. No command line
+/// can say it.
+pub const IN_DEST: &str = " in dest";
 /// The tar entry that holds what `get` said: what was made, approximated and left behind. Not a file for DEST.
 pub const REPORT: &str = ".afk/get.txt";
 const RUN_OPTS: [&str; 28] = ["kind", "size", "tris", "pack", "n", "collider", "in-game", "all", "plain", "json", "sheet", "near", "with", "from", "cell", "variants", "brief",
@@ -599,7 +602,7 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let _gone = Gone(dest.clone());
     let mut words = ids;
     words.push(dest.display().to_string());
-    let mut a = args(words, &[("for", to)]);
+    let mut a = args(words, &[("for", to), (IN_DEST, Some(""))]);
     a.opts.extend(given.opts);
     let cx = ctx(sv, who, ix, vec![]);
     let mut out = String::new();
@@ -611,7 +614,7 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     files.sort();
     // what it said, but for what the caller says itself: the files it unpacks, where the credits went, how DEST sits in a project
     let said: String = unsaid(&cx, &out.replace(&here, "DEST")).lines()
-        .filter(|l| !["copied ", "wrote ", "already there ", "credit ", "its paths start at res://", "res:// paths in "].iter().any(|p| l.starts_with(p)))
+        .filter(|l| !["copied ", "wrote ", "already there ", "credit ", "its paths start at res://", "res:// paths in ", "manifest "].iter().any(|p| l.starts_with(p)))
         .map(|l| format!("{l}\n")).collect();
     if !said.is_empty() { files.insert(0, (REPORT.to_string(), said.into_bytes())); }
     let t = crate::tar::write(&files).map_err(|e| Response::error(500, &e))?;

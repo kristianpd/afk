@@ -225,7 +225,9 @@ files, at most 40 words: `--as`, `--collider`, `--real-size`, `--mono`, `--rate`
 
 What the command said of the files comes first in the tar as `.afk/get.txt`, lines of text: what was made and how
 (`made DEST/x.wav  (one channel, ...)`), fitted collision shapes, sizes, `carried over:`, `approximated:` and
-`left behind:`. `DEST/` stands for the destination; the files' own copied lines, the credits line and what DEST's
+`left behind:`. `.afk/assets.tsv` is the manifest of what was got (id, kind, name, pack, engine, DEST, the files
+from DEST split by `;`, the options, the day; a heading line starts with `#`), for the caller's own manifest:
+the command line adds its lines to the game's with the paths from the game's root. `DEST/` stands for the destination; the files' own copied lines, the credits line and what DEST's
 project means for res:// paths are left to the caller, who knows where they went. A get that said nothing has no
 `.afk/get.txt`. It is not a file to write into DEST.
 
@@ -256,7 +258,8 @@ owner alone. From then on:
 - `get ID... DEST` and `get --set NAME DEST` go through `/get` with every option that shapes the files, and the
   tar is unpacked under DEST alone, keeping what is there unless `--force`. `.afk/get.txt` is printed, with
   `DEST/` said as the destination, and `CREDITS.md` is added line by line to DEST's (or `--credits FILE`), never
-  written over it. Ids only.
+  written over it; `.afk/assets.tsv` goes into the game's manifest. Ids only. `get --again` reads the game's
+  manifest here and asks `/get` for each folder.
 - `set` reads and changes the server's sets.
 - `reject`, `unreject`, `want` and `log` stay with the game's own `.afk` folder.
 - `afk where` says the server and the key's name; `afk logout` forgets them.

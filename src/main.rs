@@ -15,6 +15,7 @@ mod facts;
 mod fit;
 mod dest;
 mod get;
+mod manifest;
 mod index;
 mod kin;
 mod project;
@@ -137,6 +138,10 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --save NAME   keep the picks as a set: a role each, the same role again replaced
   afk set [NAME [ROLE=ID|ROLE=none|ROLE=...]]   the sets kept, one set role by role, or one changed (ROLE= takes it out)
   afk get --set NAME DEST   copy a set's things
+      every get adds a line an asset and engine to .afk/assets.tsv in the game (the folder above DEST with project.godot
+      or a Unity project, else DEST): id, kind, name, pack, engine, DEST, the files, the options, the day
+  afk get --again [DIR] --for ENGINE [--into DEST]   what that manifest holds, got again for another engine, each
+      into the folder it went to (or DEST), with the options it was got with that the engine takes
   afk want \"TEXT\"         note something no pack has
   afk log                 what this game rejected and wanted
 
@@ -172,7 +177,7 @@ impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
         let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by", "near", "port", "bind", "web", "can", "save", "set", "host"];
-        let flags = ["collider", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet", "real-size"];
+        let flags = ["collider", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet", "real-size", "again"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -227,6 +232,7 @@ fn far_cmd(cmd: &str) -> bool { matches!(cmd, "get" | "set" | "where" | "reject"
 fn run_far(rm: &remote::Remote, cmd: &str, raw: &[String], a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
     let away = |k: &str| format!("--{k}: not while signed in to {}; afk logout uses this machine's library", rm.url);
     match cmd {
+        "get" if a.on("again") => again(a, out, &mut |g, o| run_far(rm, "get", &[], g, cx, o)),
         "get" => {
             // what shapes the files is the server's to do; where they go and their credits are this machine's
             if let Some(k) = a.opts.keys().find(|k| !matches!(k.as_str(), "for" | "set" | "force" | "credits") && !serve::routes::GET_OPTS.contains(&k.as_str())) { return Err(away(k)); }
@@ -422,6 +428,7 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         "pick" => return pick_words(a, cx, out),
         "packs" => packs(a, cx, out)?,
         "theme" => { need(1, "theme \"WORDS\"... [-n 5] [-k KIND] [--no-sheet]")?; return theme::run(a, cx, out); }
+        "get" if a.on("again") => return again(a, out, &mut |g, o| run("get", g, cx, o)),
         "get" => {
             need(if a.on("set") { 1 } else { 2 }, "get ID... DEST | afk get --set NAME DEST")?;
             let ix = cx.index()?;
@@ -446,11 +453,15 @@ fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
                     for (k, v) in kin::each(&r.kin) { if k == "part of" || same::ALIKE.contains(&k) { continue; } for (id, _) in v { if let Some(n) = ix.by_id(id).first() { let o = ix.rec(*n); if !todo.iter().any(|t| t.0.id == o.id) { todo.push((o.clone(), project::plain(&o.name), all)); } } } }
                 }
             }
-            if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, out)?; return Ok(0); }
-            if a.on("collider") { return Err("--collider goes with --for godot".into()); }
-            let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && r.kind == "ui");
-            for (r, ..) in plain { get_one(a, &ix, &r, dest, out)?; }
-            if !ready.is_empty() { get_ready(a, &ready, dest, out)?; }
+            let mut got = Vec::new();
+            if let Some(e) = a.get("for") { get_for(a, &ix, &todo, convert::to(e)?, dest, &mut got, out)?; }
+            else {
+                if a.on("collider") { return Err("--collider goes with --for godot".into()); }
+                let (ready, plain): (Vec<_>, Vec<_>) = todo.into_iter().partition(|(r, _, s)| s.is_some() && r.kind == "ui");
+                for (r, ..) in plain { let p = get_one(a, &ix, &r, dest, out)?; got.push((r, p)); }
+                if !ready.is_empty() { get_ready(a, &ready, dest, &mut got, out)?; }
+            }
+            noted(a, dest, &got, out)?;
         }
         "reject" | "unreject" => {
             need(1, "reject ID --why thing|look|size|broken|need [--note TEXT]")?;
@@ -498,7 +509,7 @@ fn side(a: &Args) -> Result<Option<usize>, String> { a.get("side").map(pixels).t
 /// An asset, the name it goes by, and the longest side it is made ready at.
 type Todo = (Rec, String, Option<usize>);
 /// Sprites cut to what is drawn and made smaller, with sprites.json to say what each can be used as.
-fn get_ready(a: &Args, todo: &[Todo], dest: &Path, out: &mut String) -> Result<(), String> {
+fn get_ready(a: &Args, todo: &[Todo], dest: &Path, got_all: &mut Got, out: &mut String) -> Result<(), String> {
     let mut keys = std::collections::HashSet::new();
     for (r, k, ..) in todo { if !keys.insert(k) { return Err(format!("two sprites would be called {k} ({}): get them into different folders", r.name)); } }
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
@@ -522,7 +533,7 @@ fn get_ready(a: &Args, todo: &[Todo], dest: &Path, out: &mut String) -> Result<(
     let mut n = 0;
     for ((r, k, ..), g) in todo.iter().zip(got) {
         match g {
-            Ok(j) => { have.insert(k.clone(), j); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; }
+            Ok(j) => { have.insert(k.clone(), j); n += 1; credit(a, dest, &format!("- {} from {}", r.name, r.pack))?; got_all.push((r.clone(), vec![dest.join(format!("{k}.png"))])); }
             Err(e) => { let _ = writeln!(out, "{e}"); }
         }
     }
@@ -530,6 +541,68 @@ fn get_ready(a: &Args, todo: &[Todo], dest: &Path, out: &mut String) -> Result<(
     dest::own(dest, &list, format!("{{\n{}\n}}\n", t.join(",\n")).as_bytes())?;
     let _ = writeln!(out, "made {n} ready in {}; borders and what to tint: {}", dest.display(), list.display());
     Ok(())
+}
+/// What a get put where: each asset and its files.
+type Got = Vec<(Rec, Vec<PathBuf>)>;
+/// The options of a get that shaped its files, as the command line takes them.
+fn shaping(a: &Args) -> Vec<String> {
+    serve::routes::GET_OPTS.iter().filter_map(|k| a.get(k).map(|v| if v.is_empty() { format!("--{k}") } else { format!("--{k}={v}") })).collect()
+}
+fn engine_name(a: &Args) -> String { a.get("for").map(|e| if e == "glb" { "gltf" } else { e }).unwrap_or("-").to_string() }
+/// The game's manifest told what this get put where (crate::manifest). A server's get keeps it in DEST.
+fn noted(a: &Args, dest: &Path, got: &Got, out: &mut String) -> Result<(), String> {
+    if got.is_empty() { return Ok(()); }
+    let root = if a.on(serve::routes::IN_DEST) { std::fs::canonicalize(dest).map_err(|e| e.to_string())? } else { manifest::root(dest) };
+    let (opts, engine, date) = (shaping(a).join(" "), engine_name(a), manifest::today());
+    let at = manifest::from_root(&root, dest).unwrap_or_default();
+    let lines = got.iter().map(|(r, ps)| {
+        let mut paths: Vec<String> = ps.iter().filter_map(|p| manifest::from_root(&root, p)).collect();
+        paths.dedup();
+        manifest::Line { id: format!("{:08x}", r.id), kind: r.kind.clone(), name: r.name.clone(), pack: r.pack.clone(), engine: engine.clone(), dest: at.clone(), paths, options: opts.clone(), date: date.clone() }
+    }).collect();
+    let p = manifest::add(&root, lines)?;
+    let _ = writeln!(out, "manifest {}: {} {}", p.display(), got.len(), if got.len() == 1 { "line" } else { "lines" });
+    Ok(())
+}
+/// `afk get --again [DIR] --for ENGINE [--into DEST]`: what the manifest of DIR's game holds, got again for that
+/// engine, each into the folder it went to before (or DEST), with the options it was got with that the engine takes.
+fn again(a: &Args, out: &mut String, go: &mut dyn FnMut(&Args, &mut String) -> Result<i32, String>) -> Result<i32, String> {
+    let to = a.get("for").ok_or("afk get --again [DIR] --for ENGINE [--into DEST]: the manifest's things again, for that engine")?;
+    convert::to(to)?;
+    if a.words.len() > 1 || a.on("set") { return Err("afk get --again [DIR] --for ENGINE [--into DEST]: DIR is the game, the folder the manifest is found from".into()); }
+    if let Some(k) = a.opts.keys().find(|k| !matches!(k.as_str(), "again" | "for" | "into" | "force" | "credits")) { return Err(format!("--{k}: --again takes the options each was got with")); }
+    let root = manifest::root(Path::new(a.words.first().map_or(".", |w| w.as_str())));
+    let lines = manifest::read(&root);
+    if lines.is_empty() { return Err(format!("nothing in {}; afk get writes it", root.join(manifest::FILE).display())); }
+    let engine = if to == "glb" { "gltf" } else { to };
+    // each asset once: its first line for another engine, else its line for this one
+    let mut each: Vec<manifest::Line> = Vec::new();
+    for l in lines {
+        match each.iter_mut().find(|x| x.id == l.id) { Some(x) => if x.engine == engine && l.engine != engine { *x = l; }, None => each.push(l) }
+    }
+    let godot_only = ["collider", "fit", "within", "max", "still", "limbs", "real-size"];
+    let mut groups: Vec<(PathBuf, Vec<String>, Vec<String>)> = Vec::new();
+    for l in &each {
+        let opts: Vec<String> = l.options.split(' ').filter(|o| !o.is_empty()).filter(|o| {
+            let k = o.trim_start_matches('-').split('=').next().unwrap_or("");
+            let keep = serve::routes::GET_OPTS.contains(&k) && (engine == "godot" || !godot_only.contains(&k));
+            if !keep { let _ = writeln!(out, "{}: {o} left out, not for {engine}", l.name); }
+            keep
+        }).map(String::from).collect();
+        let into = a.get("into").map(PathBuf::from).unwrap_or_else(|| if l.dest.is_empty() { root.clone() } else { root.join(&l.dest) });
+        match groups.iter_mut().find(|g| g.0 == into && g.1 == opts) { Some(g) => g.2.push(l.id.clone()), None => groups.push((into, opts, vec![l.id.clone()])) }
+    }
+    let mut failed = 0;
+    for (into, opts, ids) in groups {
+        let mut g = Args::parse(opts)?;
+        g.words = ids.clone();
+        g.words.push(into.display().to_string());
+        g.opts.insert("for".into(), engine.into());
+        for k in ["force", "credits"] { if let Some(v) = a.get(k) { g.opts.insert(k.into(), v.into()); } }
+        let _ = writeln!(out, "again: {} for {engine} into {}", ids.len(), into.display());
+        if let Err(e) = go(&g, out) { let _ = writeln!(out, "{}: {e}", into.display()); failed += 1; }
+    }
+    Ok(i32::from(failed > 0))
 }
 fn credits(a: &Args, dest: &Path) -> PathBuf { a.get("credits").map(PathBuf::from).unwrap_or(dest.join("CREDITS.md")) }
 /// A copy that is changed on the way: the bytes to write, its file name, and what was done.
@@ -554,14 +627,14 @@ fn remade(a: &Args, r: &Rec) -> Result<Option<(Vec<u8>, String, Vec<String>)>, S
     }
     Ok(None)
 }
-fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Result<(), String> {
+fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Result<Vec<PathBuf>, String> {
     if let Some((b, name, said)) = remade(a, r)? {
         let to = dest.join(project::file(&name));
-        if !dest::write(dest, &to, &b, a.on("force"))? { let _ = writeln!(out, "already there {}", to.display()); return Ok(()); }
+        if !dest::write(dest, &to, &b, a.on("force"))? { let _ = writeln!(out, "already there {}", to.display()); return Ok(vec![to]); }
         let _ = writeln!(out, "made {}{}", to.display(), if said.is_empty() { String::new() } else { format!("  ({})", said.join(", ")) });
         let c = format!("- {} from {} (changed: {})", r.name, r.pack, said.join(", "));
         credit(a, dest, &c)?;
-        return Ok(());
+        return Ok(vec![to]);
     }
     let g = get::get(ix, r, dest, a.get("as"), a.on("force"))?;
     for p in &g.copied { let _ = writeln!(out, "copied {}", p.display()); }
@@ -573,10 +646,10 @@ fn get_one(a: &Args, ix: &Index, r: &Rec, dest: &Path, out: &mut String) -> Resu
     for (f, n) in [("x100?", "100"), ("x0.01?", "0.01")] { if r.has(f) { let _ = writeln!(out, "likely saved at the wrong scale: import it scaled by {n}"); } }
     credit(a, dest, &g.credit)?;
     let _ = writeln!(out, "credit {}: {}", credits(a, dest).display(), g.credit);
-    Ok(())
+    Ok(g.copied.into_iter().chain(g.kept).collect())
 }
 /// Copies made ready for an engine.
-fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, out: &mut String) -> Result<(), String> {
+fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, got: &mut Got, out: &mut String) -> Result<(), String> {
     use convert::To;
     let collide = a.on("collider");
     if collide && to != To::Godot { return Err("--collider goes with --for godot".into()); }
@@ -586,7 +659,10 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
     let cache = textures(ix, &recs, true);
     let mut job = convert::Job::new(to, dest, a.on("force"));
     let mut credits_of = Vec::new();
+    // where each one's files start in what the job wrote and kept
+    let mut marks = Vec::new();
     for (r, ..) in todo {
+        marks.push((job.wrote.len(), job.kept.len()));
         let has = |e: &str| r.paths.iter().find(|p| p.rsplit('.').next().is_some_and(|x| x.eq_ignore_ascii_case(e)));
         let e = |x: String| format!("{}: {x}", r.name);
         let pick = match (a.get("as"), r.kind.as_str()) {
@@ -678,6 +754,11 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, ou
     if let Some(l) = get::rebase(dest, &wrote, &kept) { let _ = writeln!(out, "{l}"); }
     for c in &credits_of { credit(a, dest, c)?; }
     let _ = writeln!(out, "credit {}", credits(a, dest).display());
+    marks.push((job.wrote.len(), job.kept.len()));
+    for (i, (r, ..)) in todo.iter().enumerate() {
+        let ((w0, k0), (w1, k1)) = (marks[i], marks[i + 1]);
+        got.push((r.clone(), job.wrote[w0..w1].iter().chain(&job.kept[k0..k1]).map(|p| at(p)).collect()));
+    }
     Ok(())
 }
 /// What `--collider` adds to a model made ready for Godot: nothing where it has collision shapes of its own, else a scene

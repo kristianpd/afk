@@ -119,8 +119,9 @@ read and trusted, and builds anywhere in a minute. A third needs the owner's yes
 - An engine counts as supported for a kind of asset only once a generated fixture of that kind opens in that
   engine and the properties that matter (size, materials, references, collision) are checked. Until then it
   is "experimental" in help and docs.
-- `afk get` will write a manifest, `.afk/assets.tsv` in the game's folder, of what it put where (not built
-  yet). Once it exists, every `get` adds to it and none loses a line of it.
+- `afk get` writes a manifest, `.afk/assets.tsv` in the game's folder (above DEST, where project.godot or a
+  Unity project is, else DEST), of what it put where; `afk get --again` replays it for another engine. Every
+  `get` adds to it and none loses a line of it: the same id and engine replaces its own line.
 
 ### 10. The ranker
 

@@ -394,6 +394,12 @@ fn a_machine_signed_in_to_a_server_asks_it() {
     assert!(c == 0 && game.join("SM_Bld_GuardTower_01_body.tscn").is_file() && o.contains("fitted") && o.contains("carried over") && !o.contains("DEST/") && !o.contains(l.dir.join("home").to_str().unwrap()), "{o}{e}");
     assert!(std::fs::read_to_string(far.join("game/THANKS.md")).unwrap().contains("SM_Bld_GuardTower"), "--credits is this machine's file");
     assert!(!game.join(".afk/get.txt").exists() && !game.join("CREDITS.md").exists(), "the report is said, not written");
+    // the manifest is this game's, its paths from here
+    let m = std::fs::read_to_string(game.join(".afk/assets.tsv")).unwrap_or_default();
+    assert!(m.contains(&format!("{tower}\tmodel\tSM_Bld_GuardTower_01\tfort-pack\tgodot\t\tSM_Bld_GuardTower_01.fbx;")) && m.contains("\t--collider --real-size --fit=loose\t") && o.contains("manifest "), "{m}{o}");
+    let (c, o, e) = afk(&["get", "--again", game.to_str().unwrap(), "--for", "unity"], "");
+    assert!(c == 0 && game.join("SM_Bld_GuardTower_01.fbx.meta").is_file() && o.contains("--collider left out"), "{o}{e}");
+    assert_eq!(std::fs::read_to_string(game.join(".afk/assets.tsv")).unwrap().lines().count(), 3, "a heading, godot and unity");
     assert_ne!(afk(&["get", &crate_id, dest.to_str().unwrap(), "--kind", "model"], "").0, 0, "an option get does not take");
     assert_eq!(sv.ask("POST", "/api/v1/get", &[&bearer(&t)], &format!(r#"{{"ids":["{crate_id}"],"options":["--credits","/tmp/x"]}}"#)).status, 400, "nothing that names a file on the server");
     // a reject is the game's own, and the server is told it with every search
