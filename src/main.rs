@@ -53,7 +53,7 @@ const HELP: &str = "afk, the asset finder kit: game assets in the folders you ha
   afk sheet ID|\"QUESTION\"...   numbered pictures with name and size, a question to a row: look before you choose
   afk show ID...           everything known, with full paths
   afk like ID              what looks, sounds or is shaped most like it
-  afk pick ROLE=ID...      the answer: real paths, only of what a sheet showed you
+  afk pick ROLE=ID...      the answer: real paths, and what no sheet showed you
   afk get ID... DEST       copy it and what it needs, with credit
 
 afk help all: the rest
@@ -377,8 +377,8 @@ fn token(a: &Args, cx: &Ctx, out: &mut String) -> Result<(), String> {
 
 fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
     let need = |n: usize, what: &str| if a.words.len() < n { Err(format!("usage: afk {what}")) } else { Ok(()) };
-    // paths are handed out for what was looked at
-    if a.on("paths") && cmd != "show" { return Err("--paths is for afk show; afk pick ROLE=ID gives the paths of what a sheet showed".into()); }
+    // paths are handed out by pick, which says what was not looked at
+    if a.on("paths") && cmd != "show" { return Err("--paths is for afk show; afk pick ROLE=ID gives the paths of what you chose".into()); }
     match cmd {
         "describe" => return describe_cmd(a, cx, out),
         "help" | "--help" | "-h" => out.push_str(if a.words.first().is_some_and(|w| w == "all") { REST } else { HELP }),
@@ -1230,7 +1230,7 @@ fn seen_recent(cx: &Ctx) -> HashMap<String, (u64, String)> {
     }
     m
 }
-/// `afk pick ROLE=ID...`: the answer, only of what was looked at.
+/// `afk pick ROLE=ID...`: the answer, saying what was not looked at.
 /// The sets a look is judged in, where a piece from another pack stands out: the kinds in each, and how many pieces of
 /// one pack make it the set's. What stands in the world is one set; what lies on the screen over it is another.
 const SETS: [(&[&str], usize); 2] = [(&["model", "scene", "vfx"], 3), (&["ui"], 2)];

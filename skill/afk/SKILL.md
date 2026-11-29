@@ -34,7 +34,7 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
    line says `(small for a cow: x5 to fit)`: that model is only authored small, so keep it and `get --real-size`.
    A size asked for ("a car-sized rock") is a size, not a word: `afk find rock -s 2..7`. A car is never found by its size.
 5. **Choose on the picture, from 4-6 candidates a role.** A name shows neither style nor truth (a "Bar" may be a
-   cable). Never pick what you have not seen. `afk like ID`: more in the same look; `afk packs PACK WORDS`: what it holds.
+   cable). Choose what you have seen: pick names any pick no sheet showed you. `afk like ID`: more in the same look; `afk packs PACK WORDS`: what it holds.
 6. **Answer with `afk pick ROLE=ID ROLE=ID ... --for ENGINE`** (`wall=d7037c0e`): role, id, kind, pack and the real
    path of each (`--for`: the file that engine reads), and one sheet of the set side by side: look at it, swap the odd one out (colour, detail, scale) and pick
    again. `odd one out:` names a piece from another pack than the rest when theirs has its own of that name (screen

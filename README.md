@@ -103,7 +103,7 @@ mkdir -p ~/.claude/skills && cp -r skill/afk ~/.claude/skills/afk
 2. **Ask all roles at once** near the chosen pack, in one `find --near PACK --sheet`, two or three words a role
    (`-p PACK` only to stay strictly inside one).
 3. **Cut by size.** Compare each line's metres with the real thing; `-s 1..4` keeps only that longest side.
-4. **Look at the sheet** and choose by number. Never pick what has not been seen.
+4. **Look at the sheet** and choose by number. Choose what was seen: pick says which picks no sheet showed.
 5. **Answer with `afk pick ROLE=ID... --for ENGINE`**: real paths of the files that engine reads and one sheet of the set; swap the odd one out and pick again.
 6. **Copy them in** with `afk get ID... DEST --for ENGINE`; the game's `.afk/assets.tsv` notes what went where.
 
