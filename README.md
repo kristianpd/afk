@@ -22,8 +22,8 @@ matched, the picture says no.
    length), and numbered sheets of up to 36 candidates in one picture. Every asset has an id that survives a
    re-index.
 3. **Hand out** (`afk get`). The files the engine reads, made on demand from the best original the library holds,
-   with their materials, their real size where the name says what they are (`--real-size`, Godot), and collision
-   shapes fitted for Godot. Each hand-out says what was carried over, approximated and left behind.
+   with their materials, their real size where the name or the pack says what they should be (`--real-size`, Godot),
+   and collision shapes fitted for Godot. Each hand-out says what was carried over, approximated and left behind.
 
 An agent with `ls` and `grep` can already find a file by its name. What it cannot do is look at a model, know it is
 100 times too small, or make it stand in a scene with its materials. That is the part afk is for: see, fit and

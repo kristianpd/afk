@@ -39,7 +39,8 @@ line in `DEST/CREDITS.md`. It never overwrites without `--force`, and refuses a 
   DEST is not). Keep one folder a use (`assets/props`, `assets/ui`, `assets/sfx`): `--again` keeps them.
 - **Engines.** `--for godot` is the main one. `--for unity` is experimental: models as GLB, materials, sprites and
   sounds are checked in Unity; FBX, skeletons and clips not yet. `--for gltf` for anything else, never yet opened.
-- **Fit options.** `--real-size` (Godot): a model several times off its real size is scaled in its import settings.
+- **Fit options.** `--real-size` (Godot): a model several times off its real size (its name says what it is, or `x100?`)
+  is scaled in its import settings, or on the root of the scene a prefab makes.
   `--collider` (Godot): a model with no collision shapes gets `NAME_body.tscn`, it and a still body of fitted
   shapes: place that file (`--fit tight`, `--still` for ground and walls; shapes do not follow bones).
   `--side 128`: sprites cut to what is drawn, with `sprites.json` (borders, tint). `--side 1024`: a texture no larger.

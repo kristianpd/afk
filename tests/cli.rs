@@ -3618,3 +3618,43 @@ fn unity_is_given_a_sprite_border_and_told_a_scene_is_one_mesh() {
     let o = b.ok(&["get", &b.id("yard"), "s", "--for", "unity"]);
     assert!(b.dir.join("game/s/Yard.fbx").is_file() && o.contains("Yard: one mesh of what the scene places"), "{o}");
 }
+
+/// A prefab whose model is far smaller than such things are in other packs: `--real-size` makes its scene's root as much
+/// larger (no import setting reaches the meshes a scene shows), the fitted body is as large, and the manifest says so.
+/// One nothing says is off is said to be left out of it, and not noted.
+#[test]
+fn real_size_reaches_a_prefab_made_into_a_scene() {
+    let b = Box_::new("realprefab");
+    let things = [("Barrel", 100.0), ("Crate", 120.0), ("Tower", 900.0), ("Fence", 200.0), ("Truck", 600.0)];
+    for i in 0..6 { for (n, h) in things { b.put(&format!("lib/models/pack{i}/S{i}/{n}.fbx"), &fixture::cube(50.0 + i as f64, h, 60.0, 1.0, true, true)); } }
+    let put = |rel: &str, c: &[u8], g: &str, note: &str| { b.put(&format!("lib/models/{rel}"), c); b.put(&format!("lib/models/{rel}.meta"), format!("fileFormatVersion: 2\nguid: {g}\n{note}").as_bytes()); };
+    // a hundredth of the others, and of what is right: 9 cm for a tower; a gadget of its own pack is as it is
+    for (k, (n, h)) in things.iter().map(|(n, h)| (format!("tiny/Assets/{n}"), [0.5, h / 100.0, 0.6])).chain([("gadgets/Assets/Gadget".to_string(), [50.0, 40.0, 60.0])]).enumerate() {
+        let fbx = format!("{k}a").repeat(16);
+        let (d, n) = n.rsplit_once('/').unwrap();
+        let put = |rel: &str, c: &[u8], g: &str, note: &str| put(&format!("{d}/{rel}"), c, g, note);
+        put(&format!("Models/{n}.fbx"), &fixture::cube(h[0], h[1], h[2], 1.0, true, true), &fbx, "ModelImporter:\n  globalScale: 1\n  useFileScale: 1\n");
+        let own = format!("%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: {n}\n  m_IsActive: 1\n--- !u!4 &2\nTransform:\n  m_GameObject: {{fileID: 1}}\n  m_Father: {{fileID: 0}}\n--- !u!33 &3\nMeshFilter:\n  m_GameObject: {{fileID: 1}}\n  m_Mesh: {{fileID: 4300000, guid: {fbx}, type: 3}}\n--- !u!23 &4\nMeshRenderer:\n  m_GameObject: {{fileID: 1}}\n  m_Enabled: 1\n  m_Materials: []\n");
+        put(&format!("Prefabs/{n}.prefab"), own.as_bytes(), &format!("{k}b").repeat(16), "");
+    }
+    b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
+    b.ok(&["index"]);
+    let tower = b.ok(&["find", "tower", "-p", "tiny"]);
+    assert!(tower.contains("x100?"), "{tower}");
+    let read = |p: &str| std::fs::read_to_string(b.dir.join("game").join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let o = b.ok(&["get", &tower[tower.find('\n').unwrap() + 1..][..8], "got", "--for", "godot", "--collider", "--real-size"]);
+    assert!(o.contains("Tower: x100 on its scene's root (far smaller than such things are in other packs)"), "{o}");
+    let scene = read("got/Prefabs/Tower.tscn");
+    assert!(scene.contains("[node name=\"Tower\" type=\"MeshInstance3D\"]\ntransform = Transform3D(100, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0)"), "{scene}");
+    assert!(!read("got/Models/Tower.fbx.import").contains("root_scale"), "the mesh is not made larger a second time");
+    assert_eq!(boxes(&read("got/Prefabs/Tower_body.tscn")).iter().map(|x| x.0).collect::<Vec<_>>(), [[0.5, 9.0, 0.6]], "the body is as large as the scene");
+    let line = |id: &str| read(".afk/assets.tsv").lines().find(|l| l.starts_with(id)).unwrap().split('\t').nth(7).unwrap().to_string();
+    assert!(line(&tower[tower.find('\n').unwrap() + 1..][..8]).contains("--real-size"), "{}", read(".afk/assets.tsv"));
+    // nothing says what size a gadget should be
+    let gadget = b.ok(&["find", "gadget"]);
+    let id = &gadget[gadget.find('\n').unwrap() + 1..][..8];
+    let o = b.ok(&["get", id, "got", "--for", "godot", "--real-size"]);
+    assert!(o.contains("Gadget: --real-size, as neither its name nor its pack says what size it should be"), "{o}");
+    assert!(!read("got/Prefabs/Gadget.tscn").contains("transform"), "{o}");
+    assert!(!line(id).contains("--real-size"), "{}", read(".afk/assets.tsv"));
+}

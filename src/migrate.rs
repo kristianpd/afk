@@ -45,13 +45,15 @@ pub fn migrate(src: &Path, dest: &Path, to: To, force: bool) -> Result<(Job, Str
     drop(temp);
     Ok((job, format!("from {from}: {say}\n")))
 }
-/// One prefab or scene of Unity's, and only what it leads to, for Godot. Gives the place its scene is written at.
-pub fn one(file: &Path, job: &mut Job) -> Result<String, String> {
+/// One prefab or scene of Unity's, and only what it leads to, for Godot. Gives the place its scene is written at. Its
+/// scene's root is made `grow` times larger, all that it holds with it; the files it uses are as they were.
+pub fn one(file: &Path, job: &mut Job, grow: f64) -> Result<String, String> {
     let root = godot::unity_root(file).ok_or("no .meta file beside it, so what it is made of cannot be found")?;
     let base = if root.join("Assets").is_dir() { root.join("Assets") } else { root.clone() };
     let at = scene_at(&place(&file.strip_prefix(&base).map_err(|_| "outside its project")?.to_string_lossy().replace('\\', "/")));
     let mut c = Carry::new(&base, true, job);
     c.only = Some(file.to_path_buf());
+    if grow != 1.0 { c.grow = Some((file.strip_prefix(&base).map_err(|_| "outside its project")?.to_string_lossy().replace('\\', "/"), grow)); }
     c.all(&root).map(|_| at)
 }
 /// The Godot scene a prefab or scene at this place becomes.
@@ -215,6 +217,8 @@ struct Carry<'a> {
     base: &'a Path, unity: bool, job: &'a mut Job, only: Option<PathBuf>, files: Vec<String>, project: Arc<Project>,
     guid: HashMap<String, String>, mats: HashMap<String, String>, stems: HashMap<String, String>,
     fbx: HashMap<String, Rc<Done>>, loose: HashMap<String, String>, scenes: HashMap<String, String>, shapes: HashSet<String>,
+    /// the one scene made larger, and by how much
+    grow: Option<(String, f64)>,
     other: BTreeMap<String, u32>, done: BTreeMap<&'static str, u32>, cache: Cache,
 }
 fn dir(p: &str) -> String { p.rsplit_once('/').map(|x| x.0.to_string()).unwrap_or_default() }
@@ -225,7 +229,7 @@ fn under(d: &str, n: &str) -> String { if d.is_empty() { n.into() } else { forma
 
 impl<'a> Carry<'a> {
     fn new(base: &'a Path, unity: bool, job: &'a mut Job) -> Carry<'a> {
-        Carry { base, unity, job, only: None, files: vec![], guid: HashMap::new(), project: Default::default(), mats: HashMap::new(), stems: HashMap::new(), fbx: HashMap::new(), loose: HashMap::new(), scenes: HashMap::new(), shapes: HashSet::new(), other: BTreeMap::new(), done: BTreeMap::new(), cache: Cache::default() }
+        Carry { base, unity, job, only: None, grow: None, files: vec![], guid: HashMap::new(), project: Default::default(), mats: HashMap::new(), stems: HashMap::new(), fbx: HashMap::new(), loose: HashMap::new(), scenes: HashMap::new(), shapes: HashSet::new(), other: BTreeMap::new(), done: BTreeMap::new(), cache: Cache::default() }
     }
     fn count(&mut self, k: &'static str) { *self.done.entry(k).or_default() += 1; }
     fn lost(&mut self, k: impl Into<String>) { *self.other.entry(k.into()).or_default() += 1; }
@@ -448,7 +452,8 @@ impl<'a> Carry<'a> {
         let t = self.project.clone().thing(&self.base.join(f))?;
         for (k, n) in &t.lost { *self.other.entry(k.clone()).or_default() += n; }
         for k in &t.near { self.job.near.insert((*k).into()); }
-        let mut w = Writer { c: self, ext: vec![], subs: vec![], text: String::new() };
+        let grow = self.grow.as_ref().filter(|g| g.0 == f).map_or(1.0, |g| g.1);
+        let mut w = Writer { c: self, ext: vec![], subs: vec![], text: String::new(), grow };
         for n in &t.thing.nodes { w.node(n); }
         let (ext, subs, text) = (w.ext, w.subs, w.text);
         let at = scene_at(&place(f));
@@ -496,7 +501,7 @@ fn quoted(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"").repl
 /// Godot looks the other way along z.
 const BACK: &str = "transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 0, 0, 0)\n";
 /// Writes a thing as a Godot scene, a node after another.
-struct Writer<'a, 'b> { c: &'a mut Carry<'b>, ext: Vec<(String, &'static str, usize)>, subs: Vec<String>, text: String }
+struct Writer<'a, 'b> { c: &'a mut Carry<'b>, ext: Vec<(String, &'static str, usize)>, subs: Vec<String>, text: String, grow: f64 }
 impl Writer<'_, '_> {
     fn res(&mut self, p: &str, kind: &'static str) -> String {
         let id = match self.ext.iter().find(|e| e.0 == p) { Some(e) => e.2, None => { self.ext.push((p.into(), kind, self.ext.len() + 1)); self.ext.len() } };
@@ -563,7 +568,9 @@ impl Writer<'_, '_> {
             }
         }
         let _ = writeln!(self.text, "\n[node name=\"{}\"{what}{}]", quoted(&n.name), n.up.as_ref().map_or(String::new(), |p| format!(" parent=\"{}\"", quoted(p))));
-        if let Some(m) = &n.at { let _ = writeln!(self.text, "transform = {}", text_of(m)); }
+        // the root made larger takes all below it along
+        let at = if n.up.is_none() && self.grow != 1.0 { let k = self.grow; Some(n.at.unwrap_or(facts::ID).map(|r| r.map(|x| x * k))) } else { n.at };
+        if let Some(m) = &at { let _ = writeln!(self.text, "transform = {}", text_of(m)); }
         if let Some(on) = n.on { let _ = writeln!(self.text, "visible = {on}"); }
         self.text += &body;
     }

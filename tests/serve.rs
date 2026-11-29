@@ -398,7 +398,9 @@ fn a_machine_signed_in_to_a_server_asks_it() {
     assert!(!game.join(".afk/get.txt").exists() && !game.join("CREDITS.md").exists(), "the report is said, not written");
     // the manifest is this game's, its paths from here
     let m = std::fs::read_to_string(far.join("game/.afk/assets.tsv")).unwrap_or_default();
-    assert!(m.contains(&format!("{tower}\tmodel\tSM_Bld_GuardTower_01\tfort-pack\tgodot\twhole\twhole/SM_Bld_GuardTower_01.fbx;")) && m.contains("\t--collider --real-size --fit=loose\t") && o.contains("manifest "), "{m}{o}");
+    assert!(m.contains(&format!("{tower}\tmodel\tSM_Bld_GuardTower_01\tfort-pack\tgodot\twhole\twhole/SM_Bld_GuardTower_01.fbx;")) && m.contains("\t--collider --fit=loose\t") && o.contains("manifest "), "{m}{o}");
+    // nothing says the tower is off its real size, so --real-size did nothing and is not noted
+    assert!(o.contains("--real-size, as neither its name nor its pack says what size it should be"), "{o}");
     let (c, o, e) = afk(&["get", "--again", game.to_str().unwrap(), "--for", "unity"], "");
     assert!(c == 0 && game.join("SM_Bld_GuardTower_01.fbx.meta").is_file() && o.contains("--collider left out"), "{o}{e}");
     let m = std::fs::read_to_string(far.join("game/.afk/assets.tsv")).unwrap();

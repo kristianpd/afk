@@ -114,7 +114,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --on auto|dark|mid|light|check|FILE.png   what to draw them over     --cell 160     --brief
       -n 12       pictures per question     --to-scale  models at one size of metre, a 1.8 m person beside the first
   afk get ID... DEST      copy it and what it needs   (--as fbx, --force to overwrite, --credits FILE)
-      --for godot --real-size: a model several times off its real thing's size is scaled to it in its import settings
+      --for godot --real-size: a model several times off its real size (its name's thing, or x100? and x0.01?) is scaled to it,
+                  in its import settings, or on its scene's root for a prefab; one nothing says is off is said to be left out
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
       --for godot   made ready for it: its own files as they are, else converted, and what was lost said; Godot has
@@ -822,6 +823,13 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
         // a picture or sound asked to be changed is made as asked, not copied as it is
         let reshaped = matches!(r.kind.as_str(), "texture" | "ui" | "sound") && ["side", "flip-green", "mono", "rate", "trim", "level"].iter().any(|k| a.get(k).is_some() && applies(k, &r.kind));
         let native = match to { To::Godot => matches!(ext.as_str(), "tscn" | "tres"), To::Unity => meta && !reshaped, _ => false };
+        // how far off its real size it is, and what says so
+        let off = if r.kind == "model" { real_off(r) } else { None };
+        let real_size = a.on("real-size") && r.kind == "model" && to == To::Godot;
+        if real_size && off.is_none() && !native {
+            if real::thing(&r.name).is_some() { let _ = writeln!(out, "{}: --real-size: it is about as large as such a thing is already", r.name); }
+            else { undone.push("real-size"); job.left.insert(format!("{}: --real-size, as neither its name nor its pack says what size it should be", r.name)); }
+        }
         if native {
             if a.on("real-size") && r.kind == "model" { undone.push("real-size"); job.left.insert(format!("{}: --real-size, as its own scene is copied as it is", r.name)); }
             let g = if to == To::Unity { get::unity(&from, dest, &cache, a.on("force")).map_err(e)? } else { get::get(ix, r, dest, Some(&ext), a.on("force"))? };
@@ -837,8 +845,14 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
         match r.kind.as_str() {
             // a screen piece kept as a prefab brings the pictures and sounds it uses; its layout is said to be left behind
             "model" | "scene" | "vfx" | "ui" if to == To::Godot && matches!(ext.as_str(), "prefab" | "unity") => {
-                let at = migrate::one(&from, &mut job).map_err(e)?;
-                if fits { collided(a, want, &mut job, r, &from, &at, 1.0, &cache, out)?; }
+                // its scene's root is made larger, so where it places things and its shapes grow with its meshes
+                let real = match &off {
+                    Some((k, why)) if real_size => { let _ = writeln!(out, "{}: x{} on its scene's root ({why}); the files are as they were", r.name, real::said(*k)); *k }
+                    Some((k, why)) => { let _ = writeln!(out, "{}: {why}; --real-size scales it by {}", r.name, real::said(*k)); 1.0 }
+                    None => 1.0,
+                };
+                let at = migrate::one(&from, &mut job, real as f64).map_err(e)?;
+                if fits { collided(a, want, &mut job, r, &from, &at, real, &cache, out)?; }
             }
             "model" | "scene" | "anim" | "vfx" if matches!(ext.as_str(), "fbx" | "glb" | "gltf" | "obj" | "tscn" | "prefab") => {
                 // Godot reads an FBX at its own unit; what Unity's import settings add is put in Godot's
@@ -846,11 +860,10 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
                 let unity = if (unity - 1.0).abs() < 1e-4 { 1.0 } else { unity };
                 if unity != 1.0 { let _ = writeln!(out, "{}: x{unity} in its import settings, as its Unity import settings size it; the file is as it was", r.name); }
                 let mut real = 1.0;
-                let fit = real::fit(&r.name, r.facts.size).filter(|_| r.kind == "model");
-                if let Some(x) = &fit {
-                    let long = r.facts.size.iter().copied().fold(0.0, f32::max);
-                    if a.on("real-size") && to == To::Godot { real = real::said(x.scale).parse().unwrap_or(1.0); let _ = writeln!(out, "{}: x{} in its import settings ({:.1} m, {}); the file is as it was", r.name, real::said(x.scale), long, x.line().split(':').next().unwrap_or("")); }
-                    else { let _ = writeln!(out, "{}: {long:.1} m, {}{}", r.name, x.line(), if to == To::Godot { "; --real-size puts that in its import settings" } else { "" }); }
+                match &off {
+                    Some((k, why)) if real_size => { real = *k; let _ = writeln!(out, "{}: x{} in its import settings ({why}); the file is as it was", r.name, real::said(*k)); }
+                    Some((k, why)) => { let _ = writeln!(out, "{}: {why}: x{} to fit{}", r.name, real::said(*k), if to == To::Godot { "; --real-size puts that in its import settings" } else { "" }); }
+                    None => {}
                 }
                 job.scale = Some(unity * real).filter(|s| *s != 1.0);
                 let at = job.model(&from, &name, &r.pack, &cache).map_err(e)?;
@@ -934,6 +947,18 @@ fn get_for(a: &Args, ix: &Index, todo: &[Todo], to: convert::To, dest: &Path, go
         Err(e) => got.errs.push(format!("credits: {e}")),
     }
     Ok(())
+}
+/// How many times larger a model should be to be its real size, and why: its name's thing (`0.4 m, small for a cow`),
+/// else its pack's sizes against other packs (`x100?`). None when nothing says it is off.
+fn real_off(r: &Rec) -> Option<(f32, String)> {
+    if let Some(x) = real::fit(&r.name, r.facts.size) {
+        let long = r.facts.size.iter().copied().fold(0.0, f32::max);
+        let k: f32 = real::said(x.scale).parse().ok()?;
+        return Some((k, format!("{long:.1} m, {}", x.line().split(':').next().unwrap_or(""))));
+    }
+    if r.has("x100?") { return Some((100.0, "far smaller than such things are in other packs".into())); }
+    if r.has("x0.01?") { return Some((0.01, "far bigger than such things are in other packs".into())); }
+    None
 }
 /// What `--collider` adds to a model made ready for Godot: nothing where it has collision shapes of its own, else a scene
 /// beside it holding it and a still body of shapes fitted to what is drawn. `at` is what was written for `from`, and
