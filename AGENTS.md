@@ -134,7 +134,9 @@ read and trusted, and builds anywhere in a minute. A third needs the owner's yes
   through a server. Until then help and docs call that kind experimental, or say what was checked and what not.
 - Checked today: `tools/verify-unity-import` has Unity load, in batch mode, what `get --for unity` wrote on the
   library's machine for a GLB model with its maps, a see-through material, a sprite with stretch borders and a
-  sound; a Godot scene (one mesh) and a material with its own shader arrive with the loss afk says.
+  sound; a Godot scene (one mesh) and a material with its own shader arrive with the loss afk says. From a pack in
+  Unity form, a prefab using scripts arrives without them and the project still compiles, and a material drawn by a
+  Shader Graph, in a project on the built-in pipeline, is drawn by the Standard material afk makes of it.
   `tools/rebuild` has Godot load every scene `afk migrate` makes from a package, run by hand. Not checked: Godot
   loading what `get` writes (collision bodies included), Unity loading FBX, skeletons, clips or a get through a
   server, `get --again`, and glTF output in any engine.

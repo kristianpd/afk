@@ -9,8 +9,11 @@ python3 -I tools/verify-unity-import/verify.py --work DIR [--unity PATH] [--afk 
 
 A small library in Godot form is made in WORK/lib: a textured prop as GLB (normal map, metal and roughness), a see-through
 material, a scene placing a few meshes with a material, a stretchable panel picture, a short sound and a material with a
-shader of its own. Each is put into the Unity project with `afk get ID DEST --for unity`; Unity imports the project and
-Report.cs beside this file writes what it found to WORK/report.json. One line per kind of asset: works, loss (works, with
+shader of its own. Beside it, a pack in Unity form (WORK/lib/ui-kit): a screen prefab using two scripts, one of which uses
+a third the prefab does not name, and a Unity interface component; and a material drawn by a Shader Graph. Each is put
+into the Unity project with `afk get ID DEST --for unity`; Unity imports the project and
+Report.cs beside this file writes what it found to WORK/report.json (a project
+that no longer compiles writes none, and is said so). One line per kind of asset: works, loss (works, with
 a loss afk said), or broken, and why. Exits 0 when nothing is broken, 1 when something is, 2 when the check could not run.
 With no Unity it says so in one line and exits 0: there is nothing to check.
 """
@@ -35,6 +38,11 @@ GLASS_ALPHA = 0.4
 # the scene's boxes: size and place (Godot's axes; one turned a quarter about Y, one scaled)
 BOXES = [((1.0, 1.0, 1.0), (0.0, 0.5, 0.0), 0, 1.0), ((0.5, 0.5, 2.0), (2.0, 0.25, 0.0), 90, 1.0), ((1.0, 1.0, 1.0), (0.0, 2.0, 0.0), 0, 0.5)]
 PANEL = (64, 64, 8)  # width, height, border
+UI = 'ui-kit'
+# guids of the Unity pack, and of Unity's interface image component, which a project without that package lacks
+G = {'spin': '5a' * 16, 'glow': '5b' * 16, 'ease': '5c' * 16, 'button': '5d' * 16, 'menu': '5e' * 16, 'graph': '6a' * 16, 'crystal': '6b' * 16, 'mat': '6c' * 16}
+UGUI_IMAGE = 'fe87c0e1cc204ed48ad3b37840f39efc'
+CRYSTAL = (0.5, 0.8, 1.0)
 SOUND = (0.5, 22050)  # seconds, rate
 
 
@@ -181,6 +189,47 @@ def library(top):
     put('Sounds/Blip.wav', wav(*SOUND))
 
 
+def unity_pack(top):
+    """The pack in Unity form: a prefab of a menu button and a material drawn by a Shader Graph."""
+    d = os.path.join(top, UI, 'Assets')
+
+    def put(rel, b, guid, note=''):
+        os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+        write(os.path.join(d, rel), b)
+        write(os.path.join(d, rel + '.meta'), 'fileFormatVersion: 2\nguid: %s\n%s' % (guid, note))
+    mono = 'MonoImporter:\n  serializedVersion: 2\n'
+    # Spinner needs Ease, which the prefab does not name: copied without it, the project stops compiling
+    put('Scripts/Spinner.cs', 'using UnityEngine;\npublic class Spinner : MonoBehaviour { void Update() { transform.Rotate(0, 0, Ease.Step(Time.deltaTime)); } }\n', G['spin'], mono)
+    put('Scripts/Ease.cs', 'public static class Ease { public static float Step(float t) { return t * 90f; } }\n', G['ease'], mono)
+    put('Scripts/Glow.cs', 'using UnityEngine;\npublic class Glow : MonoBehaviour { public Color tint = Color.white; }\n', G['glow'], mono)
+    w, h, e = PANEL
+    put('Art/Button.png', png(w, h, lambda x, y: (240, 200, 60, 255) if min(x, y, w - 1 - x, h - 1 - y) < e else (40, 40, 40, 255)), G['button'],
+        'TextureImporter:\n  serializedVersion: 12\n  textureType: 8\n  spriteMode: 1\n  alphaIsTransparency: 1\n')
+    beh = lambda n, g, more='': '--- !u!114 &%d\nMonoBehaviour:\n  m_ObjectHideFlags: 0\n  m_GameObject: {fileID: 100}\n  m_Enabled: 1\n  m_Script: {fileID: 11500000, guid: %s, type: 3}\n  m_Name: \n%s' % (n, g, more)
+    prefab = ('%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &100\nGameObject:\n  m_ObjectHideFlags: 0\n  serializedVersion: 6\n  m_Component:\n'
+              + ''.join('  - component: {fileID: %d}\n' % k for k in (101, 102, 103, 104))
+              + '  m_Layer: 5\n  m_Name: Menu_Button\n  m_TagString: Untagged\n  m_IsActive: 1\n'
+              '--- !u!224 &101\nRectTransform:\n  m_ObjectHideFlags: 0\n  m_GameObject: {fileID: 100}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n  m_LocalPosition: {x: 0, y: 0, z: 0}\n'
+              '  m_LocalScale: {x: 1, y: 1, z: 1}\n  m_Children: []\n  m_Father: {fileID: 0}\n  m_AnchorMin: {x: 0.5, y: 0.5}\n  m_AnchorMax: {x: 0.5, y: 0.5}\n'
+              '  m_AnchoredPosition: {x: 0, y: 0}\n  m_SizeDelta: {x: 160, y: 40}\n  m_Pivot: {x: 0.5, y: 0.5}\n'
+              + beh(102, G['spin']) + beh(103, G['glow'], '  tint: {r: 1, g: 1, b: 1, a: 1}\n')
+              + beh(104, UGUI_IMAGE, '  m_Sprite: {fileID: 21300000, guid: %s, type: 3}\n' % G['button']))
+    put('Prefabs/Menu_Button.prefab', prefab, G['menu'], 'PrefabImporter:\n  externalObjects: {}\n')
+    put('Shaders/Crystal.shadergraph', '{"m_SGVersion": 3, "m_Type": "UnityEditor.ShaderGraph.GraphData"}\n', G['graph'],
+        'ScriptedImporter:\n  script: {fileID: 11500000, guid: 625f186215c104763be7675aa2d941aa, type: 3}\n')
+    put('Art/Crystal.png', png(8, 8, lambda x, y: (90, 200, 250, 255)), G['crystal'], 'TextureImporter:\n  serializedVersion: 12\n  textureType: 0\n')
+    mat = ('%%YAML 1.1\n%%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  serializedVersion: 8\n  m_Name: Crystal\n'
+           '  m_Shader: {fileID: -6465566751694194690, guid: %s, type: 3}\n  m_SavedProperties:\n    serializedVersion: 3\n    m_TexEnvs:\n'
+           '    - _BaseMap:\n        m_Texture: {fileID: 2800000, guid: %s, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n'
+           '    m_Floats:\n    - _Smoothness: 0.7\n    m_Colors:\n    - _BaseColor: {r: %g, g: %g, b: %g, a: 1}\n') % ((G['graph'], G['crystal']) + CRYSTAL)
+    put('Materials/Crystal.mat', mat, G['mat'], 'NativeFormatImporter:\n  externalObjects: {}\n  mainObjectFileID: 2100000\n')
+
+
+def compile_errors(log):
+    """The compiler's errors in Unity's log: a project with one runs no editor code, the check's included."""
+    return sorted(set(l.strip() for l in log.split('\n') if re.search(r'error CS\d+', l)))
+
+
 # ---- running things
 
 def run(cmd, env=None, log=None, seconds=900):
@@ -218,10 +267,11 @@ def licence_said(log):
 
 def ids(afk, env):
     """Each made-up asset's id, by its name and kind."""
-    want = {'prop': ('Crate', 'model'), 'glass': ('Glass', 'material'), 'scene': ('Yard', 'scene'), 'panel': ('Panel_Frame', 'ui'), 'sound': ('Blip', 'sound'), 'shader': ('Ripple', 'material')}
+    want = {'prop': ('Crate', 'model'), 'glass': ('Glass', 'material'), 'scene': ('Yard', 'scene'), 'panel': ('Panel_Frame', 'ui'), 'sound': ('Blip', 'sound'), 'shader': ('Ripple', 'material'),
+            'menu': ('Menu_Button', None), 'graph': ('Crystal', 'material')}
     got = {}
     for k, (name, kind) in want.items():
-        _, o = run([afk, 'find', name, '-k', kind, '-n', '5'], env)
+        _, o = run([afk, 'find', name] + (['-k', kind] if kind else []) + ['-n', '5'], env)
         line = next((l for l in o.split('\n') if re.match(r'[0-9a-f]{8}\s', l) and name in l), None)
         got[k] = line[:8] if line else None
     return got
@@ -383,6 +433,34 @@ def judge(rep, said, work):
             bad.append('its shader was dropped and afk did not say so')
         out.append(('material (own shader)', 'broken' if bad else 'loss', '; '.join(bad) or 'a %s material; afk said: %s' % (r['shader'], words.strip())))
 
+    # the prefab with code: the project still compiles, no script came with it, and afk said they were left
+    b = pick('menu', 'GameObject')
+    words = said['menu']['left behind']
+    if not b:
+        out.append(('prefab with scripts', 'broken', 'no prefab was imported: %s' % (said['menu'].get('error') or 'nothing written')))
+    else:
+        bad = []
+        code = [a['path'] for a in by.get('menu', []) if a['path'].endswith(('.cs', '.asmdef', '.dll'))]
+        if code:
+            bad.append('scripts copied: %s' % ', '.join(code))
+        if 'script' not in words:
+            bad.append('afk did not say its scripts were left behind')
+        n = b.get('missing_scripts', 0)
+        out.append(('prefab with scripts', 'broken' if bad else 'loss', '; '.join(bad) or 'compiles; %d script components missing, as afk said: %s' % (n, words)))
+
+    # the Shader Graph material, in a project on the built-in pipeline: drawn by Standard, as afk said, not pink
+    m = (pick('graph', 'Material') or {}).get('material')
+    words = said['graph']['approximated'] + ' ' + said['graph']['left behind']
+    if not m:
+        out.append(('material (Shader Graph)', 'broken', said['graph'].get('error') or 'no material was imported'))
+    else:
+        bad = material_problems(m, ('_MainTex',))
+        if not all(abs(m['colour'][k] - CRYSTAL[k]) < 0.02 for k in range(3)):
+            bad.append('colour %s, made %s' % (fmt(m['colour'][:3]), fmt(CRYSTAL)))
+        if 'Shader Graph' not in words:
+            bad.append('afk did not say its shader needs Shader Graph')
+        out.append(('material (Shader Graph)', 'broken' if bad else 'loss', '; '.join(bad) or 'a %s material, its picture bound; afk said: %s' % (m['shader'], words.strip())))
+
     # every reference afk wrote leads to a file Unity knows
     lost = missing_guids(os.path.join(work, 'project', 'Assets'))
     out.append(('references', 'broken' if lost else 'works', '; '.join(lost[:4]) or 'every guid afk wrote leads to a file'))
@@ -404,8 +482,10 @@ def missing_guids(top):
         for f in fs:
             if f.endswith(('.mat', '.meta', '.prefab')):
                 p = os.path.join(d, f)
-                for g in re.findall(r'guid: ([0-9a-f]{32})', read(p)):
-                    used.append((os.path.relpath(p, top), g))
+                # a script component's script is code, which afk does not carry: the prefab's check judges it
+                for l in read(p).split('\n'):
+                    for g in re.findall(r'guid: ([0-9a-f]{32})', '' if 'm_Script:' in l or l.lstrip().startswith('script:') else l):
+                        used.append((os.path.relpath(p, top), g))
     return ['%s names %s, which no file has' % (p, g) for p, g in used if g not in known and not g.startswith('0000000000000000')]
 
 
@@ -432,6 +512,7 @@ def main():
         shutil.rmtree(os.path.join(work, d), ignore_errors=True)
         os.makedirs(os.path.join(work, d))
     library(os.path.join(work, 'lib'))
+    unity_pack(os.path.join(work, 'lib'))
     env = dict(os.environ, AFK_HOME=os.path.join(work, 'home'))
     env.pop('AFK_WORDS', None)
     for cmd in (['add', os.path.join(work, 'lib'), '--name', 'lib'], ['index']):
@@ -470,6 +551,10 @@ def main():
     r, o = run([unity, '-batchmode', '-nographics', '-quit', '-projectPath', project, '-executeMethod', 'AfkReport.Run', '-afkReport', out, '-logFile', log], seconds=1800)
     text = read(log) if os.path.exists(log) else o
     if not os.path.isfile(out):
+        errs = compile_errors(text)
+        if errs:
+            print('%-27s %-6s the project no longer compiles, so nothing else could be checked: %s' % ('project', 'broken', '; '.join(errs[:3])))
+            return 1
         print('Unity wrote no report (%s): %s' % (r, licence_said(text) or 'see ' + log))
         return 2
     rep = json.loads(read(out))

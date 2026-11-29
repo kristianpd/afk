@@ -89,6 +89,7 @@ public static class AfkReport
         var rends = rs.Select(r => "{\"name\":" + Q(r.name) + ",\"materials\":[" + string.Join(",", r.sharedMaterials.Select(Mat)) + "]}");
         var s = ",\"bounds\":{\"size\":" + V(bounds.size) + ",\"centre\":" + V(bounds.center) + "},\"faces\":" + faces + ",\"outward\":" + F(faces > 0 ? (float)outward / faces : 0)
             + ",\"children\":" + go.transform.childCount + ",\"parts\":[" + string.Join(",", parts) + "],\"renderers\":[" + string.Join(",", rends) + "]";
+        s += ",\"missing_scripts\":" + go.GetComponentsInChildren<Transform>(true).Sum(t => GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(t.gameObject));
         if (mi != null) s += ",\"import\":{\"globalScale\":" + F(mi.globalScale) + ",\"useFileScale\":" + B(mi.useFileScale) + ",\"fileScale\":" + F(mi.fileScale) + ",\"materialImportMode\":" + Q(mi.materialImportMode.ToString()) + ",\"remapped\":" + mi.GetExternalObjectMap().Count + "}";
         Object.DestroyImmediate(go);
         return s;

@@ -59,7 +59,7 @@ class Judging(unittest.TestCase):
         return {'assets': [scene, panel, sound], 'errors': []}
 
     def lines(self, rep, scene_said=''):
-        said = {k: {'carried over': '', 'approximated': '', 'left behind': ''} for k in ('prop', 'glass', 'scene', 'panel', 'sound', 'shader')}
+        said = {k: {'carried over': '', 'approximated': '', 'left behind': ''} for k in ('prop', 'glass', 'scene', 'panel', 'sound', 'shader', 'menu', 'graph')}
         said['scene']['approximated'] = scene_said
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, 'project', 'Assets'))
@@ -75,6 +75,28 @@ class Judging(unittest.TestCase):
     def test_a_loss_is_fine_only_when_it_is_said(self):
         self.assertEqual(self.lines(self.report([8] * 4, 1))['scene (.tscn)'][0], 'broken')
         self.assertEqual(self.lines(self.report([8] * 4, 1), 'Yard: one mesh of what the scene places')['scene (.tscn)'][0], 'loss')
+
+
+class UnityPack(unittest.TestCase):
+    def test_the_prefab_names_two_scripts_and_one_needs_a_third(self):
+        with tempfile.TemporaryDirectory() as d:
+            verify.unity_pack(d)
+            a = os.path.join(d, verify.UI, 'Assets')
+            prefab = verify.read(os.path.join(a, 'Prefabs', 'Menu_Button.prefab'))
+            self.assertIn(verify.G['spin'], prefab)
+            self.assertIn(verify.G['glow'], prefab)
+            self.assertNotIn(verify.G['ease'], prefab)
+            self.assertIn('Ease.', verify.read(os.path.join(a, 'Scripts', 'Spinner.cs')))
+            self.assertIn(verify.G['graph'], verify.read(os.path.join(a, 'Materials', 'Crystal.mat')))
+
+    def test_a_script_reference_is_not_a_lost_reference(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'afk', 'x'))
+            verify.write(os.path.join(d, 'afk', 'x', 'p.prefab'), '  m_Script: {fileID: 11500000, guid: %s, type: 3}\n' % ('c' * 32))
+            self.assertEqual(verify.missing_guids(d), [])
+
+    def test_compile_errors_are_found(self):
+        self.assertEqual(verify.compile_errors("Assets/afk/menu/Scripts/Spinner.cs(2,70): error CS0103: The name 'Ease' does not exist\nfine\n"), ["Assets/afk/menu/Scripts/Spinner.cs(2,70): error CS0103: The name 'Ease' does not exist"])
 
 
 class Running(unittest.TestCase):
