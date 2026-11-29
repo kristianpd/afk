@@ -24,7 +24,7 @@ mood only where a describer wrote them (`is:` lines): you judge those, and pictu
 5. **Choose on the picture**, from 4-6 a role. `afk like ID`: more in the same look.
 6. **Answer** with `afk pick ROLE=ID ... --for ENGINE --save NAME`: each path that engine reads and one sheet of the
    set (on stderr). Swap the `odd one out:`, fill `nothing picked for:` (or `ROLE=none` after a search), and look at
-   `not on a sheet you looked at:`. Copy its paths; never type one.
+   `not on a recent sheet:`. Copy its paths; never type one.
 
 Forgotten roles: walk, idle, hit and death animations; fire effects; swing, impact and footstep sounds; music (a
 sound under 15 s is a sting); ambience loops; sky; ground; HUD bars and buttons. UI: one interface pack, `--on dark`

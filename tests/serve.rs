@@ -377,7 +377,7 @@ fn a_machine_signed_in_to_a_server_asks_it() {
     let tower = afk(&["find", "guard tower"], "").1.lines().nth(1).unwrap()[..8].to_string();
     // pick says what this key has not seen, and takes it
     let (c, _, e) = afk(&["pick", &format!("lookout={tower}")], "");
-    assert!(c == 0 && e.contains("not on a sheet you looked at"), "{e}");
+    assert!(c == 0 && e.contains("not on a recent sheet"), "{e}");
     let (c, _, e) = afk(&["pick", &format!("box={crate_id}"), "--save", "far-camp"], "");
     assert!(c == 0 && e.contains("saved in set far-camp"), "{e}");
     assert!(afk(&["set"], "").1.contains("far-camp\t1 roles, 1 filled\tby laptop"));
@@ -454,7 +454,7 @@ fn agents_speak_mcp_over_http_and_standard_input() {
     let crate_id = f.split("SM_Prop_Crate_01").next().unwrap().rsplit("\\n").next().unwrap()[..8].to_string();
     let tower = l.id("guard tower");
     let p = rpc(&[&a, v], &format!(r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pick","arguments":{{"roles":{{"box":"{crate_id}","lookout":"{tower}"}}}}}}}}"#)).text();
-    assert!(p.contains("\"isError\":false") && p.contains(&format!("not on a sheet you looked at: {tower}")) && p.contains("\"type\":\"image\""), "pick says what no sheet showed this key, and draws it: {p}");
+    assert!(p.contains("\"isError\":false") && p.contains(&format!("not on a recent sheet: {tower}")) && p.contains("\"type\":\"image\""), "pick says what no sheet showed this key, and draws it: {p}");
     let p = rpc(&[&a, v], &format!(r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pick","arguments":{{"roles":{{"box":"{crate_id}"}}}}}}}}"#)).text();
     assert!(p.contains("\"isError\":false") && p.contains("\"type\":\"image\""), "a pick of what was seen, with the set's sheet: {p}");
     let bad = rpc(&[&a, v], r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"find","arguments":{"what":"--godot /etc/x"}}}"#).text();

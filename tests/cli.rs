@@ -2320,10 +2320,10 @@ fn pick_says_what_was_not_looked_at_and_draws_it() {
     // picked unseen: taken, said in one line, and drawn on the set's sheet
     let (c, o, e) = split(&b, &["pick", &w], &[]);
     assert!(c == 0 && o.starts_with(&format!("wall\t{id}\tmodel")), "{o}{e}");
-    assert!(e.contains(&format!("not on a sheet you looked at: {id} SM_Bld_GuardTower_01")) && e.contains("sheet: "), "{e}");
+    assert!(e.contains(&format!("not on a recent sheet: {id} SM_Bld_GuardTower_01")) && e.contains("sheet: "), "{e}");
     // the set's sheet showed it, so the next pick says nothing of it
     let (c, _, e) = split(&b, &["pick", &w], &[]);
-    assert!(c == 0 && !e.contains("not on a sheet"), "{e}");
+    assert!(c == 0 && !e.contains("not on a recent sheet"), "{e}");
     b.ok(&["sheet", &id]);
     let (c, o, e) = split(&b, &["pick", &w], &[]);
     assert_eq!(c, 0, "{e}");
@@ -2338,7 +2338,7 @@ fn pick_says_what_was_not_looked_at_and_draws_it() {
     assert!(c == 0 && o.lines().nth(1) == Some("gate\tnone"), "{o}{e}");
     // the log's window
     let (c, _, e) = split(&b, &["pick", &w], &[("AFK_SEEN_HOURS", "0")]);
-    assert!(c == 0 && e.contains("not on a sheet you looked at"), "{e}");
+    assert!(c == 0 && e.contains("not on a recent sheet"), "{e}");
 }
 
 #[test]
@@ -2381,8 +2381,8 @@ fn pick_reads_the_seen_log_it_is_given() {
     let (a, z) = (b.dir.join("a.tsv"), b.dir.join("b.tsv"));
     let (a, z) = (a.to_str().unwrap(), z.to_str().unwrap());
     assert_eq!(split(&b, &["sheet", &id], &[("AFK_SEEN", a)]).0, 0);
-    assert!(!split(&b, &["pick", &id], &[("AFK_SEEN", a)]).2.contains("not on a sheet"));
-    assert!(split(&b, &["pick", &id], &[("AFK_SEEN", z)]).2.contains("not on a sheet"));
+    assert!(!split(&b, &["pick", &id], &[("AFK_SEEN", a)]).2.contains("not on a recent sheet"));
+    assert!(split(&b, &["pick", &id], &[("AFK_SEEN", z)]).2.contains("not on a recent sheet"));
 }
 
 #[test]

@@ -267,7 +267,8 @@ option that names a file on the server (`-o`, `--godot FILE`, `--credits`); `-n`
 minutes at the address in `sheets` (needs `look`); `out` keeps its `sheet:` line with that address in place of
 a path, and the command line puts the path of the copy it fetched there.
 `rejected` are ids the caller's game turned down. What a sheet showed is remembered for each key, so `pick`
-says in one line which picks this caller has not seen, and draws them on the set's sheet with the rest.
+says in one line which picks were on no recent sheet drawn for this caller, and draws them on the set's sheet
+with the rest.
 
 On another machine, `afk login http://HOST:2350` reads a token from standard input (not echoed when typed),
 checks it with `/me`, and keeps the address and token in `remote` in that machine's afk home, readable by its

@@ -380,7 +380,7 @@ fn token(a: &Args, cx: &Ctx, out: &mut String) -> Result<(), String> {
 
 fn run(cmd: &str, a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
     let need = |n: usize, what: &str| if a.words.len() < n { Err(format!("usage: afk {what}")) } else { Ok(()) };
-    // paths are handed out by pick, which says what was not looked at
+    // paths are handed out by pick, which says what was on no recent sheet
     if a.on("paths") && cmd != "show" { return Err("--paths is for afk show; afk pick ROLE=ID gives the paths of what you chose".into()); }
     match cmd {
         "describe" => return describe_cmd(a, cx, out),
@@ -1258,7 +1258,7 @@ fn draw(a: &Args, cx: &Ctx, ix: &Index, recs: &[Rec], groups: &[(usize, String)]
     Ok(())
 }
 fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
-/// What a sheet drew, one line each, so `pick` can tell what was looked at. Never fails a sheet.
+/// What a sheet drew, one line each, so `pick` can tell what was on a recent sheet. Never fails a sheet.
 fn seen_log(cx: &Ctx, recs: &[Rec]) {
     let t = now_secs();
     let buf: String = recs.iter().map(|r| format!("{t}\t{:08x}\t{}\n", r.id, r.pack.replace(['\t', '\n'], " "))).collect();
@@ -1292,7 +1292,7 @@ fn seen_recent(cx: &Ctx) -> HashMap<String, (u64, String)> {
     }
     m
 }
-/// `afk pick ROLE=ID...`: the answer, saying what was not looked at.
+/// `afk pick ROLE=ID...`: the answer, saying what was on no recent sheet.
 /// The sets a look is judged in, where a piece from another pack stands out: the kinds in each, and how many pieces of
 /// one pack make it the set's. What stands in the world is one set; what lies on the screen over it is another.
 const SETS: [(&[&str], usize); 2] = [(&["model", "scene", "vfx"], 3), (&["ui"], 2)];
@@ -1389,7 +1389,7 @@ fn pick_words(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         picked.push((role.clone(), r));
     }
     // picked without being looked at: said, and the set's sheet shows them
-    if !unseen.is_empty() { cx.say(&format!("not on a sheet you looked at: {}; look at them on the set's sheet\n", unseen.iter().map(|r| format!("{:08x} {}", r.id, r.name)).collect::<Vec<_>>().join(", "))); }
+    if !unseen.is_empty() { cx.say(&format!("not on a recent sheet: {}; look at them on the set's sheet\n", unseen.iter().map(|r| format!("{:08x} {}", r.id, r.name)).collect::<Vec<_>>().join(", "))); }
     let to = a.get("for").map(engine).transpose()?;
     if a.on("json") {
         let v: Vec<String> = picked.iter().map(|(role, r)| { let (p, made) = for_engine(r, to); format!("{{\"role\":{},\"id\":\"{:08x}\",\"kind\":{},\"pack\":{},\"path\":{}{}}}", json_str(role), r.id, json_str(&r.kind), json_str(&r.pack), json_str(&cx.shown(&p)), if to.is_some() { format!(",\"as_is\":{}", made.is_none()) } else { String::new() }) })

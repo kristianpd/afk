@@ -12,7 +12,7 @@ and hands them out to the game's engine. The loop: \
 1) theme with the scene's words names the packs that hold it; choose the pack whose look is the scene's, and packs PACK lists what it holds. \
 2) find two or three words a role, split by commas, inside the pack (pack), with near PACK for roles it lacks. Read every sheet: a name shows neither style nor truth. \
 3) Throw out wrong sizes (metres: a tent 2-4 m, a door 2 m high) and choose on the picture; like ID shows more in the same look. \
-4) pick with roles {ROLE: ID} answers each path and one sheet of the set: swap the odd one out, fill what it says is missing, look at what it says no sheet showed you. sets reads the sets people keep. \
+4) pick with roles {ROLE: ID} answers each path and one sheet of the set: swap the odd one out, fill what it says is missing, look at what it says was on no recent sheet. sets reads the sets people keep. \
 5) Hand out with afk get ID... DEST --for ENGINE on a machine that has the library or is signed in to it (no tool here does): \
 read what it says was carried over, approximated and left behind; the game's .afk/assets.tsv keeps what it took, and afk get --again --for ENGINE hands it out for another engine.";
 
@@ -31,7 +31,7 @@ const TOOLS: [Tool; 8] = [
     Tool { name: "show", title: "All that is known", about: "All afk knows of each id.", schema: r#""ids":{"type":"array","items":{"type":"string"},"minItems":1}"# },
     Tool { name: "like", title: "More in the same look", about: "Things most like one, with a sheet.", schema: r#""id":{"type":"string"},"n":{"type":"integer","minimum":1,"maximum":200},"near":{"type":"string"}"# },
     Tool { name: "sheet", title: "Draw them", about: "One sheet of these ids or questions.", schema: r#""items":{"type":"array","items":{"type":"string"},"minItems":1},"to_scale":{"type":"boolean"}"# },
-    Tool { name: "pick", title: "Answer a set", about: "The things chosen a role each: their paths, what is odd or missing, and one sheet of the set; it says which picks no sheet showed. save keeps it as a set.", schema: r#""roles":{"type":"object","additionalProperties":{"type":"string"},"description":"role to id, or to none"},"for":{"type":"string","enum":["godot","unity"]},"save":{"type":"string"}"# },
+    Tool { name: "pick", title: "Answer a set", about: "The things chosen a role each: their paths, what is odd or missing, and one sheet of the set; it says which picks were on no recent sheet. save keeps it as a set.", schema: r#""roles":{"type":"object","additionalProperties":{"type":"string"},"description":"role to id, or to none"},"for":{"type":"string","enum":["godot","unity"]},"save":{"type":"string"}"# },
     Tool { name: "sets", title: "Kept sets", about: "The sets people and agents keep; with name, one role by role.", schema: r#""name":{"type":"string"}"# },
 ];
 fn required(name: &str) -> &'static str {
