@@ -197,20 +197,29 @@ pub fn name_of(r: &Remote, id: &str) -> Result<String, String> {
 }
 
 /// `afk get ID... DEST` or `--set NAME DEST`: the server's tar, unpacked under DEST alone.
-pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, dest: &Path, force: bool, out: &mut String) -> Result<i32, String> {
+/// `afk get` asked of the server: `opts` are the options that shape the files (routes::GET_OPTS), as typed. The
+/// tar is unpacked under DEST; what the server said of the files is said here, and its credits are added to `credits`.
+#[allow(clippy::too_many_arguments)]
+pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, opts: &[String], dest: &Path, force: bool, credits: &Path, out: &mut String) -> Result<i32, String> {
     let what = match set { Some(s) => format!("\"set\":{}", json_str(s)), None => format!("\"ids\":[{}]", ids.iter().map(|i| json_str(i)).collect::<Vec<_>>().join(",")) };
     let to = to.map(|t| format!(",\"for\":{}", json_str(t))).unwrap_or_default();
-    let a = r.ask("POST", "/api/v1/get", Some(&format!("{{{what}{to}}}")), Duration::from_secs(600))?;
+    let opts = if opts.is_empty() { String::new() } else { format!(",\"options\":[{}]", opts.iter().map(|o| json_str(o)).collect::<Vec<_>>().join(",")) };
+    let a = r.ask("POST", "/api/v1/get", Some(&format!("{{{what}{to}{opts}}}")), Duration::from_secs(600))?;
     if a.status != 200 { return Err(format!("{}: {}", r.url, a.said())); }
     if !a.kind.starts_with("application/x-tar") { return Err(format!("{}: an answer that is not a tar", r.url)); }
     std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let done = crate::tar::unpack(&a.body, dest, force, MOST_ANSWER as u64)?;
+    let (done, aside) = crate::tar::unpack(&a.body, dest, force, MOST_ANSWER as u64, &|p| p == "CREDITS.md" || p.starts_with(".afk/"))?;
     let mut kept = 0;
     for (p, wrote) in &done {
         let _ = writeln!(out, "{} {}", if *wrote { "copied" } else { "already there" }, p.display());
         kept += usize::from(!wrote);
     }
     if kept > 0 { out.push_str("--force writes over what is there\n"); }
+    let here = format!("{}/", dest.display().to_string().trim_end_matches('/'));
+    let text = |b: &[u8]| String::from_utf8_lossy(&b[..b.len().min(1 << 20)]).into_owned();
+    if let Some((_, b)) = aside.iter().find(|x| x.0 == crate::serve::routes::REPORT) {
+        for l in text(b).lines().take(500) { let _ = writeln!(out, "{}", l.chars().filter(|c| !c.is_control()).collect::<String>().replace("DEST/", &here)); }
+    }
     let (wrote, there): (Vec<_>, Vec<_>) = done.iter().partition(|d| d.1);
     let paths = |v: Vec<&(std::path::PathBuf, bool)>| v.into_iter().map(|d| d.0.clone()).collect::<Vec<_>>();
     let (wrote, there) = (paths(wrote), paths(there));
@@ -220,6 +229,10 @@ pub fn get(r: &Remote, ids: &[String], set: Option<&str>, to: Option<&str>, dest
             out.push_str("its paths start at res://, so they only resolve when DEST is in a Godot project\n");
         }
         None => {}
+    }
+    if let Some((_, b)) = aside.iter().find(|x| x.0 == "CREDITS.md") {
+        for l in text(b).lines().filter(|l| l.starts_with("- ")).take(1000) { crate::get::credit_to(credits, &l.chars().filter(|c| !c.is_control()).collect::<String>())?; }
+        let _ = writeln!(out, "credit {}", credits.display());
     }
     Ok(0)
 }

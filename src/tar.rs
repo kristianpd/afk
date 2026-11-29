@@ -193,9 +193,11 @@ fn under(dest: &Path, rel: &str, dir: bool) -> Result<bool, String> {
 /// Writes each regular file of an untrusted tar under `dest`; says for each
 /// whether it was written or kept (already there, no `force`). The whole
 /// archive is checked first, so a bad one writes nothing. `most` bounds the
-/// bytes of all files together.
-pub fn unpack(tar: &[u8], dest: &Path, force: bool, most: u64) -> Result<Vec<(PathBuf, bool)>, String> {
+/// bytes of all files together. A file `aside` takes is not written but handed back with its bytes.
+pub fn unpack(tar: &[u8], dest: &Path, force: bool, most: u64, aside: &dyn Fn(&str) -> bool) -> Result<(Vec<(PathBuf, bool)>, Vec<(String, Vec<u8>)>), String> {
     let items = scan(tar, most)?;
+    let (set, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|it| !it.dir && aside(&it.rel));
+    let set = set.into_iter().map(|it| (it.rel, tar[it.start..it.start + it.size].to_vec())).collect();
     for it in &items {
         under(dest, &it.rel, it.dir)?;
     }
@@ -230,7 +232,7 @@ pub fn unpack(tar: &[u8], dest: &Path, force: bool, most: u64) -> Result<Vec<(Pa
         put.map_err(|e| format!("{}: {}", path.display(), e))?;
         done.push((path, true));
     }
-    Ok(done)
+    Ok((done, set))
 }
 
 #[cfg(test)]
@@ -272,7 +274,7 @@ mod tests {
         ];
         let t = write(&es).unwrap();
         assert_eq!(t.len() % BLOCK, 0);
-        let got = unpack(&t, &d, false, 1 << 20).unwrap();
+        let got = unpack(&t, &d, false, 1 << 20, &|_| false).unwrap().0;
         assert_eq!(got.len(), 4);
         assert!(got.iter().all(|g| g.1));
         for (p, data) in &es {
@@ -294,10 +296,10 @@ mod tests {
         let d = fresh("force");
         fs::write(d.join("a"), b"old").unwrap();
         let t = write(&[("a".to_string(), b"new".to_vec())]).unwrap();
-        let got = unpack(&t, &d, false, 100).unwrap();
+        let got = unpack(&t, &d, false, 100, &|_| false).unwrap().0;
         assert_eq!(got, vec![(d.join("a"), false)]);
         assert_eq!(fs::read(d.join("a")).unwrap(), b"old");
-        let got = unpack(&t, &d, true, 100).unwrap();
+        let got = unpack(&t, &d, true, 100, &|_| false).unwrap().0;
         assert_eq!(got, vec![(d.join("a"), true)]);
         assert_eq!(fs::read(d.join("a")).unwrap(), b"new");
         fs::remove_dir_all(&d).unwrap();
@@ -305,7 +307,7 @@ mod tests {
 
     fn refused(name: &str, tar: Vec<u8>, most: u64) {
         let d = fresh(name);
-        assert!(unpack(&tar, &d, true, most).is_err(), "{}", name);
+        assert!(unpack(&tar, &d, true, most, &|_| false).is_err(), "{}", name);
         assert_eq!(count(&d), 0, "{} wrote something", name);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -348,7 +350,7 @@ mod tests {
         let away = fresh("link-away");
         std::os::unix::fs::symlink(&away, d.join("link")).unwrap();
         let t = raw(&[("fine", b'0', b"1"), ("link/x", b'0', b"x")]);
-        assert!(unpack(&t, &d, true, 100).is_err());
+        assert!(unpack(&t, &d, true, 100, &|_| false).is_err());
         assert_eq!(count(&away), 0);
         assert!(!d.join("fine").exists());
         fs::remove_dir_all(&d).unwrap();

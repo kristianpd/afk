@@ -149,7 +149,7 @@ afk logout
 ```
 
 After it, `find`, `show`, `like`, `theme`, `packs`, `sheet`, `pick`, `collider` and `set` ask the server. Sheets land
-in the local sheet folder and `get` unpacks under DEST (ids or `--set`, with `--for` and `--force`). `reject`, `want`
+in the local sheet folder and `get` unpacks under DEST (ids or `--set`, with every option it takes here), saying what was carried over, approximated and left behind. `reject`, `want`
 and `log` stay with the game's own `.afk` folder.
 
 **Agents over MCP.** `afk mcp` speaks it over standard input and output, using this machine's library or the server it

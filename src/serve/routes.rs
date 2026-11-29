@@ -24,6 +24,11 @@ pub const SIDES: [usize; 5] = [64, 128, 256, 320, 512];
 const MOST_PICTURES: usize = 20_000;
 /// What `run` may run, and the options it may be given: none names a file on the server.
 pub const RUNS: [&str; 10] = ["find", "show", "like", "theme", "packs", "sheet", "pick", "collider", "version", "help"];
+/// The options `get` takes here besides `for`: what shapes the files. Where they go, what is overwritten and where
+/// the credits are kept is the caller's (DEST, --force, --credits).
+pub const GET_OPTS: [&str; 15] = ["as", "collider", "real-size", "mono", "rate", "trim", "level", "side", "flip-green", "related", "fit", "within", "max", "still", "limbs"];
+/// The tar entry that holds what `get` said: what was made, approximated and left behind. Not a file for DEST.
+pub const REPORT: &str = ".afk/get.txt";
 const RUN_OPTS: [&str; 28] = ["kind", "size", "tris", "pack", "n", "collider", "in-game", "all", "plain", "json", "sheet", "near", "with", "from", "cell", "variants", "brief",
     "to-scale", "no-sheet", "for", "paths", "on", "fit", "max", "within", "limbs", "still", "save"];
 
@@ -578,7 +583,14 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     if ids.is_empty() || ids.len() > 200 { return Err(Response::error(400, "1 to 200 ids")); }
     for i in &ids { row(&ix, i)?; }
     let to = j.get("for").and_then(|x| x.str());
-    if to.is_some_and(|t| !matches!(t, "godot" | "unity")) { return Err(Response::error(400, "for: godot or unity, or left out")); }
+    if to.is_some_and(|t| !matches!(t, "godot" | "unity" | "gltf")) { return Err(Response::error(400, "for: godot, unity or gltf, or left out")); }
+    let given: Vec<String> = match j.get("options") {
+        None => vec![],
+        Some(v) => v.arr().iter().map(|x| x.str().map(String::from)).collect::<Option<Vec<_>>>().filter(|v| v.len() <= 40 && v.iter().all(|o| o.len() <= 100)).ok_or_else(|| Response::error(400, "options: at most 40 words, as the command line has them"))?,
+    };
+    let given = Args::parse(given).map_err(|e| Response::error(400, &e))?;
+    if let Some(w) = given.words.first() { return Err(Response::error(400, &format!("options: {w} is no option"))); }
+    if let Some(k) = given.opts.keys().find(|k| !GET_OPTS.contains(&k.as_str())) { return Err(Response::error(400, &format!("--{k} does not go with get here; these do: --{}", GET_OPTS.join(", --")))); }
     let _one = sv.getting.try_lock().map_err(|_| Response::error(429, "one get at a time; try again"))?;
     let dest = sv.dir.join("get").join(crate::util::random_hex(16).map_err(|e| Response::error(500, &e))?);
     std::fs::create_dir_all(&dest).map_err(|e| Response::error(500, &e.to_string()))?;
@@ -587,14 +599,21 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let _gone = Gone(dest.clone());
     let mut words = ids;
     words.push(dest.display().to_string());
-    let a = args(words, &[("for", to)]);
+    let mut a = args(words, &[("for", to)]);
+    a.opts.extend(given.opts);
     let cx = ctx(sv, who, ix, vec![]);
     let mut out = String::new();
-    crate::run("get", &a, &cx, &mut out).map_err(|e| Response::error(400, &unsaid(&cx, &e.replace(&dest.display().to_string(), "DEST"))))?;
+    let here = dest.display().to_string();
+    crate::run("get", &a, &cx, &mut out).map_err(|e| Response::error(400, &unsaid(&cx, &e.replace(&here, "DEST"))))?;
     let mut files = Vec::new();
     let mut total = 0u64;
     walk(&dest, &dest, &mut files, &mut total).map_err(|e| Response::error(413, &e))?;
     files.sort();
+    // what it said, but for what the caller says itself: the files it unpacks, where the credits went, how DEST sits in a project
+    let said: String = unsaid(&cx, &out.replace(&here, "DEST")).lines()
+        .filter(|l| !["copied ", "wrote ", "already there ", "credit ", "its paths start at res://", "res:// paths in "].iter().any(|p| l.starts_with(p)))
+        .map(|l| format!("{l}\n")).collect();
+    if !said.is_empty() { files.insert(0, (REPORT.to_string(), said.into_bytes())); }
     let t = crate::tar::write(&files).map_err(|e| Response::error(500, &e))?;
     Ok(Response::bytes("application/x-tar", t))
 }

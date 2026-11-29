@@ -129,6 +129,14 @@ pub fn credit(r: &Rec, root: &Path, main: &str) -> String {
     let licence = std::fs::read_dir(&pack).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).find(|n| { let n = n.to_lowercase(); n.contains("licen") || n.contains("eula") || n == "pack.md" })).unwrap_or(None);
     format!("- {} from {}{}", r.name, r.pack, licence.map(|l| format!(" (see {} in the pack)", l)).unwrap_or_else(|| " (licence not found in the pack)".into()))
 }
+/// A credit line added to a credits file, once.
+pub fn credit_to(p: &Path, l: &str) -> Result<(), String> {
+    let t = std::fs::read_to_string(p).unwrap_or_default();
+    if t.lines().any(|x| x == l) { return Ok(()); }
+    if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
+    let sep = if t.is_empty() || t.ends_with('\n') { "" } else { "\n" };
+    std::fs::write(p, format!("{t}{sep}{l}\n")).map_err(|e| e.to_string())
+}
 /// A Unity file and everything it points at by guid, each with its note, all byte for byte in their places.
 pub fn unity(full: &Path, dest: &Path, c: &godot::Cache, force: bool) -> Result<Got, String> {
     let root = godot::unity_root(full).ok_or("no .meta file beside it")?;

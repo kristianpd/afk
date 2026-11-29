@@ -384,10 +384,18 @@ fn a_machine_signed_in_to_a_server_asks_it() {
     let dest = far.join("game/assets");
     let (c, o, e) = afk(&["get", "--set", "far-camp", dest.to_str().unwrap()], "");
     assert!(c == 0 && dest.join("CREDITS.md").exists() && o.contains("copied"), "{o}{e}");
-    std::fs::write(dest.join("CREDITS.md"), "mine").unwrap();
+    std::fs::write(dest.join("CREDITS.md"), "mine\n").unwrap();
     let (_, o, _) = afk(&["get", &crate_id, dest.to_str().unwrap()], "");
-    assert!(o.contains("already there") && std::fs::read_to_string(dest.join("CREDITS.md")).unwrap() == "mine", "{o}");
-    assert_ne!(afk(&["get", &crate_id, dest.to_str().unwrap(), "--related"], "").0, 0);
+    let credits = std::fs::read_to_string(dest.join("CREDITS.md")).unwrap();
+    assert!(o.contains("already there") && credits.starts_with("mine\n") && credits.contains("- SM_Prop_Crate_01 from fort-pack"), "the credits are added to, never replaced: {o}{credits}");
+    // every option of get goes to the server, and what it said of the files comes back
+    let game = far.join("game/whole");
+    let (c, o, e) = afk(&["get", &tower, game.to_str().unwrap(), "--for", "godot", "--collider", "--fit", "loose", "--real-size", "--credits", far.join("game/THANKS.md").to_str().unwrap()], "");
+    assert!(c == 0 && game.join("SM_Bld_GuardTower_01_body.tscn").is_file() && o.contains("fitted") && o.contains("carried over") && !o.contains("DEST/") && !o.contains(l.dir.join("home").to_str().unwrap()), "{o}{e}");
+    assert!(std::fs::read_to_string(far.join("game/THANKS.md")).unwrap().contains("SM_Bld_GuardTower"), "--credits is this machine's file");
+    assert!(!game.join(".afk/get.txt").exists() && !game.join("CREDITS.md").exists(), "the report is said, not written");
+    assert_ne!(afk(&["get", &crate_id, dest.to_str().unwrap(), "--kind", "model"], "").0, 0, "an option get does not take");
+    assert_eq!(sv.ask("POST", "/api/v1/get", &[&bearer(&t)], &format!(r#"{{"ids":["{crate_id}"],"options":["--credits","/tmp/x"]}}"#)).status, 400, "nothing that names a file on the server");
     // a reject is the game's own, and the server is told it with every search
     let (c, o, _) = afk(&["reject", &crate_id, "--why", "look"], "");
     assert!(c == 0 && o.contains("rejected SM_Prop_Crate_01") && far.join("game/.afk/log.tsv").exists(), "{o}");

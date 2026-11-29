@@ -43,7 +43,8 @@ only where a describer wrote them (`is:` lines): you judge those, and pictures s
 7. **Copy them in:** `afk get ID... DEST --for ENGINE` copies what a game imports, with what it needs. For Godot, add
    `--collider` for what must collide: a model keeps its own collision shapes; one with none gets `NAME_body.tscn` (it
    and a still body of fitted shapes): place the file its line names. The line says how close they are (`--fit tight`;
-   `--still` for ground and walls). Fitted shapes do not follow bones.
+   `--still` for ground and walls). Fitted shapes do not follow bones. Its last lines say what was `carried over`,
+   `approximated` and `left behind`: read them, and say what was lost.
 
 A line says what choosing needs; `afk show ID` all of it. `-t`, `-c`, `--with broken|open|lit|...` filter and print
 theirs. Sheets get a new file (`-o FILE.png` to keep one). Do not pipe afk through head or grep: the lines are short and the first is the sheet.
@@ -72,7 +73,7 @@ ambience loops; footsteps; sky; ground; HUD bars and buttons; animals.
 ## Cheap habits
 
 - After `afk login` (`afk where` says the server) every command here works the same against that server: sheets
-  are still paths on this machine, `get` still copies under DEST, and `reject`, `want` and `log` stay local.
+  are still paths on this machine, `get` still copies under DEST with every option and says what was lost, and `reject`, `want` and `log` stay local.
 
 - An `is:` line says what a describer wrote it is; `is (like NAME):` is lent by a family member or look-alike in
   the same pack, so weaker: check the sheet. Keep a set to one look by its `style:` and `look:` words.

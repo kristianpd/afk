@@ -227,11 +227,14 @@ fn run_far(rm: &remote::Remote, cmd: &str, raw: &[String], a: &Args, cx: &Ctx, o
     let away = |k: &str| format!("--{k}: not while signed in to {}; afk logout uses this machine's library", rm.url);
     match cmd {
         "get" => {
-            if let Some(k) = a.opts.keys().find(|k| !matches!(k.as_str(), "for" | "set" | "force")) { return Err(away(k)); }
+            // what shapes the files is the server's to do; where they go and their credits are this machine's
+            if let Some(k) = a.opts.keys().find(|k| !matches!(k.as_str(), "for" | "set" | "force" | "credits") && !serve::routes::GET_OPTS.contains(&k.as_str())) { return Err(away(k)); }
             let (dest, ids) = a.words.split_last().ok_or("usage: afk get ID... DEST | afk get --set NAME DEST")?;
             if a.on("set") != ids.is_empty() { return Err("usage: afk get ID... DEST | afk get --set NAME DEST".into()); }
             if let Some(i) = ids.iter().find(|i| !notes::id_ok(i)) { return Err(format!("{i}: an id here; afk find gives them")); }
-            remote::get(rm, ids, a.get("set"), a.get("for"), Path::new(dest), a.on("force"), out)
+            let mut opts = Vec::new();
+            for k in serve::routes::GET_OPTS { if let Some(v) = a.get(k) { opts.push(if v.is_empty() { format!("--{k}") } else { format!("--{k}={v}") }); } }
+            remote::get(rm, ids, a.get("set"), a.get("for"), &opts, Path::new(dest), a.on("force"), &credits(a, Path::new(dest)), out)
         }
         "set" => { if let Some(k) = a.opts.keys().next() { return Err(away(k)); } remote::set(rm, &a.words, out) }
         "where" => { remote::where_(&cx.home, out)?; Ok(0) }
@@ -2103,15 +2106,7 @@ fn shared_start(names: &[&str]) -> String {
     for n in names { if let Some(i) = n.find('_') { *count.entry(&n[..=i]).or_default() += 1; } }
     count.into_iter().filter(|(_, c)| *c * 4 >= names.len() * 3).max_by_key(|(_, c)| *c).map(|(w, _)| w.to_string()).unwrap_or_default()
 }
-fn credit(a: &Args, dest: &Path, l: &str) -> Result<(), String> {
-    let p = credits(a, dest);
-    let dest = p.parent().unwrap_or(dest);
-    let t = std::fs::read_to_string(&p).unwrap_or_default();
-    if t.lines().any(|x| x == l) { return Ok(()); }
-    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    let sep = if t.is_empty() || t.ends_with('\n') { "" } else { "\n" };
-    std::fs::write(&p, format!("{t}{sep}{l}\n")).map_err(|e| e.to_string())
-}
+fn credit(a: &Args, dest: &Path, l: &str) -> Result<(), String> { get::credit_to(&credits(a, dest), l) }
 
 #[cfg(test)]
 mod tests {

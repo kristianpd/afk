@@ -217,9 +217,20 @@ has left the library stays in its role with `"gone": true` in place of its facts
 
 `POST /api/v1/get` with `{"ids": ["b5c46cc9"], "for": "godot"}` or `{"set": "roadside-camp", "for": "godot"}`
 needs `get` and answers a tar (`application/x-tar`) of what `afk get` would have written into a folder: the
-files, what they need, and `CREDITS.md`. `for` is `godot`, `unity`, or left out for the files as they
-are. One `get` runs at a time (429 to another) and sends at most 256 MB. Who receives it treats it as untrusted: nothing is written outside the destination and nothing is
-overwritten without being told to.
+files, what they need, and `CREDITS.md`. `for` is `godot`, `unity`, `gltf`, or left out for the files as
+they are. `"options": ["--collider", "--fit=tight", "--real-size"]` are the command line's options that shape the
+files, at most 40 words: `--as`, `--collider`, `--real-size`, `--mono`, `--rate`, `--trim`, `--level`, `--side`,
+`--flip-green`, `--related`, `--fit`, `--within`, `--max`, `--still`, `--limbs`. Where the files go, `--force` and
+`--credits` are the caller's; any other option is 400.
+
+What the command said of the files comes first in the tar as `.afk/get.txt`, lines of text: what was made and how
+(`made DEST/x.wav  (one channel, ...)`), fitted collision shapes, sizes, `carried over:`, `approximated:` and
+`left behind:`. `DEST/` stands for the destination; the files' own copied lines, the credits line and what DEST's
+project means for res:// paths are left to the caller, who knows where they went. A get that said nothing has no
+`.afk/get.txt`. It is not a file to write into DEST.
+
+One `get` runs at a time (429 to another) and sends at most 256 MB. Who receives it treats it as untrusted: nothing
+is written outside the destination and nothing is overwritten without being told to.
 
 ## The command line and agents
 
@@ -242,8 +253,10 @@ owner alone. From then on:
 
 - `find`, `show`, `like`, `theme`, `packs`, `sheet`, `pick` and `collider` go through `/run`, with the game's
   rejected ids sent along. A sheet is fetched into the local sheet folder and its `sheet:` line says that path.
-- `get ID... DEST` and `get --set NAME DEST` go through `/get`, and the tar is unpacked under DEST alone, keeping
-  what is there unless `--force`. Ids only, and no `--related` or other option besides `--for`.
+- `get ID... DEST` and `get --set NAME DEST` go through `/get` with every option that shapes the files, and the
+  tar is unpacked under DEST alone, keeping what is there unless `--force`. `.afk/get.txt` is printed, with
+  `DEST/` said as the destination, and `CREDITS.md` is added line by line to DEST's (or `--credits FILE`), never
+  written over it. Ids only.
 - `set` reads and changes the server's sets.
 - `reject`, `unreject`, `want` and `log` stay with the game's own `.afk` folder.
 - `afk where` says the server and the key's name; `afk logout` forgets them.
