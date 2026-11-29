@@ -222,13 +222,17 @@ they are. `"options": ["--collider", "--fit=tight", "--real-size"]` are the comm
 files, at most 40 words: `--as`, `--collider`, `--real-size`, `--mono`, `--rate`, `--trim`, `--level`, `--side`,
 `--flip-green`, `--related`, `--fit`, `--within`, `--max`, `--still`, `--limbs`. Where the files go, `--force` and
 `--credits` are the caller's; any other option is 400.
+`"project": "godot", "at": "assets/props"` (or `"unity"`) says where the caller's DEST sits in its engine's
+project: its folders from the folder with project.godot, or with Assets and ProjectSettings. The server writes
+as if its DEST sat there, so res:// paths, import settings and guids are the bytes a get on the library's machine
+writes into that DEST. `at` is folder names split by `/`, none empty, `.` or `..`; anything else is 400.
 
 What the command said of the files comes first in the tar as `.afk/get.txt`, lines of text: what was made and how
 (`made DEST/x.wav  (one channel, ...)`), fitted collision shapes, sizes, `carried over:`, `approximated:` and
 `left behind:`. `.afk/assets.tsv` is the manifest of what was got (id, kind, name, pack, engine, DEST, the files
 from DEST split by `;`, the options, the day; a heading line starts with `#`), for the caller's own manifest:
-the command line adds its lines to the game's with the paths from the game's root. `DEST/` stands for the destination; the files' own copied lines, the credits line and what DEST's
-project means for res:// paths are left to the caller, who knows where they went. A get that said nothing has no
+the command line adds its lines to the game's with the paths from the game's root. `DEST/` stands for the destination; the files' own lines, the credits line and the manifest line are left
+to the caller, who knows where they went. A get that said nothing has no
 `.afk/get.txt`. It is not a file to write into DEST.
 
 One `get` runs at a time (429 to another) and sends at most 256 MB. Who receives it treats it as untrusted: nothing

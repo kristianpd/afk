@@ -68,9 +68,11 @@ pub fn get(ix: &Index, r: &Rec, dest: &Path, format: Option<&str>, force: bool) 
     Ok(Got { at: main_at, copied, kept, missing, rooted: has(main, "tscn"), credit: credit(r, &src.path, main) })
 }
 /// Where DEST sits in a Godot project: DEST's path from the folder that holds project.godot ("" at its root).
-pub fn in_project(dest: &Path) -> Option<String> {
-    let d = std::fs::canonicalize(dest).ok()?;
-    let top = d.ancestors().take(32).find(|a| a.join("project.godot").is_file())?;
+pub fn in_project(dest: &Path) -> Option<String> { place_in(dest, false) }
+/// Where DEST sits in a Godot project, or a Unity one (a folder with Assets and ProjectSettings): its path from there.
+pub fn place_in(dest: &Path, unity: bool) -> Option<String> {
+    let d = crate::dest::real(dest);
+    let top = d.ancestors().take(32).find(|a| if unity { a.join("Assets").is_dir() && a.join("ProjectSettings").is_dir() } else { a.join("project.godot").is_file() })?;
     let rel = d.strip_prefix(top).ok()?;
     Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }

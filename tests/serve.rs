@@ -349,6 +349,7 @@ fn a_machine_signed_in_to_a_server_asks_it() {
     // the other machine: a home of its own with no index, a game folder
     let far = l.dir.join("far");
     std::fs::create_dir_all(far.join("game")).unwrap();
+    std::fs::write(far.join("game/project.godot"), "[application]\n").unwrap();
     let afk = |args: &[&str], input: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
         c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(far.join("game"));
@@ -396,11 +397,12 @@ fn a_machine_signed_in_to_a_server_asks_it() {
     assert!(std::fs::read_to_string(far.join("game/THANKS.md")).unwrap().contains("SM_Bld_GuardTower"), "--credits is this machine's file");
     assert!(!game.join(".afk/get.txt").exists() && !game.join("CREDITS.md").exists(), "the report is said, not written");
     // the manifest is this game's, its paths from here
-    let m = std::fs::read_to_string(game.join(".afk/assets.tsv")).unwrap_or_default();
-    assert!(m.contains(&format!("{tower}\tmodel\tSM_Bld_GuardTower_01\tfort-pack\tgodot\t\tSM_Bld_GuardTower_01.fbx;")) && m.contains("\t--collider --real-size --fit=loose\t") && o.contains("manifest "), "{m}{o}");
+    let m = std::fs::read_to_string(far.join("game/.afk/assets.tsv")).unwrap_or_default();
+    assert!(m.contains(&format!("{tower}\tmodel\tSM_Bld_GuardTower_01\tfort-pack\tgodot\twhole\twhole/SM_Bld_GuardTower_01.fbx;")) && m.contains("\t--collider --real-size --fit=loose\t") && o.contains("manifest "), "{m}{o}");
     let (c, o, e) = afk(&["get", "--again", game.to_str().unwrap(), "--for", "unity"], "");
     assert!(c == 0 && game.join("SM_Bld_GuardTower_01.fbx.meta").is_file() && o.contains("--collider left out"), "{o}{e}");
-    assert_eq!(std::fs::read_to_string(game.join(".afk/assets.tsv")).unwrap().lines().count(), 3, "a heading, godot and unity");
+    let m = std::fs::read_to_string(far.join("game/.afk/assets.tsv")).unwrap();
+    assert!(m.lines().count() == 5 && far.join("game/assets/SM_Prop_Crate_01.fbx.meta").is_file(), "a heading, the crate as it is and for unity, the tower for godot and unity: {m}");
     assert_ne!(afk(&["get", &crate_id, dest.to_str().unwrap(), "--kind", "model"], "").0, 0, "an option get does not take");
     assert_eq!(sv.ask("POST", "/api/v1/get", &[&bearer(&t)], &format!(r#"{{"ids":["{crate_id}"],"options":["--credits","/tmp/x"]}}"#)).status, 400, "nothing that names a file on the server");
     // a reject is the game's own, and the server is told it with every search
@@ -513,4 +515,66 @@ fn the_server_writes_in_its_own_folder_alone() {
     assert!(g.status == 200 && g.has("application/x-tar"), "{}", g.text());
     assert_eq!(s.status, 200, "{}", s.text());
     assert_eq!(c.status, 200, "{}", c.text());
+}
+
+/// Every file under `d`, from `d`, and its bytes.
+fn files(d: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(base: &std::path::Path, d: &std::path::Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() { walk(base, &p, out); } else { out.insert(p.strip_prefix(base).unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()); }
+        }
+    }
+    let mut out = Default::default();
+    walk(d, d, &mut out);
+    out
+}
+
+#[test]
+fn a_get_through_a_server_writes_what_a_get_here_writes() {
+    let l = Lib::new("parity");
+    let p = l.dir.join("lib/ui/hud-pack/Icons/ICON_Skull.png");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, fixture::png(64, 64, |x, y| if (8..56).contains(&x) && (8..56).contains(&y) { [200, 40, 40, 255] } else { [0; 4] })).unwrap();
+    l.ok(&["index"]);
+    let t = l.token("laptop", "look,get");
+    let sv = l.serve(&[]);
+    let ids = [l.id("guard tower"), l.ok(&["find", "skull", "-k", "ui"]).lines().nth(1).unwrap()[..8].to_string(), l.id("rifle shot")];
+    let far = l.dir.join("far");
+    std::fs::create_dir_all(far.join("tmp")).unwrap();
+    let afk = |args: &[&str], input: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(&far);
+        let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = p.wait_with_output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    afk(&["login", &format!("http://{}", sv.at)], &format!("{t}\n"));
+    // the same get, here and through the server, into a folder deep in a project of each engine
+    for (engine, extra) in [("godot", &["--collider", "--side", "32"][..]), ("unity", &[][..])] {
+        let (mut said, mut wrote) = (Vec::new(), Vec::new());
+        for (who, game) in [("here", l.dir.join(format!("games/{engine}-here"))), ("far", l.dir.join(format!("games/{engine}-far")))] {
+            if engine == "godot" { std::fs::create_dir_all(&game).unwrap(); std::fs::write(game.join("project.godot"), "[application]\n").unwrap(); }
+            else { for d in ["Assets", "ProjectSettings"] { std::fs::create_dir_all(game.join(d)).unwrap(); } }
+            let dest = game.join(if engine == "godot" { "assets/props" } else { "Assets/Art/Props" });
+            let mut args = vec!["get"];
+            args.extend(ids.iter().map(|s| s.as_str()));
+            args.extend([dest.to_str().unwrap(), "--for", engine]);
+            args.extend_from_slice(extra);
+            let o = if who == "here" { l.ok(&args) } else { afk(&args, "") };
+            let mut lines: Vec<String> = o.replace(game.to_str().unwrap(), "GAME").lines().map(String::from).collect();
+            lines.sort();
+            said.push(lines);
+            wrote.push(files(&game));
+        }
+        assert_eq!(said[0], said[1], "{engine}: what it says");
+        assert_eq!(wrote[0].keys().collect::<Vec<_>>(), wrote[1].keys().collect::<Vec<_>>(), "{engine}: the files");
+        for (k, v) in &wrote[0] { assert!(wrote[1][k] == *v, "{engine}: {k} differs:\n{}\n---\n{}", String::from_utf8_lossy(v), String::from_utf8_lossy(&wrote[1][k])); }
+        if engine == "godot" {
+            let body = String::from_utf8_lossy(&wrote[1]["assets/props/SM_Bld_GuardTower_01_body.tscn"]).into_owned();
+            assert!(body.contains("res://assets/props/SM_Bld_GuardTower_01.fbx") && said[1].iter().any(|l| l.ends_with("place res://assets/props/SM_Bld_GuardTower_01_body.tscn")), "{body}{:?}", said[1]);
+        }
+    }
 }

@@ -594,12 +594,27 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let given = Args::parse(given).map_err(|e| Response::error(400, &e))?;
     if let Some(w) = given.words.first() { return Err(Response::error(400, &format!("options: {w} is no option"))); }
     if let Some(k) = given.opts.keys().find(|k| !GET_OPTS.contains(&k.as_str())) { return Err(Response::error(400, &format!("--{k} does not go with get here; these do: --{}", GET_OPTS.join(", --")))); }
+    // where the caller's DEST sits in its engine's project, so the paths written from the project's root are the caller's
+    let project = j.get("project").and_then(|x| x.str());
+    if project.is_some_and(|p| !matches!(p, "godot" | "unity")) { return Err(Response::error(400, "project: godot or unity, or left out")); }
+    let at = j.get("at").and_then(|x| x.str()).unwrap_or("");
+    if project.is_none() && !at.is_empty() { return Err(Response::error(400, "at goes with project")); }
+    if at.len() > 1024 || (!at.is_empty() && at.split('/').any(|c| c.is_empty() || c == "." || c == ".." || c.len() > 255 || c.chars().any(|x| x.is_control() || matches!(x, '\\' | ':')))) || at.split('/').count() > 32 {
+        return Err(Response::error(400, "at: DEST's folders from its project's root, split by /"));
+    }
     let _one = sv.getting.try_lock().map_err(|_| Response::error(429, "one get at a time; try again"))?;
-    let dest = sv.dir.join("get").join(crate::util::random_hex(16).map_err(|e| Response::error(500, &e))?);
-    std::fs::create_dir_all(&dest).map_err(|e| Response::error(500, &e.to_string()))?;
+    let base = sv.dir.join("get").join(crate::util::random_hex(16).map_err(|e| Response::error(500, &e))?);
     struct Gone(PathBuf);
     impl Drop for Gone { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-    let _gone = Gone(dest.clone());
+    let _gone = Gone(base.clone());
+    let dest = if at.is_empty() { base.join("dest") } else { base.join("dest").join(at) };
+    std::fs::create_dir_all(&dest).map_err(|e| Response::error(500, &e.to_string()))?;
+    let made = match project {
+        Some("godot") => std::fs::write(base.join("dest/project.godot"), b""),
+        Some(_) => std::fs::create_dir_all(base.join("dest/Assets")).and_then(|_| std::fs::create_dir_all(base.join("dest/ProjectSettings"))),
+        None => Ok(()),
+    };
+    made.map_err(|e| Response::error(500, &e.to_string()))?;
     let mut words = ids;
     words.push(dest.display().to_string());
     let mut a = args(words, &[("for", to), (IN_DEST, Some(""))]);
@@ -612,9 +627,9 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let mut total = 0u64;
     walk(&dest, &dest, &mut files, &mut total).map_err(|e| Response::error(413, &e))?;
     files.sort();
-    // what it said, but for what the caller says itself: the files it unpacks, where the credits went, how DEST sits in a project
+    // what it said, but for what the caller says itself: the files it unpacks and where the credits and the manifest went
     let said: String = unsaid(&cx, &out.replace(&here, "DEST")).lines()
-        .filter(|l| !["copied ", "wrote ", "already there ", "credit ", "its paths start at res://", "res:// paths in ", "manifest "].iter().any(|p| l.starts_with(p)))
+        .filter(|l| !["copied ", "wrote ", "already there ", "credit ", "manifest "].iter().any(|p| l.starts_with(p)))
         .map(|l| format!("{l}\n")).collect();
     if !said.is_empty() { files.insert(0, (REPORT.to_string(), said.into_bytes())); }
     let t = crate::tar::write(&files).map_err(|e| Response::error(500, &e))?;
