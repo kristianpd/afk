@@ -12,16 +12,34 @@ const HEAD: &str = "# id\tkind\tname\tpack\tengine\tdest\tpaths\toptions\tdate";
 pub struct Line { pub id: String, pub kind: String, pub name: String, pub pack: String, pub engine: String, pub dest: String, pub paths: Vec<String>, pub options: String, pub date: String }
 
 fn clean(s: &str) -> String { s.replace(['\t', '\n', '\r'], " ") }
+/// A path as the manifest holds it: `%`, `;`, tabs and line ends as `%` and two hex digits, so any name reads back.
+fn coded(p: &str) -> String {
+    let mut o = String::with_capacity(p.len());
+    for c in p.chars() { if matches!(c, '%' | ';' | '\t' | '\n' | '\r') { o.push_str(&format!("%{:02X}", c as u32)); } else { o.push(c); } }
+    o
+}
+/// A path read back; only what `coded` writes is read as a code, so a line from an older afk reads as it did.
+fn decoded(p: &str) -> String {
+    let mut o = String::with_capacity(p.len());
+    let mut rest = p;
+    while let Some(i) = rest.find('%') {
+        o.push_str(&rest[..i]);
+        let c = match rest.get(i + 1..i + 3) { Some("25") => Some('%'), Some("3B") => Some(';'), Some("09") => Some('\t'), Some("0A") => Some('\n'), Some("0D") => Some('\r'), _ => None };
+        match c { Some(c) => { o.push(c); rest = &rest[i + 3..]; } None => { o.push('%'); rest = &rest[i + 1..]; } }
+    }
+    o.push_str(rest);
+    o
+}
 impl Line {
     fn text(&self) -> String {
-        let paths: Vec<String> = self.paths.iter().map(|p| clean(p).replace(';', ",")).collect();
-        [&self.id, &self.kind, &self.name, &self.pack, &self.engine, &self.dest, &paths.join(";"), &self.options, &self.date].map(|s| clean(s)).join("\t")
+        let paths: Vec<String> = self.paths.iter().map(|p| coded(p)).collect();
+        [&self.id, &self.kind, &self.name, &self.pack, &self.engine, &self.dest].map(|s| clean(s)).into_iter().chain([paths.join(";")]).chain([&self.options, &self.date].map(|s| clean(s))).collect::<Vec<_>>().join("\t")
     }
     pub fn parse(l: &str) -> Option<Line> {
         let c: Vec<&str> = l.split('\t').collect();
         if c.len() != 9 || l.starts_with('#') || !crate::notes::id_ok(c[0]) { return None; }
         let s = |i: usize| c[i].to_string();
-        Some(Line { id: s(0), kind: s(1), name: s(2), pack: s(3), engine: s(4), dest: s(5), paths: c[6].split(';').filter(|p| !p.is_empty()).map(String::from).collect(), options: s(7), date: s(8) })
+        Some(Line { id: s(0), kind: s(1), name: s(2), pack: s(3), engine: s(4), dest: s(5), paths: c[6].split(';').filter(|p| !p.is_empty()).map(decoded).collect(), options: s(7), date: s(8) })
     }
 }
 
@@ -68,6 +86,8 @@ pub fn read(root: &Path) -> Result<Vec<Line>, String> { lines(root).map(|x| x.0)
 /// branches that each add one merge). An id in `same` had its files kept as they were, so the options its line
 /// had stay. Says where the manifest is.
 pub fn add(root: &Path, new: Vec<Line>, same: &[String]) -> Result<PathBuf, String> {
+    // two gets at once each read, add and write: one at a time, or one's lines are lost
+    let _held = Lock::take(&root.join(".afk"))?;
     let (mut all, kept) = lines(root)?;
     for mut l in new {
         match all.iter_mut().find(|x| x.id == l.id && x.engine == l.engine && x.dest == l.dest) {
@@ -83,6 +103,29 @@ pub fn add(root: &Path, new: Vec<Line>, same: &[String]) -> Result<PathBuf, Stri
     crate::dest::own(root, &p, &t)?;
     Ok(p)
 }
+
+/// `.afk/assets.tsv.lock`, made by one writer alone and gone when it is done. One left by a writer that died is
+/// taken after a minute.
+struct Lock(PathBuf);
+impl Lock {
+    fn take(dir: &Path) -> Result<Lock, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let p = dir.join("assets.tsv.lock");
+        for _ in 0..400 {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+                Ok(_) => return Ok(Lock(p)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let old = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 60);
+                    if old { let _ = std::fs::remove_file(&p); continue; }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => return Err(format!("{}: {e}", p.display())),
+            }
+        }
+        Err(format!("{}: another get has held it for 10 s; it goes when that get ends", p.display()))
+    }
+}
+impl Drop for Lock { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
 
 /// The day as the calendar has it, in UTC: 2026-11-29.
 pub fn today() -> String {
@@ -105,10 +148,29 @@ mod tests {
     fn a_line_reads_back_and_a_damaged_one_is_passed_over() {
         let l = Line { id: "0a1b2c3d".into(), kind: "model".into(), name: "Hut".into(), pack: "p".into(), engine: "godot".into(), dest: "assets".into(), paths: vec!["assets/Hut.fbx".into(), "assets/a;b.png".into()], options: "--collider".into(), date: "2026-11-29".into() };
         let back = Line::parse(&l.text()).unwrap();
-        assert_eq!(back.paths, vec!["assets/Hut.fbx", "assets/a,b.png"]);
-        assert_eq!(Line { paths: l.paths.clone(), ..back }, l);
+        assert_eq!(back, l, "a path reads back as it was");
+        let odd = Line { paths: vec!["a/50%;b.png".into(), "tab\there.png".into(), "%3B.png".into()], ..l.clone() };
+        assert_eq!(Line::parse(&odd.text()).unwrap(), odd);
+        // a line an older afk wrote reads as it did
+        assert_eq!(Line::parse("0a1b2c3d\tmodel\tHut\tp\tgodot\tassets\tassets/Hut.fbx;assets/a,b.png\t\t2026-11-29").unwrap().paths, vec!["assets/Hut.fbx", "assets/a,b.png"]);
         for bad in ["", "# id", "zz\tmodel", "0a1b2c3d\tmodel\tHut", "../../x\ta\tb\tc\td\te\tf\tg\th"] { assert!(Line::parse(bad).is_none(), "{bad}"); }
         assert_eq!(today().len(), 10);
+    }
+
+    #[test]
+    fn gets_at_once_lose_no_line() {
+        let root = std::env::temp_dir().join(format!("afk-manifest-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".afk")).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let l = |id: String| Line { id, kind: "model".into(), name: "Hut".into(), pack: "p".into(), engine: "godot".into(), dest: "a".into(), paths: vec!["a/Hut.fbx".into()], options: String::new(), date: "2026-11-29".into() };
+        std::thread::scope(|s| for t in 0..8u32 {
+            let (root, l) = (&root, &l);
+            s.spawn(move || for k in 0..10u32 { add(root, vec![l(format!("{:08x}", t * 100 + k))], &[]).unwrap(); });
+        });
+        assert_eq!(read(&root).unwrap().len(), 80);
+        assert!(!root.join(".afk/assets.tsv.lock").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

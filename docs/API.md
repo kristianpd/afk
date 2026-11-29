@@ -243,7 +243,7 @@ caller's. This body may be up to 4 MB; the command line says a DEST past that is
 What the command said of the files comes first in the tar as `.afk/get.txt`, lines of text: what was made and how
 (`made DEST/x.wav  (one channel, ...)`), fitted collision shapes, sizes, `carried over:`, `approximated:` and
 `left behind:`. `.afk/assets.tsv` is the manifest of what was got (id, kind, name, pack, engine, DEST, the files
-from DEST split by `;`, the options, the day; a heading line starts with `#`), for the caller's own manifest:
+from DEST split by `;`, each with `%`, `;`, tabs and line ends written as `%25`, `%3B`, `%09`, `%0A`, `%0D`, the options, the day; a heading line starts with `#`), for the caller's own manifest:
 the command line adds its lines to the game's with the paths from the game's root. `DEST/` stands for the destination; the files' own lines, the credits line and the manifest line are left
 to the caller, who knows where they went. A get that said nothing has no
 `.afk/get.txt`. It is not a file to write into DEST.

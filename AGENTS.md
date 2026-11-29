@@ -140,8 +140,9 @@ read and trusted, and builds anywhere in a minute. A third needs the owner's yes
   server, `get --again`, and glTF output in any engine.
 - `afk get` writes a manifest, `.afk/assets.tsv` at the game's root, of what it put where; `afk get --again`
   hands the same things out for another engine, each in the folder it had, and says what that engine does not
-  take. A line afk cannot read is kept as it is. The file is written whole or not at all, sorted by id. A place
-  it names is checked like any other untrusted path.
+  take. A line afk cannot read is kept as it is. The file is written whole or not at all, sorted by id, by one
+  get at a time (a lock file beside it); a path in it reads back as it was. A place it names is checked like any
+  other untrusted path.
 - An option the chosen engine's path cannot honour is an error or is said to be left out; it is never ignored,
   and never noted as done.
 - A get through a server writes the same files as a get on the library's machine, into an empty folder or one that
