@@ -2,7 +2,7 @@
 name = "afk"
 version = "0.1.0"
 edition = "2021"
-description = "Asset Finder Kit: find game assets across local libraries, from the command line"
+description = "The asset fitting kit: the game assets you own, seen, fitted and handed out to the engine a game is built in"
 license = "MIT"
 publish = false
 

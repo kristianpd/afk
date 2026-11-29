@@ -377,12 +377,12 @@ export async function set({ main, arg, params }) {
     const odd = Object.fromEntries(s.odd.map((o) => [o.role, o.say]));
     const filled = s.roles.filter((r) => r.thing).length;
     const usual = majority(s.roles.map((r) => r.thing));
-    const finder = (r, extra) => link('find', { q: r.role.replace(/ \d+$/, ''), set: s.name, role: r.role, ...extra });
+    const findLink = (r, extra) => link('find', { q: r.role.replace(/ \d+$/, ''), set: s.name, role: r.role, ...extra });
     const rows = s.roles.map((r) => {
       const t = r.thing;
       const acts = can('note') ? [
-        t ? h('a', { href: finder(r, { near: usual }), class: 'button' }, 'Swap') : null,
-        !t && !r.none ? h('a', { href: finder(r, { near: usual }), class: 'button' }, 'Find one') : null,
+        t ? h('a', { href: findLink(r, { near: usual }), class: 'button' }, 'Swap') : null,
+        !t && !r.none ? h('a', { href: findLink(r, { near: usual }), class: 'button' }, 'Find one') : null,
         !r.none ? h('button', { type: 'button', onclick: reload(() => call('PUT', role(r.role), { none: true })) }, 'Leave empty') : null,
         r.none ? h('button', { type: 'button', onclick: reload(() => call('PUT', role(r.role), {})) }, 'Fill it after all') : null,
         h('button', { type: 'button', class: 'danger', 'aria-label': 'Take the role ' + r.role + ' out of the set',
@@ -395,7 +395,7 @@ export async function set({ main, arg, params }) {
       return h('tr', { class: odd[r.role] ? 'odd' : '' },
         h('td', { class: 'role' }, r.role),
         h('td', {}, t.gone ? h('span', { class: 'dim' }, 'gone from the library (' + t.id + ')') : h('a', { href: link('thing/' + t.id) }, t.name),
-          odd[r.role] ? h('div', { class: 'why' }, odd[r.role], ' ', h('a', { href: finder(r, { near: usual }) }, 'See ' + (usual || 'others'))) : null,
+          odd[r.role] ? h('div', { class: 'why' }, odd[r.role], ' ', h('a', { href: findLink(r, { near: usual }) }, 'See ' + (usual || 'others'))) : null,
           r.note ? h('div', { class: 'small dim' }, r.note) : null),
         h('td', {}, t.pack || ''), h('td', { class: 'mono small' }, metres(t.size) || t.kind || ''),
         h('td', {}, who), h('td', {}, h('div', { class: 'row acts' }, acts)));

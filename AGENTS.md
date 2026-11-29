@@ -6,9 +6,16 @@ decide. Where this file and another disagree, this file is right and the other i
 
 ## What afk is
 
-afk brings game assets from many sources (folders, engine packages, engine projects) into one library on
-disk, measures them, shows them, and hands out the files a game's engine reads. It is made for agents: every
-answer is short text, and a picture only when asked for.
+afk makes the game assets you own usable by an agent in the engine your game is built in. It gathers assets
+from many sources into one read-only library, measures and draws them so an agent can see what the library holds
+and choose by size and look, and hands them out as files the engine loads, saying what was carried, approximated
+and left behind. Art travels between engines and logic stays with its engine: the game keeps a list of what it
+took, so the same art can be handed out again for another engine.
+
+It is made for agents: every answer is short text, and a picture only when asked for. The name is the asset
+fitting kit. Its worth is in three things file tools cannot do: see (a sheet and metres for a file an agent
+cannot open), fit (materials, scale, collision, a prefab made into a scene) and remember (the game's manifest).
+Search is the catalogue that reaches them.
 
 Work is judged against five steps, in this order. A change that serves none of them is noise.
 
@@ -24,7 +31,9 @@ Work is judged against five steps, in this order. A change that serves none of t
    shows their look, says what each holds and which packs go with them.
 
 The measure of all of it is the work an agent does to get the right asset working in a game: tool calls,
-pictures opened, tokens. Fewer for the same result is better.
+pictures opened, tokens. Fewer for the same result is better. It is measured by a delivery trial: tasks graded by
+an engine loading the result, not by a model's opinion. That trial is not built yet; until it is, no file claims
+afk does better than plain file tools.
 
 From here the main job is step 2, delivery: getting the assets found working in a game. Ranking is good
 enough; it is touched only when the find trial falls.
@@ -79,11 +88,12 @@ read and trusted, and builds anywhere in a minute. A third needs the owner's yes
 
 ### 6. Fast
 
-- One question to `afk find` answers in under 50 ms at two million assets, common words included, on a
-  laptop.
+- The aim is one question to `afk find` in under 50 ms at two million assets on a laptop. It is not yet held
+  for words in more than about one name in fifty, nor for `-p` and `--near`. Until a bench tool is in `tools/`,
+  no file claims the bar is met.
 - It is measured on a made-up index (`afk rebuild` builds `index.bin` from an `index.tsv`, opening no
-  asset). How that index was made is part of the claim: the commit says it. There is no bench tool in the
-  repository yet; once there is one, the commit uses it.
+  asset). How that index was made is part of the claim: the commit says it. Once there is a bench tool, the
+  commit uses it.
 - A change to search, to the layout of `index.bin` or to what a search reads says the slowest time in its
   commit.
 - Indexing can be stopped and run again and loses nothing.
@@ -100,7 +110,7 @@ read and trusted, and builds anywhere in a minute. A third needs the owner's yes
 ### 8. Output is for agents
 
 - Short lines. An id on every line that names a thing; ids survive a re-index.
-- A command that draws a sheet says `sheet: PATH` first.
+- A command that draws a sheet says `sheet: PATH` first (`pick` says it on standard error, after its warnings).
 - A plain "no good match" when there is none. A near miss says what is missing.
 - Exit 0 for an answer, 1 for none (or a check that fell), 2 for an error.
 - Nothing is printed that an agent cannot act on.
@@ -110,17 +120,23 @@ read and trusted, and builds anywhere in a minute. A third needs the owner's yes
 - The library keeps assets in their original form. Files for an engine are made on demand by `get`; no
   per-engine copy is stored.
 - What an engine reads as it is, it is given as it is.
-- What is carried: pictures and sprites, sounds, models with their skeleton and clips, materials, simple
-  collision shapes, scene trees of still things. What is not: scripts, shaders, effects, animation graphs,
-  interface layouts.
+- What is carried: pictures and sprites, sounds, models with their skeleton and clips, materials, scene trees
+  of still things. Collision shapes only for Godot: a prefab's own are kept in the Godot scene made of it, and
+  `--collider` fits new ones; a conversion for Unity or glTF makes none. What is not carried: scripts, shaders,
+  effects, animation graphs, interface layouts, and a game's own scenes.
 - Every conversion says what was carried over, what was approximated and what was left behind. Nothing is
   dropped in silence.
-- Godot is supported. Unity is experimental until a check in `tools/` imports what `get` made in Unity's
-  batch mode and passes. glTF is the neutral output, for any other engine. There is no Unreal writer and no
-  `--for unreal`.
-- An engine counts as supported for a kind of asset only once a generated fixture of that kind opens in that
-  engine and the properties that matter (size, materials, references, collision) are checked. Until then it
-  is "experimental" in help and docs.
+- Godot is the engine afk is built for, Unity the second. glTF is the neutral output, for any other engine.
+  There is no Unreal writer and no `--for unreal`.
+- An engine is supported for a kind of asset once a check in `tools/` has that engine load what `get` wrote for
+  that kind and checks what matters (size, materials, references, collision), on the library's machine and
+  through a server. Until then help and docs call that kind experimental, or say what was checked and what not.
+- Checked today: `tools/verify-unity-import` has Unity load, in batch mode, what `get --for unity` wrote on the
+  library's machine for a GLB model with its maps, a see-through material, a sprite with stretch borders and a
+  sound; a Godot scene (one mesh) and a material with its own shader arrive with the loss afk says.
+  `tools/rebuild` has Godot load every scene `afk migrate` makes from a package, run by hand. Not checked: Godot
+  loading what `get` writes (collision bodies included), Unity loading FBX, skeletons, clips or a get through a
+  server, `get --again`, and glTF output in any engine.
 - `afk get` writes a manifest, `.afk/assets.tsv` at the game's root, of what it put where; `afk get --again`
   hands the same things out for another engine, each in the folder it had, and says what that engine does not
   take. A line afk cannot read is kept as it is. The file is written whole or not at all, sorted by id. A place
@@ -141,8 +157,10 @@ also helps.
 - A token is made only on the server's machine, said once, and kept as a hash.
 - No route takes a path, and no answer says where the library or afk's home is on disk.
 - A route's shape changes in `docs/API.md` in the same commit as the code.
-- Each operation has one implementation, shared by the command line, HTTP, MCP and the web pages. A surface
-  prints the answer its own way; it does not work the answer out again.
+- From the next change to any of them: each operation has one implementation, shared by the command line,
+  HTTP, MCP and the web pages, and a surface prints the answer its own way without working it out again. Not so
+  today: the server words find's verdicts again, `/scene` plans in the HTTP layer, and `web/fake.js` answers
+  every route a second time for the pages' tests.
 
 ### 12. No spend, nothing sent
 
@@ -163,7 +181,6 @@ Other files link to these and do not repeat them.
 - `env -u AFK_WORDS cargo test --release` before every commit.
 - A new test is seen to fail first: break the code, watch it fail, edit the break back.
 - Python that reads library files runs with `python3 -I`.
-- The repository stays private. Commits carry no attribution lines.
 
 ## Asking to break a rule
 

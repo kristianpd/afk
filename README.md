@@ -1,30 +1,61 @@
-# afk, the asset finder kit
+# afk, the asset fitting kit
 
 <img src="docs/sheet-find.png" alt="A numbered sheet from afk find: a tent, a fire hydrant and a bonfire for 'fire', bags, and pickup trucks, each with its size in metres" width="250" align="right">
 
-afk is a fast command-line index of a game-asset library (models, sprites, UI, textures, materials,
-sounds, animations, effects) built for AI agents. It measures what file names cannot say (size in
-metres, triangles, colours, shape, loudness, length, looping) and draws numbered picture sheets an
-agent can look at in one call.
+**The assets you own, working in the engine you use.**
 
+afk makes the game assets you own usable by an agent in the engine your game is built in. It gathers assets from
+many sources into one read-only library, measures and draws them so an agent can see what the library holds and
+choose by size and look, and hands them out as files the engine loads, saying what was carried, approximated and
+left behind. Art travels between engines and logic stays with its engine: the game keeps a list of what it took, so
+the same art can be handed out again for another engine.
+
+The sheet on the right is one call: `afk find "tent, fire, backpack, pickup truck" -k model -n 4 --sheet`.
+A row per question, a number per picture, the longest side above it. Note number 2: a "fire" hydrant: the name
+matched, the picture says no.
+
+## Three jobs
+
+1. **Bring in.** Plain folders of models, textures and sounds; Unity packages, read without Unity; Godot and Unity
+   projects. Nothing is changed in what was brought in, and the same file in six packs is known as one.
+2. **Find and look.** Search by name, folder and measured facts (size in metres, triangles, colours, loudness,
+   length), and numbered sheets of up to 36 candidates in one picture. Every asset has an id that survives a
+   re-index.
+3. **Hand out** (`afk get`). The files the engine reads, made on demand from the best original the library holds,
+   with their materials, their real size where the name says what they are (`--real-size`, Godot), and collision
+   shapes fitted for Godot. Each hand-out says what was carried over, approximated and left behind.
+
+An agent with `ls` and `grep` can already find a file by its name. What it cannot do is look at a model, know it is
+100 times too small, or make it stand in a scene with its materials. That is the part afk is for: see, fit and
+remember. Search is the catalogue.
+
+No account, no engine and no model in the loop. Nothing in an asset file is run, and libraries are never written to.
 One library can also be served to other machines on the home network: to the command line, to agents over the Model
 Context Protocol, and to a person in a browser. See [The server](#the-server-other-machines-agents-and-a-browser).
 
-The sheet on the right is one call: `afk find "tent, fire, backpack, pickup truck" -k model -n 4 --sheet`.
-A row per question, a number per picture, the longest side above it. Note number 2: a "fire" hydrant.
+## What travels
 
-## Why
+Art moves between engines; logic stays with its engine.
 
-Agents pick assets by file name, and file names are often wrong: a "Bar" is a cable, an "Axe" is a
-hammer, a model is saved 100 times too small. Opening files one by one to check is slow and costs a
-picture per file. afk gives an agent three things instead:
+- **Textures and sprites**: as they are. A panel's stretch borders, measured from the picture, are written for Unity.
+- **Sounds**: as they are (`--mono`, `--rate`, `--trim`, `--level` reshape a WAV).
+- **Models**: the original file where the engine reads it, else a rebuilt mesh sized in metres, with skeleton and clips.
+- **Materials**: colour, normal, metal, roughness, glow, see-through. A shader of its own is approximated, and said to be.
+- **Scenes of still things**: Unity prefabs become Godot scenes with their parts; a Godot scene reaches Unity as one
+  mesh, and afk says so. A game's own scenes are not carried.
+- **Collision**: Godot only. A prefab's own shapes are kept; `--collider` fits simple shapes to a model that has none.
+- **Not carried**: scripts, shaders, particle effects, animation graphs, interface layouts. afk says they were left behind.
 
-- **search** over names, folders, measured facts and (optionally) descriptions, with synonyms;
-- **facts** in one short text line per asset, so wrong sizes and wrong kinds are thrown out before looking;
-- **cheap pictures**: one numbered sheet holds up to 36 assets.
+**Engines.** Godot is the engine afk is built for. `tools/rebuild` has Godot load every scene `afk migrate` makes
+from a package; what `get --for godot` writes has not yet been loaded by a check. Unity is experimental:
+`tools/verify-unity-import` has Unity load a GLB model with its maps, a see-through material, a sprite with stretch
+borders and a sound, got with `get --for unity`; FBX, skeletons and clips are not yet checked there. glTF is the
+neutral output for any other engine and has not been opened in one. There is no Unreal writer.
 
-No account, no engine and no model in the loop; a server is optional, for other machines on the home network.
-Nothing in an asset file is run, and libraries are never written to.
+**The manifest.** Every `afk get` adds a line to `.afk/assets.tsv` at the game's root: id, kind, name, pack, engine,
+the folder, the files, the options, the day. It is the game's memory of what it took. `afk get --again --for unity
+--into unity/Assets` hands the same art out again for another engine, each in the folder it had, with the options
+that engine takes, and says what it does not take. It is experimental, as Unity is.
 
 ## Quick start
 
@@ -91,21 +122,13 @@ The rules afk is held to (generic, read only, files untrusted, two dependencies,
 
 ## For agents
 
-`skill/afk/SKILL.md` teaches an agent to pick assets with afk. For Claude Code, copy the folder:
+`skill/afk/SKILL.md` teaches an agent to pick assets with afk and hand them out to its game. For Claude Code, copy the folder:
 
 ```
 mkdir -p ~/.claude/skills && cp -r skill/afk ~/.claude/skills/afk
 ```
 
-(or into a project's `.claude/skills/`). The loop it teaches:
-
-1. **Start with the theme**: `afk theme WORDS` names the packs that hold it, the packs that go with each, and one sheet of their look.
-2. **Ask all roles at once** near the chosen pack, in one `find --near PACK --sheet`, two or three words a role
-   (`-p PACK` only to stay strictly inside one).
-3. **Cut by size.** Compare each line's metres with the real thing; `-s 1..4` keeps only that longest side.
-4. **Look at the sheet** and choose by number. Choose what was seen: pick says which picks no sheet showed.
-5. **Answer with `afk pick ROLE=ID... --for ENGINE`**: real paths of the files that engine reads and one sheet of the set; swap the odd one out and pick again.
-6. **Copy them in** with `afk get ID... DEST --for ENGINE`; the game's `.afk/assets.tsv` notes what went where.
+(or into a project's `.claude/skills/`). The loop it teaches, from a theme to files in the game, is in the skill.
 
 **Sheets.** Pictures are numbered, with the name under each and the longest side above. One sheet of up to
 36 assets costs about as much as two single pictures, so looking at candidates is cheap. Too many for one
@@ -218,32 +241,7 @@ neither column has not been judged and is listed, so new answers are judged inst
 
 ## Commands
 
-`afk help` is short; `afk help all` has every flag and what each does.
-
-| Command | What it does |
-|---|---|
-| `afk add FOLDER [--game]` | search a folder or `.unitypackage` too |
-| `afk index [--names]` | read what changed |
-| `afk theme "pirate tavern"` | the packs that hold a theme, the packs that go with each, one sheet of their look |
-| `afk find "a, b, c"` | search, a question between commas, by kind, size, pack or look |
-| `afk score GOLD.tsv [--accept]` | a search benchmark: hit@5, recall@10 and MRR against a gold file |
-| `afk like ID` | what looks, sounds or is shaped most like it |
-| `afk show ID...` | everything known, with full paths |
-| `afk pick ROLE=ID...` | the answer: real paths of each and one sheet of the set |
-| `afk packs [WORDS]` / `afk packs PACK` | the packs; what one holds and the packs nearest its look |
-| `afk sheet ID\|"QUESTION"...` | numbered pictures |
-| `afk set [NAME [ROLE=ID...]]` | the sets kept, shown or changed |
-| `afk get ID... DEST` | copy it and what it needs for an engine, with a credit line |
-| `afk get --again [DIR] --for ENGINE` | what the game's `.afk/assets.tsv` says get put in it, again for another engine |
-| `afk migrate PROJECT DEST --to ENGINE` | a whole project for another engine (experimental) |
-| `afk collider ID` | fit simple collision shapes to a model |
-| `afk describe todo\|add\|help` | words from a describer of your choice |
-| `afk reject`, `unreject`, `want`, `log` | per game: what was turned down and wanted |
-| `afk remove`, `sources`, `label` | manage folders, label packs |
-| `afk where` | the index file's path, or the server signed in to |
-| `afk serve`, `token` | answer other machines, agents and browsers; their keys ([above](#the-server-other-machines-agents-and-a-browser)) |
-| `afk login URL`, `logout` | use a server's library from this machine, or stop |
-| `afk mcp` | the MCP tools over standard input and output |
+`afk help` is short; `afk help all` has every command and flag and what each does.
 
 ## Formats it reads
 
@@ -272,7 +270,7 @@ A sheet with no `-o` goes in `afk-sheets` in the temp folder; afk deletes its ow
 |---|---|
 | `src/`, `tests/` | the program and its tests |
 | `web/` | the browser pages: plain HTML, CSS and JavaScript, no build step; `web/test/walk.mjs` walks them in a headless Chrome |
-| `skill/afk` | the skill that teaches an agent to pick assets |
+| `skill/afk` | the skill that teaches an agent to pick assets and hand them out |
 | `nas/` | containers that import new packages and run the server on the library's machine |
 | `AGENTS.md` | the rules for whoever changes afk |
 | `docs/` | [API.md](docs/API.md): the server's routes; [INDEX.md](docs/INDEX.md): how files are grouped and read; [BENCHMARKS.md](docs/BENCHMARKS.md): what was measured |

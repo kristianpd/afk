@@ -443,7 +443,7 @@ fn agents_speak_mcp_over_http_and_standard_input() {
     let rpc = |headers: &[&str], body: &str| sv.ask("POST", "/mcp", headers, body);
     // 2025: initialize, then tools
     let i = rpc(&[&a], r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#);
-    assert!(i.status == 200 && i.text().contains("\"protocolVersion\":\"2025-06-18\"") && i.text().contains("\"instructions\":\"afk finds"), "{}", i.text());
+    assert!(i.status == 200 && i.text().contains("\"protocolVersion\":\"2025-06-18\"") && i.text().contains("\"instructions\":\"afk, the asset fitting kit"), "{}", i.text());
     assert_eq!(rpc(&[&a, "MCP-Protocol-Version: 2025-06-18"], r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).status, 202);
     let v = "MCP-Protocol-Version: 2025-11-25";
     let tl = rpc(&[&a, v], r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).text();

@@ -7,16 +7,14 @@ pub const VERSIONS: [&str; 3] = ["2025-06-18", "2025-11-25", "2026-07-28"];
 const STATELESS: &str = "2026-07-28";
 const LATEST_INIT: &str = "2025-11-25";
 
-pub const INSTRUCTIONS: &str = "afk finds game assets in a library and draws them. The loop: \
-1) theme with the scene's words names the packs that hold it, best first; choose the pack whose look is the scene's. \
-2) packs PACK lists what it holds: the roles of the scene, and more you had not thought of. \
-3) find two or three words a role, split by commas, inside the pack (pack), with near PACK only for roles it lacks; ground, sky and animals beyond it; \
-sounds, animations and UI with kind. Read every sheet: a name shows neither style nor truth. \
-4) Throw out wrong sizes (metres: a tent 2-4 m, a door 2 m high). \
-5) Choose on the picture from 4-6 candidates a role; like ID shows more in the same look. \
-6) pick with roles {ROLE: ID} answers each thing's path and one sheet of the set: swap the odd one out, and fill or say none for what it says is missing. \
-It says which picks no sheet showed you: look at them on its sheet. sets lists and reads the sets people keep. \
-Files are copied with afk get on a machine that has the library or is signed in to it; no tool here hands them out.";
+pub const INSTRUCTIONS: &str = "afk, the asset fitting kit, shows an agent the game assets a library holds so it can choose by size and look, \
+and hands them out to the game's engine. The loop: \
+1) theme with the scene's words names the packs that hold it; choose the pack whose look is the scene's, and packs PACK lists what it holds. \
+2) find two or three words a role, split by commas, inside the pack (pack), with near PACK for roles it lacks. Read every sheet: a name shows neither style nor truth. \
+3) Throw out wrong sizes (metres: a tent 2-4 m, a door 2 m high) and choose on the picture; like ID shows more in the same look. \
+4) pick with roles {ROLE: ID} answers each path and one sheet of the set: swap the odd one out, fill what it says is missing, look at what it says no sheet showed you. sets reads the sets people keep. \
+5) Hand out with afk get ID... DEST --for ENGINE on a machine that has the library or is signed in to it (no tool here does): \
+read what it says was carried over, approximated and left behind; the game's .afk/assets.tsv keeps what it took, and afk get --again --for ENGINE hands it out for another engine.";
 
 /// What runs a tool's command: the server for `/mcp`, this machine or its server for `afk mcp`.
 pub trait Runner {

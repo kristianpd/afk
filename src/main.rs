@@ -1,4 +1,4 @@
-//! afk, the asset finder kit: find game assets across local libraries from the command line.
+//! afk, the asset fitting kit: the game assets you own, seen, fitted and handed out to the engine a game is built in.
 mod art;
 mod collider;
 mod convert;
@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use util::{home, json_str, singular};
 use ctx::Ctx;
 
-const HELP: &str = "afk, the asset finder kit: game assets in the folders you have, by name and by what is measured
+const HELP: &str = "afk, the asset fitting kit: the assets you own, seen and handed out as files your engine loads
 
   afk theme \"pirate tavern\"  start here: which packs hold a theme, what each holds, their look, what goes with them
   afk packs [WORDS]        the packs: what they are about, what is in them; one named in full: what it holds
@@ -54,7 +54,7 @@ const HELP: &str = "afk, the asset finder kit: game assets in the folders you ha
   afk show ID...           everything known, with full paths
   afk like ID              what looks, sounds or is shaped most like it
   afk pick ROLE=ID...      the answer: real paths, and what no sheet showed you
-  afk get ID... DEST       copy it and what it needs, with credit
+  afk get ID... DEST --for godot   files it loads, noted in .afk/assets.tsv
 
 afk help all: the rest
 ";
@@ -78,7 +78,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       a word that names a sort (veh, chr, bld, env, prop, fx... or vehicle, character) at the front of a name counts a little;
       car finds the sedans, pickups and convertibles among vehicles, person the men, women and kids among characters
       (synonyms.txt: SORT: WORDS / KINDS adds more); not shown: what another kind has, unless what was asked is found
-      every command that draws a sheet says sheet: PATH on its first line
+      every command that draws a sheet says sheet: PATH on its first line (pick: on stderr, after what it warns)
       folder, material and picture names and pack labels are searched too, below names: (folder: kitchen),
       (material: rust), (pack: pirate) say a word was only there; models' style tags: flat-coloured detailed vivid muted dark light
       --sheet, -S  also draw the results, numbered, a question to a row (-o FILE.png, else a new file in afk-sheets in the temp folder,
@@ -117,7 +117,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       --for godot --real-size: a model several times off its real thing's size is scaled to it in its import settings
       --mono --rate 22050 --trim --level -18   a WAV made so: one channel, at that rate, silence cut off, at that loudness (LUFS)
       --as png    a TGA as a PNG     --side 1024  a texture no larger than that     --flip-green  a normal map for the other handedness
-      --for godot   made ready for it: its own files as they are, else converted, and what was lost said
+      --for godot   made ready for it: its own files as they are, else converted, and what was lost said; Godot has
+          loaded every scene a package becomes (tools/rebuild), not yet what get writes
       --for godot --collider: a model with no collision shapes of its own gets NAME_body.tscn beside it, holding it and
           a still body of shapes fitted to it: place that one (--fit, --within, --max and --still as below)
       --side 128  sprites cut to what is drawn, at most this long, with sprites.json (borders, what to tint)
@@ -171,7 +172,9 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
   afk login http://HOST:2350   ask that server's library from here (the token on standard input); afk logout, afk where
 
 experimental:
-  afk get ID... DEST --for unity|gltf   made ready for that engine, converted where it must be; never opened in it
+  afk get ID... DEST --for unity|gltf   made ready for that engine, converted where it must be; Unity has loaded a GLB model
+      with its maps, a see-through material, a sprite with borders and a sound (tools/verify-unity-import), not yet FBX,
+      skeletons or clips; glTF has not been opened in an engine
   afk pick|show ... --for unity   the file Unity reads as it is, as with godot
   afk migrate PROJECT|FILE.unitypackage DEST --to godot|unity|gltf   a whole project for another engine; Unity prefabs and scenes become Godot scenes
 ";

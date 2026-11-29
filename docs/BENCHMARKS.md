@@ -1,6 +1,6 @@
 # Benchmarks
 
-The bar is 50 ms for a search at two million assets, common words included ([AGENTS.md](../AGENTS.md), rule 6): under 40 ms on a laptop; a small home server takes about twice as long.
+The aim is 50 ms for a search at two million assets on a laptop ([AGENTS.md](../AGENTS.md), rule 6). It is not yet held for words in more than about one name in fifty, nor for `-p` and `--near`, and there is no bench tool in `tools/` yet, so no number here claims the bar is met. A small home server takes about twice as long as a laptop.
 
 Libraries: a commercial library of about 170 low-poly packs (~100k assets), and a test library of
 18 packs (34k assets).
