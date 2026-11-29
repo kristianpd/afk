@@ -207,7 +207,7 @@ Several describers are kept side by side; `AFK_WORDS=NAME` chooses whose words a
 
 What afk measured of its speed, describers and picking is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-**Rankers.** Results are ranked by BM25 over weighted fields (name, folder, pack, a describer's words; the describer's words stand in for the name where it lacks one), with the question's head noun weighted above the words before it and two of its words side by side in a name counted once more. What has every word still comes first. `AFK_RANK=tuned` brings back the older hand-tuned ranker for one release, to compare the two with `afk score`.
+**Ranker.** Results are ranked by BM25 over weighted fields (name, folder, pack, a describer's words; the describer's words stand in for the name where it lacks one), with the question's head noun weighted above the words before it and two of its words side by side in a name counted once more. What has every word still comes first.
 
 **Search quality.** `afk score GOLD.tsv` runs a gold file through `find` with no model involved: a line is
 `QUERY<TAB>FLAGS<TAB>ID ID...`, the ids being the right answers, judged once by a person or by a model looking at

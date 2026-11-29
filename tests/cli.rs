@@ -2875,9 +2875,9 @@ fn the_bm25_ranker_puts_a_name_before_a_folder_and_a_rare_word_before_a_common_o
     b.put("lib/models/yard-pack/FBX/SM_Prop_Crate_Red_01.fbx", &cube(60.0));
     b.ok(&["add", b.dir.join("lib").to_str().unwrap()]);
     b.ok(&["index"]);
-    let (_, o) = b.with_env(&["find", "barrel", "-n", "3"], &[("AFK_RANK", "bm25")]);
+    let o = b.ok(&["find", "barrel", "-n", "3"]);
     assert!(o.find("SM_Prop_Barrel_01").unwrap() < o.find("SM_Prop_Lid_01").unwrap(), "{o}");
-    let (_, o) = b.with_env(&["find", "red crate", "-n", "3"], &[("AFK_RANK", "bm25")]);
+    let o = b.ok(&["find", "red crate", "-n", "3"]);
     assert!(o.lines().nth(1).unwrap().contains("SM_Prop_Crate_Red_01"), "{o}");
 }
 

@@ -114,8 +114,6 @@ const FIELD: [f32; 7] = [3.0, 2.0, 1.2, 1.5, 1.0, 0.8, 0.6];
 fn fields(bits: u32) -> impl Iterator<Item = usize> {
     [(NAME | HEAD, 0), (SORT, 1), (TAG | PART, 2), (FOLDER, 3), (SKIN, 4), (PACK, 5)].into_iter().filter(move |(b, _)| bits & b != 0).map(|x| x.1)
 }
-/// BM25 unless `AFK_RANK=tuned` asks for the hand-tuned ranker, kept for one release to compare.
-fn bm25_on() -> bool { std::env::var("AFK_RANK").map_or(true, |v| v != "tuned") }
 /// What an index word is to a word of a question: the word itself or a form of it, or only something like it.
 #[derive(Clone, Copy)]
 struct Mean { term: usize, close: f32, like: bool }
@@ -327,7 +325,6 @@ impl Index {
         let music = has(words::MUSIC) || mood && has(words::MUSIC_BY_MOOD);
         if !f.plain && (music || mood && q.iter().any(|w| words::sound_named(w))) { for g in words::MOODS { join(&mut groups, g); } }
         let stings = music && !has(words::STING_WORDS);
-        let bm25 = bm25_on();
         // what the search knows of each row it meets, in the order met; a row's place there, one more, is in `met_at`
         // (0 for a row not met): the rows met lie together, not spread over arrays as long as the index
         // (the lists a search fills are made as long as the index at once: what is not used is never touched, and none
@@ -335,9 +332,9 @@ impl Index {
         let mut met: Vec<Met> = Vec::with_capacity(self.n);
         let mut met_at = vec![0u32; self.n];
         // the mean length of a name, from a sample of rows
-        let avgdl = if bm25 { let k = (self.n / 4096).max(1); let v: Vec<f32> = (0..self.n).step_by(k).map(|r| ((self.row(r as u32).bits >> 8 & 255) as f32).max(1.0)).collect(); v.iter().sum::<f32>() / v.len().max(1) as f32 } else { 1.0 };
+        let avgdl = { let k = (self.n / 4096).max(1); let v: Vec<f32> = (0..self.n).step_by(k).map(|r| ((self.row(r as u32).bits >> 8 & 255) as f32).max(1.0)).collect(); v.iter().sum::<f32>() / v.len().max(1) as f32 };
         // per word of the question, the fields each row has it in: a slot per row (`Met::tf`), so no row is hashed
-        let mut tf: Vec<(u32, [f32; 7])> = Vec::with_capacity(if bm25 { self.n } else { 0 });
+        let mut tf: Vec<(u32, [f32; 7])> = Vec::with_capacity(self.n);
         let tf_of = |tf: &mut Vec<(u32, [f32; 7])>, m: &mut Met, r: u32| -> usize {
             if m.tf == 0 { tf.push((r, [0.0; 7])); m.tf = tf.len() as u32; }
             m.tf as usize - 1
@@ -407,7 +404,9 @@ impl Index {
                     let place = if bits & NAME != 0 { 1.0 } else if bits & SORT != 0 { IN_SORT } else if bits & (TAG | PART) != 0 { 0.65 } else if bits & FOLDER != 0 { IN_FOLDER } else if bits & SKIN != 0 { IN_SKIN } else { IN_PACK };
                     let like = (like && !sort.is_some_and(|s| s.contains(&r))) || bits == PART || part;
                     // a word like it says less than the word itself
-                    if bm25 { let e = tf_of(&mut tf, m, r); let c = close * if like { LIKE_W } else { 1.0 }; for k in fields(bits) { tf[e].1[k] = tf[e].1[k].max(c); } }
+                    let e = tf_of(&mut tf, m, r);
+                    let c = close * if like { LIKE_W } else { 1.0 };
+                    for k in fields(bits) { tf[e].1[k] = tf[e].1[k].max(c); }
                     // the word itself counts before any word like it, wherever either is
                     let v = close * place + if like { 0.0 } else { ITSELF };
                     if close >= 0.6 {
@@ -429,7 +428,8 @@ impl Index {
                     for (k, field) in s.posts(term) {
                         for (r, how) in s.fan(k).filter(|r| (r.0 as usize) < self.n) {
                             let m = meet(&mut met_at, &mut met, r);
-                            if bm25 { let e = tf_of(&mut tf, m, r); tf[e].1[6] = tf[e].1[6].max(close * if like { LIKE_W } else { 1.0 }); }
+                            let e = tf_of(&mut tf, m, r);
+                            tf[e].1[6] = tf[e].1[6].max(close * if like { LIKE_W } else { 1.0 });
                             let v = close * [SAID, KIN, KIN, LOOKS][how as usize & 3] + if like { 0.0 } else { ITSELF };
                             if close >= 0.6 {
                                 // a word found only in what was written of it is said with the field it is in
@@ -447,19 +447,17 @@ impl Index {
                     }
                 }
             }
-            if bm25 {
-                let df = tf.len() as f32;
-                // the query's head noun says what the thing is, the words before it only which one; a word for a kind of asset is seldom in a name
-                let qw = if last && q.len() > 1 { HEAD_W } else { 1.0 } * if words::kind_word(w) && q.len() > 1 { 0.35 } else { 1.0 };
-                let idf = qw * (1.0 + (self.n as f32 - df + 0.5) / (df + 0.5)).ln();
-                for (r, v) in &tf {
-                    let m = &mut met[met_at[*r as usize] as usize - 1];
-                    m.tf = 0;
-                    // what the describer wrote stands in for the name where the name lacks the word, and adds nothing where it has it
-                    let t: f32 = v[1..6].iter().zip(&FIELD[1..6]).map(|(x, w)| x * w).sum::<f32>() + (v[0] * FIELD[0]).max(v[6] * FIELD[6]);
-                    let dl = ((self.row(*r).bits >> 8 & 255) as f32).max(1.0);
-                    m.bm += idf * t * (K1 + 1.0) / (t + K1 * (1.0 - B + B * dl / avgdl));
-                }
+            let df = tf.len() as f32;
+            // the query's head noun says what the thing is, the words before it only which one; a word for a kind of asset is seldom in a name
+            let qw = if last && q.len() > 1 { HEAD_W } else { 1.0 } * if words::kind_word(w) && q.len() > 1 { 0.35 } else { 1.0 };
+            let idf = qw * (1.0 + (self.n as f32 - df + 0.5) / (df + 0.5)).ln();
+            for (r, v) in &tf {
+                let m = &mut met[met_at[*r as usize] as usize - 1];
+                m.tf = 0;
+                // what the describer wrote stands in for the name where the name lacks the word, and adds nothing where it has it
+                let t: f32 = v[1..6].iter().zip(&FIELD[1..6]).map(|(x, w)| x * w).sum::<f32>() + (v[0] * FIELD[0]).max(v[6] * FIELD[6]);
+                let dl = ((self.row(*r).bits >> 8 & 255) as f32).max(1.0);
+                m.bm += idf * t * (K1 + 1.0) / (t + K1 * (1.0 - B + B * dl / avgdl));
             }
             for &r in &touched {
                 let m = &mut met[met_at[r as usize] as usize - 1];
@@ -469,16 +467,14 @@ impl Index {
                 m.now = 0.0;
             }
             // two words of the question side by side in a name ("sandbag wall") say more than each alone
-            if bm25 {
-                if let Some(t) = i.checked_sub(1).and_then(|p| self.exact(&format!("{}{w}", q[p]))) {
-                    let (_, at, n) = self.term(t);
-                    let rows: Vec<u32> = self.list(at, n).filter(|(_, b)| b & NAME != 0).map(|x| x.0).collect();
-                    let df = rows.len() as f32;
-                    let idf = PHRASE_W * (1.0 + (self.n as f32 - df + 0.5) / (df + 0.5)).ln();
-                    for r in rows {
-                        let dl = ((self.row(r).bits >> 8 & 255) as f32).max(1.0);
-                        meet(&mut met_at, &mut met, r).bm += idf * FIELD[0] * (K1 + 1.0) / (FIELD[0] + K1 * (1.0 - B + B * dl / avgdl));
-                    }
+            if let Some(t) = i.checked_sub(1).and_then(|p| self.exact(&format!("{}{w}", q[p]))) {
+                let (_, at, n) = self.term(t);
+                let rows: Vec<u32> = self.list(at, n).filter(|(_, b)| b & NAME != 0).map(|x| x.0).collect();
+                let df = rows.len() as f32;
+                let idf = PHRASE_W * (1.0 + (self.n as f32 - df + 0.5) / (df + 0.5)).ln();
+                for r in rows {
+                    let dl = ((self.row(r).bits >> 8 & 255) as f32).max(1.0);
+                    meet(&mut met_at, &mut met, r).bm += idf * FIELD[0] * (K1 + 1.0) / (FIELD[0] + K1 * (1.0 - B + B * dl / avgdl));
                 }
             }
             means.push(list);
@@ -499,10 +495,10 @@ impl Index {
         // the best row of each design, found by a slot per design (one more than its place in `v`, 0 for none)
         let mut v: Vec<(u32, f32, f32, u32)> = Vec::with_capacity(seen.len());
         let mut at_design = vec![0u32; self.n];
-        let bm_top = if bm25 { seen.iter().map(|r| got(*r).bm).fold(0.0, f32::max).max(1e-6) } else { 1.0 };
+        let bm_top = seen.iter().map(|r| got(*r).bm).fold(0.0, f32::max).max(1e-6);
         for r in seen {
             let s = got(r).total / sum_w;
-            if if bm25 { got(r).bm <= 0.0 } else { s < 0.15 } { continue; }
+            if got(r).bm <= 0.0 { continue; }
             let row = self.row(r);
             if !keep(&row, f, kind) || pack.is_some_and(|p| !p.contains(&r)) || !f.hide.is_empty() && f.hide.contains(&r) || f.with.as_ref().is_some_and(|w| !w.contains(&r)) { continue; }
             let k = row.bits & 15;
@@ -511,8 +507,8 @@ impl Index {
             let long = row.size.iter().copied().fold(0.0, f32::max);
             let card = row.tris > 0 && row.tris <= 16 && long > 0.0 && row.size.iter().any(|x| *x < long * 0.002);
             // BM25 has the length of a name in its own score
-            let text = if bm25 { got(r).bm / bm_top } else { s - 0.006 * (row.bits >> 8 & 255) as f32 };
-            let order = text - if card { 0.15 } else { 0.0 } + if got(r).marks & HEADED != 0 { 0.06 } else { 0.0 } - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } - if row.bits >> 19 & 1 != 0 { 0.3 } else { 0.0 } - if row.bits >> 20 & 1 != 0 && !worn { 0.1 } else { 0.0 } - if row.bits >> 21 & 1 != 0 { if bm25 { NOT_A_PERSON } else { 0.08 } } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
+            let text = got(r).bm / bm_top;
+            let order = text - if card { 0.15 } else { 0.0 } + if got(r).marks & HEADED != 0 { 0.06 } else { 0.0 } - if minor { 0.2 } else { 0.0 } - if row.bits >> 16 & 7 != 0 { 0.03 } else { 0.0 } - if row.bits >> 19 & 1 != 0 { 0.3 } else { 0.0 } - if row.bits >> 20 & 1 != 0 && !worn { 0.1 } else { 0.0 } - if row.bits >> 21 & 1 != 0 { NOT_A_PERSON } else { 0.0 } + if named == Some(k as usize) { 0.4 } else { 0.0 };
             // what has every word comes first, then what has something like each, then what lacks one
             let step = if whole(r) { 0 } else if got(r).held & need == need && got(r).mine & hb == hb { 1 } else if got(r).mine & hb == hb || got(r).held & hb == 0 { 2 } else { 3 } + minor as u32 + if named.is_some_and(|n| n != k as usize) { 4 } else { 0 };
             let d = &mut at_design[row.design as usize];
