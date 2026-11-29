@@ -190,9 +190,18 @@ impl Args {
     fn get(&self, k: &str) -> Option<&str> { self.opts.get(k).map(|s| s.as_str()) }
 }
 
+/// What a panic says on standard error: where it happened, in one line; nothing for a reader that stopped early
+/// (`afk ... | head` closes the pipe, and printing to it fails).
+fn fault(msg: &str, at: Option<(&str, u32)>) -> Option<String> {
+    if msg.contains("Broken pipe") || msg.starts_with("failed printing to std") { return None; }
+    Some(match at { Some((f, l)) => format!("afk: a fault at {f}:{l}: {msg}\n"), None => format!("afk: a fault: {msg}\n") })
+}
+
 fn main() {
-    // a reader that stops early (head) is not an error
-    std::panic::set_hook(Box::new(|_| {}));
+    std::panic::set_hook(Box::new(|p| {
+        let msg = p.payload().downcast_ref::<&str>().copied().or_else(|| p.payload().downcast_ref::<String>().map(|s| s.as_str())).unwrap_or("");
+        if let Some(t) = fault(msg, p.location().map(|l| (l.file(), l.line()))) { use std::io::Write; let _ = std::io::stderr().write_all(t.as_bytes()); }
+    }));
     let mut v: Vec<String> = std::env::args().skip(1).collect();
     let cmd = if v.is_empty() { "help".into() } else { v.remove(0) };
     let mut out = String::new();
@@ -202,11 +211,12 @@ fn main() {
         match &far { Some(rm) if far_cmd(&cmd) => run_far(rm, &cmd, &v, &a, &cx, &mut out), _ => run(&cmd, &a, &cx, &mut out) }
     });
     use std::io::Write;
-    eprint!("{}", cx.err.take());
+    // a closed pipe (afk ... | head) is not an error
+    let _ = std::io::stderr().write_all(cx.err.take().as_bytes());
     let _ = std::io::stdout().write_all(out.as_bytes());
     match r {
         Ok(c) => std::process::exit(c),
-        Err(e) => { eprintln!("afk: {e}"); std::process::exit(2); }
+        Err(e) => { let _ = std::io::stderr().write_all(format!("afk: {e}\n").as_bytes()); std::process::exit(2); }
     }
 }
 
@@ -2106,6 +2116,12 @@ fn credit(a: &Args, dest: &Path, l: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_closed_pipe_is_quiet_and_a_fault_says_where() {
+        assert_eq!(fault("failed printing to stdout: Broken pipe (os error 32)", Some(("src/main.rs", 9))), None);
+        assert_eq!(fault("failed printing to stderr: Broken pipe (os error 32)", None), None);
+        assert_eq!(fault("index out of bounds", Some(("src/facts/fbx.rs", 12))).as_deref(), Some("afk: a fault at src/facts/fbx.rs:12: index out of bounds\n"));
+    }
     #[test]
     fn a_new_sheet_never_takes_a_file_that_is_there() {
         let d = std::env::temp_dir().join(format!("afk-fresh-{}", std::process::id()));
