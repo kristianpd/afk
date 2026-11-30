@@ -45,8 +45,8 @@ pages in a browser. It is in the same `compose.yaml` as the service `serve`, whi
 
 On another machine: `afk login http://ADDRESS:2350`, then the skill works as it does beside the library. The
 container runs as an ordinary user with no capabilities. Its root, the library, the binary, the pages and afk's
-home are read only, and `home/serve/` (tokens, sessions, notes, sets, sheets, pictures and the tiles sheets drew) is its one folder to
-write. It speaks plain HTTP: it is for the home network only, and nothing here makes it reachable from outside.
+home are read only. It writes `home/serve/` (tokens, sessions, notes, sets, sheets, pictures and the tiles sheets drew) and
+`home/words/`, where a describer signed in to it keeps its words. It speaks plain HTTP: it is for the home network only, and nothing here makes it reachable from outside.
 
 ## After a release of afk
 
