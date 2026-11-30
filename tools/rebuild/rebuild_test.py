@@ -84,7 +84,7 @@ write(lib + '/toy-delta/._delta.unitypackage', 'what a Mac leaves beside a file'
 config = write(top + '/config.json', json.dumps({'prefix': 'toy-', 'shared': ['Common'], 'folders': {'anim': 'animation'}, 'lines': {'Licence': 'made up for a test'}}))
 library = tree(lib)
 
-env = {k: v for k, v in os.environ.items() if k not in ('AFK_WORDS', 'AFK_SEEN', 'AFK_HOME', 'GODOT', 'FAKE')}
+env = {k: v for k, v in os.environ.items() if k not in ('AFK_SEEN', 'AFK_HOME', 'GODOT', 'FAKE')}
 env['HOME'] = top + '/user'  # Godot keeps its own things there
 os.makedirs(env['HOME'])
 

@@ -1877,7 +1877,7 @@ fn described_words_are_found_below_names_and_said() {
 }
 
 #[test]
-fn which_describer_is_searched() {
+fn every_describer_is_searched() {
     let b = Box_::new("whose");
     b.library();
     let crate_ = b.id("crate");
@@ -1885,24 +1885,27 @@ fn which_describer_is_searched() {
     // the only one there is
     assert!(b.ok(&["find", "pirate"]).contains(&crate_));
     b.fed(&["describe", "add", "-", "--by", "two"], &format!("{crate_}\twhat: alien pod\n"));
-    // two, and none chosen: neither
-    assert_eq!(b.afk(&["find", "pirate"]).0, 1);
-    assert_eq!(b.afk(&["find", "alien"]).0, 1);
-    let (c, o) = b.with_env(&["find", "pirate"], &[("AFK_WORDS", "one")]);
-    assert!(c == 0 && o.contains("is: what: pirate chest"), "{o}");
-    let two = [("AFK_WORDS", "two")];
-    assert!(b.with_env(&["find", "alien"], &two).1.contains("is: what: alien pod"));
-    assert!(b.with_env(&["show", &crate_], &two).1.contains("is: what: alien pod"));
+    // two: both, said together in name order
+    let (c, o) = b.afk(&["find", "pirate"]);
+    assert!(c == 0 && o.contains("is: what: pirate chest; what: alien pod"), "{o}");
+    assert!(b.ok(&["find", "alien"]).contains(&crate_));
+    assert!(b.ok(&["show", &crate_]).contains("is: what: pirate chest; what: alien pod"));
     assert_eq!(b.afk(&["find", "alien", "--words", "two"]).0, 2, "one way to say it");
-    let (c, o) = b.with_env(&["find", "pirate"], &[("AFK_WORDS", "none")]);
+    // --no-words: nobody's, to compare
+    let (c, o) = b.afk(&["find", "pirate", "--no-words"]);
     assert!(c == 1 && !o.contains("is:"), "{o}");
-    let (c, o) = b.with_env(&["show", &crate_], &[("AFK_WORDS", "none")]);
-    assert!(c == 0 && !o.contains("is:"), "{o}");
-    let (c, o) = b.with_env(&["find", "pirate"], &[("AFK_WORDS", "three")]);
-    assert!(c == 2 && o.contains("no words by three; there are one, two"), "{o}");
+    let o = b.ok(&["score", &gold(&b, &format!("alien pod\t\t{crate_}\n"))]);
+    assert!(o.contains("hit@5 100.0%"), "{o}");
+    let o = b.afk(&["score", &gold(&b, &format!("alien pod\t\t{crate_}\n")), "--no-words"]).1;
+    assert!(o.contains("hit@5 0.0%"), "{o}");
+    // a describer moved out of words/ is searched no more
+    std::fs::rename(b.dir.join("home/words/one.tsv"), b.dir.join("one.tsv")).unwrap();
+    assert_eq!(b.afk(&["find", "pirate"]).0, 1);
+    assert!(b.ok(&["show", &crate_]).contains("is: what: alien pod\n"));
+    std::fs::rename(b.dir.join("one.tsv"), b.dir.join("home/words/one.tsv")).unwrap();
     // a damaged cache is made again
-    for f in ["one", "two"] { std::fs::write(b.dir.join(format!("home/words/.{f}.cache")), b"AFKWRD01 broken").unwrap(); }
-    assert!(b.with_env(&["find", "alien"], &two).1.contains("is: what: alien pod"));
+    for f in ["one", "two", "+all"] { std::fs::write(b.dir.join(format!("home/words/.{f}.cache")), b"AFKWRD01 broken").unwrap(); }
+    assert!(b.ok(&["find", "alien"]).contains("is: what: pirate chest; what: alien pod"));
 }
 
 #[test]
@@ -2588,9 +2591,10 @@ fn a_theme_counts_described_words() {
     themed(&b);
     let crate_ = b.ok(&["find", "crate", "-p", "big-pack"]).lines().nth(1).unwrap()[..8].to_string();
     b.fed(&["describe", "add", "-"], &format!("{crate_}\twhat: cellar shelf; use: prop\n"));
-    let has = |env: &str| under(&b.with_env(&["theme", "cellar", "--no-sheet"], &[("AFK_WORDS", env)]).1, "big-pack")[0].to_string();
-    assert!(has("default").starts_with("has: cellar 4 ("), "{}", has("default"));
-    assert!(has("none").starts_with("has: cellar 3 ("), "{}", has("none"));
+    let has = || under(&b.ok(&["theme", "cellar", "--no-sheet"]), "big-pack")[0].to_string();
+    assert!(has().starts_with("has: cellar 4 ("), "{}", has());
+    std::fs::rename(b.dir.join("home/words/default.tsv"), b.dir.join("default.tsv")).unwrap();
+    assert!(has().starts_with("has: cellar 3 ("), "{}", has());
 }
 #[test]
 fn a_theme_draws_a_row_a_pack() {
@@ -3563,7 +3567,7 @@ fn an_id_holds_when_an_earlier_pack_comes_to_ship_the_same_file() {
     b.ok(&["index"]);
     let new = b.id("anvil");
     assert_ne!(old, new, "the first pack in order names it");
-    let said = |id: &str| b.with_env(&["show", id], &[("AFK_WORDS", "mine")]);
+    let said = |id: &str| b.afk(&["show", id]);
     for again in [false, true] {
         // index.tsv alone keeps the other ids
         if again { b.ok(&["rebuild"]); }
@@ -3571,7 +3575,7 @@ fn an_id_holds_when_an_earlier_pack_comes_to_ship_the_same_file() {
         assert!(c == 0 && o.starts_with(&new) && o.contains("alpha-pack"), "the old id answers: {o}");
         assert!(o.contains("is: what: blacksmith block"), "and what was said under it holds: {o}");
     }
-    assert!(b.with_env(&["find", "blacksmith"], &[("AFK_WORDS", "mine")]).1.contains(&new));
+    assert!(b.ok(&["find", "blacksmith"]).contains(&new));
     let o = b.ok(&["score", &gold(&b, &format!("anvil\t\t{old}\n"))]);
     assert!(o.contains("1 queries: hit@5 100.0%") || o.contains("1 query: hit@5 100.0%"), "a gold answer under the old id: {o}");
     // words under the id it has come before words under one it had, whichever line is first

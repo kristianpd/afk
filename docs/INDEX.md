@@ -16,7 +16,7 @@ index run on that "copy" rewrites the real one.
 | `index.bin` | the word index every search reads | `index`, `rebuild` |
 | `packs.tsv`, `styles.tsv` | each pack's summary and measured style | `index`, `rebuild` |
 | `labels.tsv`, `synonyms.txt` | what the user said: pack words, own synonyms | the user |
-| `words/NAME.tsv` | a describer's lines, **by asset id** | `describe` |
+| `words/NAME.tsv` | a describer's lines, **by asset id**; every file here is searched | `describe` |
 | `seen.tsv` | what searches have shown | `find` |
 | `cache/` | tiles sheets drew and small copies of the pictures models wear, by their files' size and time and afk's own binary; safe to delete (`serve/cache/` for the server) | `sheet`, `find` |
 

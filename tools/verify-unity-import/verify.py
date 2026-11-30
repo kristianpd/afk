@@ -514,7 +514,6 @@ def main():
     library(os.path.join(work, 'lib'))
     unity_pack(os.path.join(work, 'lib'))
     env = dict(os.environ, AFK_HOME=os.path.join(work, 'home'))
-    env.pop('AFK_WORDS', None)
     for cmd in (['add', os.path.join(work, 'lib'), '--name', 'lib'], ['index']):
         r, o = run([afk] + cmd, env, os.path.join(work, 'logs', 'afk-%s.log' % cmd[0]))
         if r != 0:

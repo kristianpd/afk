@@ -39,8 +39,8 @@ Which model, and how (measured on 36 assets, judged blind):
 Example:
   0a1b2c3d\twhat: wooden barrel; also: cask, keg, container; use: prop; style: medieval fantasy; mood: -; look: clean wood, iron bands
 
-NAME is the describer (default: default); several can be kept side by side. find, show, sheet and like search the
-words of the only one there is, or of AFK_WORDS=NAME; AFK_WORDS=none searches none.
+NAME is the describer (default: default); several can be kept side by side, and every one's words are searched
+together. To stop searching a describer's words, move words/NAME.tsv out of afk's home.
 ";
 
 pub fn dir() -> PathBuf { home().join("words") }
@@ -79,18 +79,6 @@ pub fn all() -> Vec<String> {
     }).collect();
     v.sort();
     v
-}
-/// Whose words are searched: `AFK_WORDS`, else the only describer there is; `none`: nobody's.
-pub fn chosen() -> Result<Option<String>, String> {
-    match std::env::var("AFK_WORDS") {
-        Ok(v) if v == "none" => Ok(None),
-        Ok(v) if !v.is_empty() => {
-            check(&v)?;
-            if !file(&v).is_file() { let a = all(); return Err(format!("no words by {v}; there are {}", if a.is_empty() { "none yet: afk describe help".into() } else { a.join(", ") })); }
-            Ok(Some(v))
-        }
-        _ => { let mut a = all(); Ok(if a.len() == 1 { a.pop() } else { None }) }
-    }
 }
 /// An id as afk prints it: eight hex digits.
 pub fn hex(s: &str) -> Option<u32> { if s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()) { u32::from_str_radix(s, 16).ok() } else { None } }
@@ -220,12 +208,36 @@ pub fn open(ix: &Index, name: &str) -> Result<Option<Said>, String> {
     let f = file(name);
     if !f.is_file() { return Ok(None); }
     let (t, i) = (stamp(&f), stamp(&home().join("index.bin")));
-    let want = [t[0], t[1], i[0], i[1]];
-    if let Some(s) = Map::open(&cache_file(name)).ok().and_then(|m| Said::from(Bytes::Map(m), &want)) { return Ok(Some(s)); }
-    let text = String::from_utf8_lossy(&std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?).into_owned();
-    let b = build(ix, &read(&text), &want);
+    made(ix, &cache_file(name), [t[0], t[1], i[0], i[1]], || {
+        Ok(read(&String::from_utf8_lossy(&std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?)))
+    })
+}
+/// Every describer's words, searched together: an asset's are all of them, in the describers' name order.
+/// One describer's are its own cache; several share one, made again when any of their files changes.
+pub fn open_all(ix: &Index) -> Result<Option<Said>, String> {
+    let names = all();
+    if names.len() <= 1 { return names.first().map_or(Ok(None), |n| open(ix, n)); }
+    // what the words files are, in one number: their names, sizes and times
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for n in &names { for x in n.bytes().map(u64::from).chain(stamp(&file(n))) { h = (h ^ x).wrapping_mul(0x100_0000_01b3); } }
+    let i = stamp(&home().join("index.bin"));
+    // a name no describer can have
+    made(ix, &dir().join(".+all.cache"), [names.len() as u64, h, i[0], i[1]], || {
+        let mut joined: BTreeMap<u32, String> = BTreeMap::new();
+        for n in &names {
+            let f = file(n);
+            for (id, w) in read(&String::from_utf8_lossy(&std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?)) {
+                joined.entry(id).and_modify(|t| { t.push_str("; "); t.push_str(&w); }).or_insert(w);
+            }
+        }
+        Ok(joined)
+    })
+}
+fn made(ix: &Index, cache: &std::path::Path, want: [u64; 4], words: impl FnOnce() -> Result<BTreeMap<u32, String>, String>) -> Result<Option<Said>, String> {
+    if let Some(s) = Map::open(cache).ok().and_then(|m| Said::from(Bytes::Map(m), &want)) { return Ok(Some(s)); }
+    let b = build(ix, &words()?, &want);
     // a folder that cannot be written to still gets its answer, made again each time
-    let _ = write_atomic(&cache_file(name), &b);
+    let _ = write_atomic(cache, &b);
     Ok(Said::from(Bytes::Own(b), &want))
 }
 /// Keep one describer's words, a line an id in id order, and make its cache.

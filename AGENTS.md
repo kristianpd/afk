@@ -185,7 +185,7 @@ Other files link to these and do not repeat them.
 
 ### 14. Proof before merge
 
-- `env -u AFK_WORDS cargo test --release` before every commit.
+- `cargo test --release` before every commit.
 - A new test is seen to fail first: break the code, watch it fail, edit the break back.
 - Python that reads library files runs with `python3 -I`.
 

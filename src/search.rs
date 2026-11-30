@@ -13,7 +13,7 @@ pub struct Row { pub size: [f32; 3], pub tris: u32, pub bits: u32, pub design: u
 #[derive(Default)]
 /// `near`: packs whose look comes first, 0 for those named, 1 for the packs that go with them, `SAME` for the other
 /// packs of their style.
-pub struct Filter { pub kind: Option<String>, pub kinds: u32, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>>, pub near: Option<HashMap<String, u8>>,
+pub struct Filter { pub kind: Option<String>, pub kinds: u32, pub size: Option<(f32, f32)>, pub tris: Option<u32>, pub collider: bool, pub in_game: bool, pub pack: Option<HashSet<u32>>, pub plain: bool, pub no_words: bool, pub hide: HashSet<u32>, pub with: Option<HashSet<u32>>, pub near: Option<HashMap<String, u8>>,
     /// What people called things or tagged them with (serve/), a row and its words: found as a name is.
     pub mine: Vec<(u32, Vec<String>)> }
 /// Of the style of the packs asked to come first, but not among those that go with them: after them, unmarked.
@@ -134,7 +134,7 @@ impl Index {
         }
         if w(2) != tsv.bytes().len() { return Err(stale()); }
         let mut ix = Index { n: w(1), tsv, bin, parts, said: None };
-        if let Some(name) = crate::describe::chosen()? { ix.said = crate::describe::open(&ix, &name)?; }
+        ix.said = crate::describe::open_all(&ix)?;
         Ok(ix)
     }
     /// The words its describer wrote for a row, its own or borrowed, and whose.
@@ -357,7 +357,8 @@ impl Index {
         // per word of the question, the index words that only have it inside them
         let mut inners: Vec<HashSet<usize>> = Vec::new();
         let mut need = 0u32;
-        let said = self.said.as_ref();
+        // --no-words: what describers wrote is not searched, for comparing
+        let said = self.said.as_ref().filter(|_| !f.no_words);
         let mut from_said: HashMap<u32, (usize, u32, bool)> = HashMap::new();
         // a pair that names one thing ("guard tower" for guardtower) answers both of its words
         // what has the question's last word (its head noun) in its own name or described words, not only inside a

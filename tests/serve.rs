@@ -24,7 +24,7 @@ impl Lib {
     }
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
-        c.args(args).env("AFK_HOME", self.dir.join("home")).env("TMPDIR", self.dir.join("tmp")).env_remove("AFK_WORDS").current_dir(&self.dir);
+        c.args(args).env("AFK_HOME", self.dir.join("home")).env("TMPDIR", self.dir.join("tmp")).current_dir(&self.dir);
         c
     }
     fn ok(&self, args: &[&str]) -> String {
@@ -352,7 +352,7 @@ fn a_machine_signed_in_to_a_server_asks_it() {
     std::fs::write(far.join("game/project.godot"), "[application]\n").unwrap();
     let afk = |args: &[&str], input: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
-        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(far.join("game"));
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).current_dir(far.join("game"));
         let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         let o = p.wait_with_output().unwrap();
@@ -425,7 +425,7 @@ fn a_machine_signed_in_to_a_server_describes_its_library() {
     std::fs::create_dir_all(far.join("tmp")).unwrap();
     let afk = |args: &[&str], input: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
-        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(&far);
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).current_dir(&far);
         let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         let o = p.wait_with_output().unwrap();
@@ -446,6 +446,10 @@ fn a_machine_signed_in_to_a_server_describes_its_library() {
     // a search on the server sees them at once, and todo no longer asks for them
     let (_, o, e) = afk(&["find", "crate"], "");
     assert!(o.contains("  is: what: wooden supply box; use: prop"), "{o}{e}");
+    // --no-words searches without them there too
+    assert!(afk(&["find", "supply"], "").1.contains(&crate_id));
+    let (c, o, e) = afk(&["find", "supply", "--no-words"], "");
+    assert!(c == 1 && !o.contains("is:") && !o.contains(&crate_id), "{o}{e}");
     assert!(!afk(&["describe", "todo", "--by", "mine"], "").1.contains(&crate_id));
     // a file is read on this machine
     std::fs::write(far.join("w.tsv"), format!("{crate_id}\twhat: old supply box; use: prop\n")).unwrap();
@@ -599,7 +603,7 @@ fn a_get_through_a_server_writes_what_a_get_here_writes() {
     std::fs::create_dir_all(far.join("tmp")).unwrap();
     let afk = |args: &[&str], input: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
-        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(&far);
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).current_dir(&far);
         let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         let o = p.wait_with_output().unwrap();
@@ -667,7 +671,7 @@ fn a_get_through_a_server_writes_what_a_get_here_writes() {
         let game = l.dir.join(format!("games/part-{who}"));
         std::fs::create_dir_all(&game).unwrap();
         std::fs::write(game.join("project.godot"), "[application]\n").unwrap();
-        let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(["get", &ids[0], &ids[2], game.join("assets").to_str().unwrap(), "--for", "godot"]).env("AFK_HOME", home).env_remove("AFK_WORDS").current_dir(&l.dir).output().unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(["get", &ids[0], &ids[2], game.join("assets").to_str().unwrap(), "--for", "godot"]).env("AFK_HOME", home).current_dir(&l.dir).output().unwrap();
         let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
         assert!(o.status.code() == Some(2) && said.contains("not got rifle_shot_far") && said.contains("1 of 2 not got"), "{who}: {said}");
         wrote.push(files(&game));
@@ -685,7 +689,7 @@ fn a_get_through_a_server_into_a_project_root_keeps_the_project() {
     std::fs::create_dir_all(far.join("tmp")).unwrap();
     let afk = |args: &[&str], input: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
-        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(&far);
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).current_dir(&far);
         let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         let o = p.wait_with_output().unwrap();
@@ -715,7 +719,7 @@ fn a_get_through_a_server_into_a_project_root_keeps_the_project() {
     std::fs::create_dir_all(dest.join("Textures")).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(dest.join("Textures"), std::fs::Permissions::from_mode(0o555)).unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(["get", &hero, dest.to_str().unwrap(), "--for", "godot"]).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(&far).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_afk")).args(["get", &hero, dest.to_str().unwrap(), "--for", "godot"]).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).current_dir(&far).output().unwrap();
     std::fs::set_permissions(dest.join("Textures"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
     let m = std::fs::read_to_string(game.join(".afk/assets.tsv")).unwrap_or_default();

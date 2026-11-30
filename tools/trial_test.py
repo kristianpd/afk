@@ -15,7 +15,7 @@ def pack(name, file='rock'):
     os.makedirs('%s/%s/models' % (lib, name), exist_ok=True)
     open('%s/%s/models/%s.obj' % (lib, name, file), 'w').write(obj if file == 'rock' else obj + 'f 2 3 4\n')
 
-env = {k: v for k, v in os.environ.items() if k not in ('AFK_WORDS', 'AFK_SEEN')}
+env = {k: v for k, v in os.environ.items() if k != 'AFK_SEEN'}
 def afk(*a):
     subprocess.run([AFK, *a], env=dict(env, AFK_HOME=real), check=True, capture_output=True)
 

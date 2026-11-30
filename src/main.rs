@@ -83,9 +83,9 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       (material: rust), (pack: pirate) say a word was only there; models' style tags: flat-coloured detailed vivid muted dark light
       --sheet, -S  also draw the results, numbered, a question to a row (-o FILE.png, else a new file in afk-sheets in the temp folder,
                    deleted a day later); the list under the results says which number is which id
-      is: lines    what a describer wrote it is (afk show says all of it); AFK_WORDS=NAME whose words are searched and
-                   said, none for nobody's, else the only describer there is; \"is (like NAME):\" words lent by a described
-                   family member or look-alike in its pack, weaker than its own: check the sheet
+      is: lines    what describers wrote it is, every describer's together (afk show says all of it); \"is (like NAME):\"
+                   words lent by a described family member or look-alike in its pack, weaker than its own: check the sheet
+      --no-words   search without what describers wrote, to compare (also on score)
       --to-scale   with --sheet: models at one size of metre on one ground line, a 1.8 m person in the first
   afk theme \"pirate tavern, damp cellar\"   the packs that hold a theme, best first: each word a pack answers counts, fully
                           when its name or labels have it, less by its things (more of them, and more of the pack, count more),
@@ -107,7 +107,7 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
                           their median triangles and triangles a metre; nearer for label words of one world and for files shared;
                           a pack with under 12 of its own style leans more on its label words)
   afk score GOLD.tsv      a search benchmark: lines QUERY TAB FLAGS TAB ID ID... (the right answers); prints hit@5, recall@10 and MRR a query and in all,
-                          and against GOLD.base.tsv what got better or worse (exit 1 if it fell); --accept keeps this run as the base; -n 20 depth
+                          and against GOLD.base.tsv what got better or worse (exit 1 if it fell); --accept keeps this run as the base; -n 20 depth; --no-words
   afk sheet ID|\"QUESTION\"...   numbered pictures of sprites, textures, materials, models and sounds, and what each is like
       -o FILE.png  where (else new files in afk-sheets in the temp folder, deleted a day later); too many to see at once go on more sheets, each saying its numbers
       -p PACK     everything in a pack (--from N, as its last line says, for the next page)     --variants  every variant of what is found
@@ -188,7 +188,7 @@ impl Args {
     fn parse(v: Vec<String>) -> Result<Args, String> {
         let long = |s: &str| match s { "k" => "kind", "s" => "size", "t" => "tris", "p" => "pack", "n" => "n", "o" => "out", "c" => "collider", "g" => "in-game", "h" => "help", "S" => "sheet", o => o }.to_string();
         let takes = ["kind", "size", "tris", "pack", "n", "as", "why", "note", "name", "fit", "max", "within", "godot", "out", "on", "cell", "from", "side", "credits", "rate", "level", "for", "to", "with", "into", "by", "near", "port", "bind", "web", "can", "save", "set", "host"];
-        let flags = ["collider", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet", "real-size", "again"];
+        let flags = ["collider", "in-game", "all", "plain", "json", "force", "game", "names", "help", "limbs", "still", "variants", "brief", "mono", "trim", "flip-green", "related", "sheet", "paths", "to-scale", "accept", "no-sheet", "real-size", "again", "no-words"];
         let (mut words, mut opts, mut it, mut rest) = (Vec::new(), HashMap::new(), v.into_iter(), false);
         while let Some(a) = it.next() {
             if rest || !a.starts_with('-') || a == "-" { words.push(a); continue; }
@@ -1718,7 +1718,7 @@ fn kinds(a: &Args) -> Result<u32, String> {
     k.split(',').filter(|x| !x.trim().is_empty()).try_fold(0u32, |m, x| { let k = one_kind(x)?; Ok(m | 1 << KINDS.iter().position(|y| *y == k).unwrap_or(0)) })
 }
 fn filter(a: &Args, cx: &Ctx, ix: &Index) -> Result<Filter, String> {
-    let mut f = Filter { kind: kind(a)?, kinds: kinds(a)?, collider: a.on("collider"), in_game: a.on("in-game"), plain: a.on("plain"), pack: in_packs(a, ix)?.map(|x| x.0), near: near(a)?, ..Default::default() };
+    let mut f = Filter { kind: kind(a)?, kinds: kinds(a)?, collider: a.on("collider"), in_game: a.on("in-game"), plain: a.on("plain"), no_words: a.on("no-words"), pack: in_packs(a, ix)?.map(|x| x.0), near: near(a)?, ..Default::default() };
     if let Some(w) = a.get("with") {
         let l = kin::labels(w);
         if l.is_empty() { return Err(format!("--with {w}: broken, parts, states, or one of {}", kin::known())); }
@@ -1827,7 +1827,7 @@ fn find(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
             for (k, h) in r.hits.iter().enumerate() {
                 let mut j = json(&ix.rec(h.rec), Some(h.score), cx);
                 j.pop();
-                if let Some(t) = ix.is(h.rec) { let _ = write!(j, ",\"is\":{}", json_str(t.text)); if let Some(l) = &t.like { let _ = write!(j, ",\"is_like\":{}", json_str(l)); } }
+                if let Some(t) = ix.is(h.rec).filter(|_| !f.no_words) { let _ = write!(j, ",\"is\":{}", json_str(t.text)); if let Some(l) = &t.like { let _ = write!(j, ",\"is_like\":{}", json_str(l)); } }
                 let _ = write!(out, "{}{j},\"lacks\":[{}],\"near\":{{{}}}}}", if k > 0 { "," } else { "" }, l(&h.lacks), h.near.iter().map(|(w, t)| format!("{}:{}", json_str(w), json_str(t))).collect::<Vec<_>>().join(","));
             }
             out.push_str("]}");
@@ -1856,7 +1856,7 @@ fn find(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
             let _ = writeln!(out, "-- {said}");
             for x in v {
                 let _ = writeln!(out, "{}", line(&asked(a, ix.rec(*x)), brief(a)).trim_end());
-                if let Some(t) = ix.is(*x) { let _ = writeln!(out, "  {}: {}", t.head(), t.short()); }
+                if let Some(t) = ix.is(*x).filter(|_| !f.no_words) { let _ = writeln!(out, "  {}: {}", t.head(), t.short()); }
             }
             if !r.hits.is_empty() { out.push_str("-- elsewhere, by name:\n"); }
         }
@@ -1869,7 +1869,7 @@ fn find(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
             for (w, t) in &h.part { let _ = write!(out, "  ({w}: part of {t})"); }
             if !h.lacks.is_empty() { let _ = write!(out, "  (no {})", h.lacks.join(", no ")); }
             if h.sting > 0 { let _ = write!(out, "  (sting, {} s)", ((h.sting + 500) / 1000).max(1)); }
-            let is = ix.is(h.rec);
+            let is = ix.is(h.rec).filter(|_| !f.no_words);
             // the is: line under it says what the words were
             if let (Some(f), None) = (&h.said, &is) { let _ = write!(out, "  ({}: {f})", if h.lent { "borrowed" } else { "described" }); }
             if let (Some((at, w)), None) = (&h.from, &h.said) { let _ = write!(out, "  ({at}: {w})"); }
@@ -2051,7 +2051,8 @@ fn score(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         if !ok { continue; }
         // a question with no right answer gives no hit to count: it is said, not scored
         if right.is_empty() { let _ = writeln!(out, "{q}{}  not scored: no right answer", if flags.is_empty() { String::new() } else { format!(" [{flags}]") }); unscored += 1; continue; }
-        let qa = match Args::parse(split_flags(flags)) { Ok(x) => x, Err(e) => { bad(&e, out); continue; } };
+        let mut qa = match Args::parse(split_flags(flags)) { Ok(x) => x, Err(e) => { bad(&e, out); continue; } };
+        if a.on("no-words") { qa.opts.insert("no-words".into(), String::new()); }
         let found = match ranked(&qa, cx, &ix, q, depth) { Ok(f) => f, Err(e) => { bad(&e, out); continue; } };
         let (h, r, rr, first) = measure(&found, &right);
         let label = if flags.is_empty() { q.to_string() } else { format!("{q} [{flags}]") };

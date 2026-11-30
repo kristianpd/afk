@@ -34,8 +34,8 @@ pub const IN_DEST: &str = " in dest";
 pub const FAILED: &str = ".afk/failed.txt";
 /// The tar entry that holds what `get` said: what was made, approximated and left behind. Not a file for DEST.
 pub const REPORT: &str = ".afk/get.txt";
-const RUN_OPTS: [&str; 28] = ["kind", "size", "tris", "pack", "n", "collider", "in-game", "all", "plain", "json", "sheet", "near", "with", "from", "cell", "variants", "brief",
-    "to-scale", "no-sheet", "for", "paths", "on", "fit", "max", "within", "limbs", "still", "save"];
+const RUN_OPTS: [&str; 29] = ["kind", "size", "tris", "pack", "n", "collider", "in-game", "all", "plain", "json", "sheet", "near", "with", "from", "cell", "variants", "brief",
+    "to-scale", "no-sheet", "for", "paths", "on", "fit", "max", "within", "limbs", "still", "save", "no-words"];
 
 /// A JSON body, declared as one: a page of another site can send a form, never a typed JSON request.
 pub fn body(r: &Request) -> Result<Json, Response> {

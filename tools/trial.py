@@ -110,7 +110,7 @@ def main():
         sys.exit(home + ' is not a home: it has no sources.tsv')
     # a real folder with real files, whatever links lead to the home
     shutil.copytree(home, to, ignore=shutil.ignore_patterns('seen.tsv'))
-    env = {k: v for k, v in os.environ.items() if k not in ('AFK_WORDS', 'AFK_SEEN')}
+    env = {k: v for k, v in os.environ.items() if k != 'AFK_SEEN'}
     run = lambda: subprocess.run([afk, 'index'], env=dict(env, AFK_HOME=to), check=True)
 
     old, old_facts = index(to), facts(to)

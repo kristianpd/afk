@@ -15,7 +15,7 @@ for i, name in enumerate(("crate", "barrel", "lantern", "anvil", "ladder")):
     obj = "".join("v %d %d %d\n" % (j % (i + 2), j * (i + 1), j % (2 * i + 3)) for j in range(40 + 30 * i))
     obj += "".join("f %d %d %d\n" % (j, j + 1, j + 2) for j in range(1, 38 + 30 * i))
     open("%s/models/%s.obj" % (lib, name), "w").write(obj)
-env = {k: v for k, v in os.environ.items() if k not in ("AFK_WORDS", "AFK_SEEN")}
+env = {k: v for k, v in os.environ.items() if k != "AFK_SEEN"}
 env["AFK_HOME"] = home
 
 
@@ -60,7 +60,15 @@ def run(*a):
 
 def words(by):
     """How many assets hold words by this describer."""
-    r = subprocess.run([AFK, "find", "storage"], env=dict(env, AFK_WORDS=by), capture_output=True, text=True)
+    try:
+        return sum(1 for l in open("%s/words/%s.tsv" % (home, by)) if l.strip())
+    except FileNotFoundError:
+        return 0
+
+
+def found():
+    """How many assets a search finds by their words, every describer's together."""
+    r = afk("find", "storage")
     return len(re.findall(r"^\s*[0-9a-f]{8}\s", r.stdout, re.M))
 
 
@@ -86,7 +94,7 @@ try:
     mode["skip"] = None
 
     code, said = run("--model", "m", "--url", url, "--by", "olla")
-    check("a second run does the three left out", code == 0 and "done: 3 described" in said and words("olla") == 5, said)
+    check("a second run does the three left out", code == 0 and "done: 3 described" in said and words("olla") == 5 and found() == 5, said)
 
     del asked[:]
     code, said = run("--model", "m", "--url", url + "/v1", "--max", "3", "-n", "2")
