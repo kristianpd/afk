@@ -160,7 +160,8 @@ also helps.
 
 - Plain HTTP, for a home network. afk has no TLS and no passwords; a caller shows a token.
 - A token is made only on the server's machine, said once, and kept as a hash.
-- No route takes a path, and no answer says where the library or afk's home is on disk.
+- No route takes a path on the server's machine, and no answer says where the library or afk's home is on disk.
+  The names a get sends of files inside the caller's game are checked like any untrusted path.
 - A route's shape changes in `docs/API.md` in the same commit as the code.
 - From the next change to any of them: each operation has one implementation, shared by the command line,
   HTTP, MCP and the web pages, and a surface prints the answer its own way without working it out again. Not so
