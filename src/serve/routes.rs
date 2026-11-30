@@ -23,7 +23,7 @@ pub const SIDES: [usize; 5] = [64, 128, 256, 320, 512];
 /// Past this many pictures the cache is emptied.
 const MOST_PICTURES: usize = 20_000;
 /// What `run` may run, and the options it may be given: none names a file on the server.
-pub const RUNS: [&str; 10] = ["find", "show", "like", "theme", "packs", "sheet", "pick", "collider", "version", "help"];
+pub const RUNS: [&str; 11] = ["find", "show", "like", "theme", "packs", "sheet", "pick", "collider", "describe", "version", "help"];
 /// The options `get` takes here besides `for`: what shapes the files. Where they go, what is overwritten and where
 /// the credits are kept is the caller's (DEST, --force, --credits).
 pub const GET_OPTS: [&str; 15] = ["as", "collider", "real-size", "mono", "rate", "trim", "level", "side", "flip-green", "related", "fit", "within", "max", "still", "limbs"];
@@ -145,6 +145,7 @@ pub fn api(sv: &Server, r: &Request, who: &Who, p: &[&str]) -> Response {
                 if notes::drop_set(&sv.home, name).map_err(|e| Response::error(500, &e))? { Response::empty(204) } else { return Err(Response::error(404, &format!("no set {name}"))) }
             }
             ("POST", ["get"]) => { if let Some(e) = needs(who, "get") { return Err(e); } get(sv, r, who)? }
+            ("POST", ["words", name]) => { if let Some(e) = needs(who, "note") { return Err(e); } words(sv, r, who, name)? }
             ("POST", ["run"]) => { if let Some(e) = needs(who, "look") { return Err(e); } run(sv, r, who)? }
             ("GET", ["tokens"]) => {
                 if let Some(e) = needs(who, "run") { return Err(e); }
@@ -157,7 +158,7 @@ pub fn api(sv: &Server, r: &Request, who: &Who, p: &[&str]) -> Response {
                 if sv.keys.drop(name).map_err(|e| Response::error(500, &e))? { Response::empty(204) } else { return Err(Response::error(404, &format!("no token {name}"))) }
             }
             ("GET", ["status"]) => { if let Some(e) = needs(who, "run") { return Err(e); } status(sv)? }
-            (_, ["me" | "find" | "scene" | "sheet" | "theme" | "packs" | "sets" | "get" | "run" | "tokens" | "status"]) => return Err(Response::error(405, "not with that method")),
+            (_, ["words", _]) | (_, ["me" | "find" | "scene" | "sheet" | "theme" | "packs" | "sets" | "get" | "run" | "tokens" | "status"]) => return Err(Response::error(405, "not with that method")),
             _ => return Err(Response::error(404, "no such route; see docs/API.md")),
         })
     };
@@ -694,7 +695,16 @@ pub fn runnable(argv: &[String]) -> Result<(String, Args), String> {
     let (cmd, rest) = argv.split_first().ok_or("argv: the command and its words")?;
     if !RUNS.contains(&cmd.as_str()) { return Err(format!("{cmd} does not run here; these do: {}", RUNS.join(", "))); }
     let a = Args::parse(rest.to_vec())?;
-    if let Some(k) = a.opts.keys().find(|k| !RUN_OPTS.contains(&k.as_str())) { return Err(format!("--{k} does not run here: it names a file, or changes something")); }
+    // describe runs only what reads: its words come by POST /words/NAME
+    if cmd == "describe" {
+        match a.words.first().map(|s| s.as_str()) {
+            None | Some("todo" | "help") => {}
+            Some("add") => return Err("describe add does not run here: words are sent with POST /api/v1/words/NAME (afk describe add does it)".into()),
+            Some(o) => return Err(format!("no describe {o}: describe todo or help run here")),
+        }
+        if let Some(by) = a.get("by") { crate::describe::check(by)?; }
+    }
+    if let Some(k) = a.opts.keys().find(|k| !RUN_OPTS.contains(&k.as_str()) && !(cmd == "describe" && k.as_str() == "by")) { return Err(format!("--{k} does not run here: it names a file, or changes something")); }
     if let Some(on) = a.get("on") { if !matches!(on, "auto" | "dark" | "mid" | "light" | "check") { return Err("--on: auto, dark, mid, light or check".into()); } }
     if cmd == "collider" && !a.words.iter().all(|w| notes::id_ok(w)) { return Err("collider takes an id here".into()); }
     if a.words.iter().map(|w| w.len()).sum::<usize>() > 4000 || a.words.len() > 100 { return Err("too many words".into()); }
@@ -735,6 +745,18 @@ fn run(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     let rejected: Vec<String> = j.list("rejected").iter().filter_map(|x| x.str().map(String::from)).take(100_000).collect();
     let (code, out, err, sheets) = run_for(sv, who, &argv, rejected)?;
     Ok(ok(format!("{{\"code\":{code},\"out\":{},\"err\":{},\"sheets\":[{}]}}", json_str(&out), json_str(&err), list(&sheets))))
+}
+
+/// `POST /words/NAME`: a describer's words kept as `afk describe add` keeps them, and searched from the next request.
+fn words(sv: &Server, r: &Request, who: &Who, name: &str) -> Result<Response, Response> {
+    crate::describe::check(name).map_err(|e| Response::error(400, &e))?;
+    let j = body(r)?;
+    let t = j.get("words").and_then(|w| w.str()).ok_or_else(|| Response::error(400, "body {\"words\": \"ID\\tWORDS\\n...\"}"))?.to_string();
+    let ix = sv.index().map_err(|e| Response::error(503, &e))?;
+    let cx = ctx(sv, who, ix.clone(), vec![]);
+    let mut out = String::new();
+    let code = crate::describe_add(&ix, name, &t, &mut out).map_err(|e| Response::error(500, &unsaid(&cx, &e)))?;
+    Ok(ok(format!("{{\"code\":{code},\"out\":{}}}", json_str(&unsaid(&cx, &out)))))
 }
 
 fn status(sv: &Server) -> Result<Response, Response> {

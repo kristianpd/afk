@@ -20,7 +20,7 @@ an asset file is run, the library is read only, and the server writes one folder
 - A request is asked for by an address, `localhost`, or a name given with `--host` (`--host nas.local`); any other
   name in `Host` is answered 421, so a page of another site that took a name over reaches nothing.
 - At most 64 connections at once and 16 from one address (a browser holds six and a few opened ahead). A request is refused past 16 KB of headers or 1 MB of
-  body (4 MB for `/get`), and dropped when its headers take more than 10 s, after 30 s of silence, or after 60 s in all.
+  body (4 MB for `/get` and `/words`), and dropped when its headers take more than 10 s, after 30 s of silence, or after 60 s in all.
   A body is sent whole with a `Content-Length` (no chunks) and is one JSON value with
   `Content-Type: application/json`; a form a page of another site could send is refused. One request a
   connection.
@@ -254,6 +254,19 @@ A get that failed part way still answers its tar, of what was written, with `.af
 One `get` runs at a time (429 to another) and sends at most 256 MB. Who receives it treats it as untrusted: nothing
 is written outside the destination and nothing is overwritten without being told to.
 
+## A describer's words
+
+`POST /api/v1/words/NAME` needs `note` and keeps the words of the describer NAME (letters, digits, `-` and `_`,
+not `none`; anything else is 400) as `afk describe add` keeps them on the library's machine: one add a describer
+at a time, a line an asset, the same id again replaced. The body is `{"words": "0a1b2c3d\twhat: wooden barrel; ...\n..."}`,
+the text of the file, up to 4 MB. It answers what the command would have printed and its exit code, 1 when a bad
+line was skipped:
+
+    {"code": 0, "out": "stored 9 by qwen-3b (412 in all)\n"}
+
+A search on the server sees them from the next request. The next things to describe come from `/run` with
+`describe todo`.
+
 ## The command line and agents
 
 `POST /api/v1/run` runs one reading command as the command line would and answers what it printed:
@@ -262,8 +275,9 @@ is written outside the destination and nothing is overwritten without being told
 
     {"code": 0, "out": "# tent: 1 match\n...", "err": "", "sheets": ["/api/v1/sheets/5f0c...png"]}
 
-Only `find`, `show`, `like`, `theme`, `packs`, `sheet`, `pick`, `collider`, `version` and `help` run, and no
-option that names a file on the server (`-o`, `--godot FILE`, `--credits`); `-n` is at most 200. A sheet the command drew is kept ten
+Only `find`, `show`, `like`, `theme`, `packs`, `sheet`, `pick`, `collider`, `describe`, `version` and `help` run, and no
+option that names a file on the server (`-o`, `--godot FILE`, `--credits`); `-n` is at most 200. Of `describe`
+only `todo` and `help` run, and `--by NAME` is taken by it alone; `describe add` is 400, as its words come by `/words`. A sheet the command drew is kept ten
 minutes at the address in `sheets` (needs `look`); `out` keeps its `sheet:` line with that address in place of
 a path, and the command line puts the path of the copy it fetched there.
 `rejected` are ids the caller's game turned down. What a sheet showed is remembered for each key, so `pick`
@@ -282,6 +296,8 @@ owner alone. From then on:
   written over it; `.afk/assets.tsv` goes into the game's manifest. Ids only. `get --again` reads the game's
   manifest here and asks `/get` for each folder.
 - `set` reads and changes the server's sets.
+- `describe todo` goes through `/run` and its sheet is fetched like any other; `describe add FILE.tsv|- --by NAME`
+  reads the file (or standard input) here and sends it to `/words/NAME`.
 - `reject`, `unreject`, `want` and `log` stay with the game's own `.afk` folder.
 - `afk where` says the server and the key's name; `afk logout` forgets them.
 

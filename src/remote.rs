@@ -190,6 +190,15 @@ pub fn run(r: &Remote, argv: &[String], rejected: &[String], sheets: &Path, err:
     Ok(j.get("code").and_then(|c| c.num()).map_or(0, |c| c as i32))
 }
 
+/// `afk describe add FILE.tsv|- --by NAME`: the words read here, kept by the server as a local add keeps them.
+pub fn words(r: &Remote, by: &str, text: &str, out: &mut String) -> Result<i32, String> {
+    let body = format!("{{\"words\":{}}}", json_str(text));
+    if body.len() > crate::serve::http::MOST_WORDS_BODY { return Err(format!("words of {} MB; the server takes at most {} MB at once, so add them in parts", body.len() >> 20, crate::serve::http::MOST_WORDS_BODY >> 20)); }
+    let j = r.json("POST", &format!("/api/v1/words/{by}"), Some(&body))?;
+    out.push_str(j.get("out").and_then(|x| x.str()).unwrap_or(""));
+    Ok(j.get("code").and_then(|c| c.num()).map_or(0, |c| c as i32))
+}
+
 /// What the server calls a thing, for a note of the game's own.
 pub fn name_of(r: &Remote, id: &str) -> Result<String, String> {
     let j = r.json("GET", &format!("/api/v1/things/{id}"), None)?;

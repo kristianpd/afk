@@ -21,6 +21,7 @@ The loop:
      what: <plain noun phrase, the thing as a player would name it>; also: <2-4 other words people search for>; use: <its role: wall piece, floor tile, door, prop, hero weapon, enemy, decoration, effect...>; style: <genre/era: medieval fantasy, pirate, gothic horror, sci-fi...>; mood: <1-2 words, or ->; look: <material and condition: mossy stone, rusty iron, clean wood>
   3. afk describe add FILE.tsv --by NAME   (or - for stdin): stores them; a bad line is said and skipped.
   4. Run todo again, until it says done.
+  On a machine signed in to an afk server (afk login), the same commands describe the server's library.
 
 Rules:
   - Describe what is drawn, not the file name.

@@ -155,6 +155,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
                           and a line each: number TAB id TAB name TAB kind TAB pack TAB what is measured; done when none is left
   afk describe add FILE.tsv|- [--by NAME]   keep a describer's words, a line an asset: id TAB words (the same id again: replaced)
   afk describe help       the format and the loop, to hand to the model that describes
+      signed in to a server (afk login), todo and add work on the server's library: the sheets come here, and add reads
+      its file here and needs a token that may note
 
   afk add FOLDER [--name N] [--game]   search this folder too (--game: a project that uses assets)
       a pack it holds that a folder added before holds too is one pack: its files are further builds of the things there
@@ -266,6 +268,13 @@ fn run_far(rm: &remote::Remote, cmd: &str, raw: &[String], a: &Args, cx: &Ctx, o
             let p = project::note(cx, cmd, id, &name, why, a.get("note").unwrap_or(""), &[])?;
             let _ = writeln!(out, "{cmd}ed {name} in {}", p.display());
             Ok(0)
+        }
+        // words are read here and kept by the server; todo is a run like the others
+        "describe" if a.words.first().is_some_and(|w| w == "add") => {
+            if let Some(k) = a.opts.keys().find(|k| k.as_str() != "by") { return Err(away(k)); }
+            let by = a.get("by").unwrap_or("default");
+            describe::check(by)?;
+            remote::words(rm, by, &add_text(a)?, out)
         }
         _ => {
             let mut argv = vec![cmd.to_string()];
@@ -1536,36 +1545,46 @@ fn describe_cmd(a: &Args, cx: &Ctx, out: &mut String) -> Result<i32, String> {
         "todo" => { describe::check(by)?; todo(a, cx, by, out)?; }
         "add" => {
             describe::check(by)?;
-            let src = a.words.get(1).ok_or("usage: afk describe add FILE.tsv|- --by NAME")?;
-            let t = if src == "-" { let mut b = Vec::new(); std::io::Read::read_to_end(&mut std::io::stdin(), &mut b).map_err(|e| e.to_string())?; b } else { std::fs::read(src).map_err(|e| format!("{src}: {e}"))? };
-            let t = String::from_utf8_lossy(&t);
+            let t = add_text(a)?;
             let ix = cx.index()?;
-            let _held = describe::lock(by)?;
-            let mut all = describe::read(&String::from_utf8_lossy(&std::fs::read(describe::file(by)).unwrap_or_default()));
-            let (mut stored, mut bad) = (0, 0);
-            for (n, l) in t.lines().enumerate() {
-                if l.trim().is_empty() { continue; }
-                let why = match l.split_once('\t') {
-                    None => Err("no tab between the id and the words".to_string()),
-                    Some((id, w)) => match describe::hex(id.trim()) {
-                        None => Err(format!("{}: not an id (eight hex digits)", art::cut(id.trim(), 20))),
-                        Some(x) if ix.by_id(&format!("{x:08x}")).is_empty() => Err(format!("no asset {}", id.trim())),
-                        Some(_) if describe::tidy(w).is_empty() => Err("no words".to_string()),
-                        Some(x) => Ok((now(&ix, x), describe::tidy(w))),
-                    },
-                };
-                match why {
-                    Ok((x, w)) => { all.insert(x, w); stored += 1; }
-                    Err(e) => { bad += 1; if bad <= 10 { let _ = writeln!(out, "line {}: {e}; skipped", n + 1); } }
-                }
-            }
-            if stored > 0 { describe::save(&ix, by, &all)?; }
-            let _ = writeln!(out, "stored {stored} by {by} ({} in all){}", all.len(), if bad > 0 { format!(", {bad} bad lines skipped{}", if bad > 10 { " (the first 10 shown)" } else { "" }) } else { String::new() });
-            if bad > 0 { return Ok(1); }
+            return describe_add(&ix, by, &t, out);
         }
         o => return Err(format!("no describe {o}: describe todo, add or help")),
     }
     Ok(0)
+}
+/// The text `describe add` was given: its file, or standard input for `-`.
+fn add_text(a: &Args) -> Result<String, String> {
+    let src = a.words.get(1).ok_or("usage: afk describe add FILE.tsv|- --by NAME")?;
+    let t = if src == "-" { let mut b = Vec::new(); std::io::Read::read_to_end(&mut std::io::stdin(), &mut b).map_err(|e| e.to_string())?; b } else { std::fs::read(src).map_err(|e| format!("{src}: {e}"))? };
+    Ok(String::from_utf8_lossy(&t).into_owned())
+}
+/// Keeps a describer's words, a line an asset: what `describe add` does here and `POST /words/NAME` on a server.
+/// 0 when every line was kept, 1 when a bad line was skipped.
+pub fn describe_add(ix: &Index, by: &str, t: &str, out: &mut String) -> Result<i32, String> {
+    describe::check(by)?;
+    let _held = describe::lock(by)?;
+    let mut all = describe::read(&String::from_utf8_lossy(&std::fs::read(describe::file(by)).unwrap_or_default()));
+    let (mut stored, mut bad) = (0, 0);
+    for (n, l) in t.lines().enumerate() {
+        if l.trim().is_empty() { continue; }
+        let why = match l.split_once('\t') {
+            None => Err("no tab between the id and the words".to_string()),
+            Some((id, w)) => match describe::hex(id.trim()) {
+                None => Err(format!("{}: not an id (eight hex digits)", art::cut(id.trim(), 20))),
+                Some(x) if ix.by_id(&format!("{x:08x}")).is_empty() => Err(format!("no asset {}", id.trim())),
+                Some(_) if describe::tidy(w).is_empty() => Err("no words".to_string()),
+                Some(x) => Ok((now(ix, x), describe::tidy(w))),
+            },
+        };
+        match why {
+            Ok((x, w)) => { all.insert(x, w); stored += 1; }
+            Err(e) => { bad += 1; if bad <= 10 { let _ = writeln!(out, "line {}: {e}; skipped", n + 1); } }
+        }
+    }
+    if stored > 0 { describe::save(ix, by, &all)?; }
+    let _ = writeln!(out, "stored {stored} by {by} ({} in all){}", all.len(), if bad > 0 { format!(", {bad} bad lines skipped{}", if bad > 10 { " (the first 10 shown)" } else { "" }) } else { String::new() });
+    Ok(if bad > 0 { 1 } else { 0 })
 }
 /// The next assets with no words by `by`, one a design, by pack and name: a sheet of those with a picture, a line each.
 fn todo(a: &Args, cx: &Ctx, by: &str, out: &mut String) -> Result<(), String> {

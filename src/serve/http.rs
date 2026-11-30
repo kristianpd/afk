@@ -10,6 +10,8 @@ pub const MOST_HEAD: usize = 16 * 1024;
 pub const MOST_BODY: usize = 1024 * 1024;
 /// A get says what its DEST holds, so its body may be larger.
 pub const MOST_GET_BODY: usize = 4 * 1024 * 1024;
+/// A describer's words may come many at once, so theirs may be larger too.
+pub const MOST_WORDS_BODY: usize = 4 * 1024 * 1024;
 /// Silence for this long drops the connection, and so does a request whose headers take longer than `HEAD_TIME`
 /// or that takes longer than twice `QUIET` in all: a caller that dribbles holds its place only that long.
 pub const QUIET: Duration = Duration::from_secs(30);
@@ -93,7 +95,8 @@ pub fn read(s: &mut TcpStream) -> Result<Request, Bad> {
         None => 0,
         Some(v) => v.parse::<usize>().ok().filter(|_| v.bytes().all(|b| b.is_ascii_digit())).ok_or_else(|| bad("Content-Length is not a number"))?,
     };
-    if len > if target == "/api/v1/get" { MOST_GET_BODY } else { MOST_BODY } { return Err(Bad::Answer(Response::error(413, if target == "/api/v1/get" { "a body over 4 MB" } else { "a body over 1 MB" }))); }
+    let most = if target == "/api/v1/get" { MOST_GET_BODY } else if target.starts_with("/api/v1/words/") { MOST_WORDS_BODY } else { MOST_BODY };
+    if len > most { return Err(Bad::Answer(Response::error(413, &format!("a body over {} MB", most >> 20)))); }
     let mut body = buf[end + 4..].to_vec();
     if body.len() > len { return Err(bad("more body than Content-Length says")); }
     body.reserve_exact(len - body.len());

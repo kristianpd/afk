@@ -222,7 +222,7 @@ fn routes_answer_as_the_doc_says() {
     let at = r.text().split("/api/v1/sheets/").nth(1).unwrap()[..46].to_string();
     assert!(get(&format!("/api/v1/sheets/{at}")).body.starts_with(b"\x89PNG"), "{at}");
     assert_eq!(get("/api/v1/sheets/..%2findex.bin").status, 404);
-    for argv in ["[\"get\",\"x\",\"/tmp\"]", "[\"index\"]", "[\"add\",\"/\"]", "[\"find\",\"x\",\"-o\",\"/tmp/a\"]", "[\"sheet\",\"x\",\"--on\",\"/etc/passwd\"]", "[\"label\",\"x\"]", "[\"reject\",\"x\"]", "[\"describe\"]"] {
+    for argv in ["[\"get\",\"x\",\"/tmp\"]", "[\"index\"]", "[\"add\",\"/\"]", "[\"find\",\"x\",\"-o\",\"/tmp/a\"]", "[\"sheet\",\"x\",\"--on\",\"/etc/passwd\"]", "[\"label\",\"x\"]", "[\"reject\",\"x\"]", "[\"describe\",\"add\",\"x.tsv\"]"] {
         assert_eq!(run(argv).status, 400, "{argv}: {}", run(argv).text());
     }
     assert_eq!(run("[\"find\",\"crate\",\"-n\",\"18446744073709551615\"]").status, 400, "a count past what the routes allow");
@@ -413,6 +413,54 @@ fn a_machine_signed_in_to_a_server_asks_it() {
     assert!(!afk(&["find", "crate"], "").1.contains(&crate_id));
     assert!(afk(&["logout"], "").1.contains("signed out") && !far.join("home/remote").exists());
     assert!(afk(&["where"], "").1.contains("index.tsv"), "signed out, where says this machine's index");
+}
+
+#[test]
+fn a_machine_signed_in_to_a_server_describes_its_library() {
+    let l = Lib::new("describe");
+    let t = l.token("laptop", "look,note");
+    let look = l.token("viewer", "look");
+    let sv = l.serve(&[]);
+    let far = l.dir.join("far");
+    std::fs::create_dir_all(far.join("tmp")).unwrap();
+    let afk = |args: &[&str], input: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).env_remove("AFK_WORDS").current_dir(&far);
+        let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = p.wait_with_output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    assert_eq!(afk(&["login", &format!("http://{}", sv.at)], &format!("{t}\n")).0, 0);
+    // a search first, so the server holds its index open before any words are kept
+    assert!(!afk(&["find", "crate"], "").1.contains("is:"));
+    // todo is the server's, and its sheet is fetched here
+    let (c, o, e) = afk(&["describe", "todo", "--by", "mine"], "");
+    let sheet = o.lines().next().and_then(|l| l.strip_prefix("sheet: ")).unwrap_or_else(|| panic!("{o}{e}")).to_string();
+    assert!(c == 0 && std::fs::read(&sheet).unwrap().starts_with(b"\x89PNG") && sheet.starts_with(far.join("tmp").to_str().unwrap()), "{o}{e}");
+    let crate_id = o.lines().find(|l| l.contains("SM_Prop_Crate_01")).and_then(|l| l.split('\t').nth(1)).unwrap_or_else(|| panic!("{o}")).to_string();
+    // add reads its words here and the server keeps them, as an add there would
+    let (c, o, e) = afk(&["describe", "add", "-", "--by", "mine"], &format!("{crate_id}\twhat: wooden supply box; use: prop\nnot-an-id\twords\n"));
+    assert!(c == 1 && o.contains("line 2: not-an-id: not an id") && o.contains("stored 1 by mine (1 in all), 1 bad lines skipped"), "{o}{e}");
+    assert!(std::fs::read_to_string(l.dir.join("home/words/mine.tsv")).unwrap().contains("what: wooden supply box") && !far.join("home/words").exists());
+    // a search on the server sees them at once, and todo no longer asks for them
+    let (_, o, e) = afk(&["find", "crate"], "");
+    assert!(o.contains("  is: what: wooden supply box; use: prop"), "{o}{e}");
+    assert!(!afk(&["describe", "todo", "--by", "mine"], "").1.contains(&crate_id));
+    // a file is read on this machine
+    std::fs::write(far.join("w.tsv"), format!("{crate_id}\twhat: old supply box; use: prop\n")).unwrap();
+    let (c, o, _) = afk(&["describe", "add", far.join("w.tsv").to_str().unwrap(), "--by", "mine"], "");
+    assert!(c == 0 && o == "stored 1 by mine (1 in all)\n", "{o}");
+    // keeping words needs note, a describer's name is checked, and add does not run through /run
+    let words = |key: &str, name: &str| sv.ask("POST", &format!("/api/v1/words/{name}"), &[&bearer(key)], &format!(r#"{{"words":"{crate_id}\twhat: box"}}"#));
+    let g = words(&look, "mine");
+    assert!(g.status == 403 && g.text().contains("needs note"), "{}", g.text());
+    assert_eq!(words(&t, "none").status, 400);
+    assert_eq!(words(&t, "a.b").status, 400);
+    let g = sv.ask("POST", "/api/v1/run", &[&bearer(&t)], r#"{"argv":["describe","add","-","--by","mine"]}"#);
+    assert!(g.status == 400 && g.text().contains("/api/v1/words/NAME"), "{}", g.text());
+    assert_eq!(sv.ask("POST", "/api/v1/run", &[&bearer(&t)], r#"{"argv":["find","crate","--by","mine"]}"#).status, 400, "--by is describe's alone");
+    assert!(!std::fs::read_to_string(l.dir.join("home/words/mine.tsv")).unwrap().contains("what: box\n"));
 }
 
 #[test]

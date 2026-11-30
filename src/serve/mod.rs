@@ -31,7 +31,8 @@ pub struct Server {
     /// One writer of notes and sets at a time.
     writing: Mutex<()>,
 }
-type Stamp = (Option<std::time::SystemTime>, u64);
+/// When and how long `index.bin` is, and each describer's words file: a search sees words kept a moment ago.
+type Stamp = (Option<std::time::SystemTime>, u64, Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>);
 
 impl Server {
     pub fn new(home: PathBuf, web: Option<PathBuf>, hosts: Vec<String>) -> Result<Server, String> {
@@ -40,9 +41,13 @@ impl Server {
     }
     fn stamp(&self) -> Stamp {
         let m = std::fs::metadata(self.home.join("index.bin")).ok();
-        (m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len()))
+        let mut words: Vec<_> = std::fs::read_dir(self.home.join("words")).into_iter().flatten().flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tsv"))
+            .map(|e| { let m = e.metadata().ok(); (e.file_name(), m.as_ref().map_or(0, |m| m.len()), m.and_then(|m| m.modified().ok())) }).collect();
+        words.sort();
+        (m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len()), words)
     }
-    /// The index, opened once and opened again when `index.bin` changes.
+    /// The index, opened once and opened again when `index.bin` or a describer's words change.
     pub fn index(&self) -> Result<Arc<Index>, String> {
         let st = self.stamp();
         let mut g = self.ix.lock().unwrap_or_else(|e| e.into_inner());
