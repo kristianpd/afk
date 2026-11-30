@@ -13,7 +13,7 @@ an asset file is run, the library is read only, and the server writes one folder
 ## Rules for every route
 
 - Everything is under `/api/v1`. Answers are JSON in UTF-8 unless a route says a picture, a sound or a tar.
-- An id is 8 hex digits, the same id the command line prints. A route never takes a path.
+- An id is 8 hex digits, the same id the command line prints. A route never takes a path on the server's machine; the names a get sends of files inside the caller's game are checked like any untrusted path.
 - A failure is a status and one plain sentence: `{"error": "no asset a955ac5e"}`. 400 a bad question, 401 no
   key, 403 a key that may not do this (`"needs": "get"` says which ability), 404 nothing of that name,
   405 a route that is not asked that way, 413 a body over the limit, 429 too many at once, 503 no index yet.
