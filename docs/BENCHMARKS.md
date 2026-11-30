@@ -27,6 +27,35 @@ Sheets lose nothing and take about ten times fewer calls (4 calls against 39).
 Sonnet is the sweet spot: Opus is no better for the same cost, and Haiku invents details. These are
 examples of one family's sizes; afk works the same with any model that can read a picture.
 
+**Describing with a model of your own.** 500 assets of the commercial library (the right answers to the find trial's
+questions first, the rest at random) were described by local vision models with `tools/describe/describe.py`,
+sheets of 9, on a laptop (Apple M3 Pro, 36 GB) through Ollama, and by Claude Sonnet for comparison. Each was then
+scored with `afk score` on the same index: hit@5 is how often a right answer is in the first five, recall@10 how
+many of the right answers are in the first ten. Objects are 96 questions for one thing; themes are 34 questions for
+a setting, with many answers not yet judged, so they read low for every row.
+
+| Words | Time an asset | Objects hit@5 | Objects recall@10 | Themes hit@5 | Themes recall@10 |
+|---|---|---|---|---|---|
+| none | | 83.3% | 64.4% | 52.9% | 19.5% |
+| Qwen2.5-VL 3B | 1.2 s | 86.5% | 67.1% | 55.9% | 22.1% |
+| Qwen2.5-VL 7B | 2.6 s | 86.5% | 69.2% | 55.9% | 22.4% |
+| Gemma 3 12B | 3.9 s | 86.5% | 69.3% | 55.9% | 23.0% |
+| Claude Sonnet | | 91.7% | 74.3% | 61.8% | 25.7% |
+
+A local model closes about 40% of the gap between no words and Sonnet's, and a bigger one barely more: the 3B is the
+one to run. Qwen2.5-VL 32B needs 29 GB, spilled onto the processor and took 20 to 100 s an asset, and was stopped.
+One question is 1% of the object score, so rows a point apart are level. Time includes drawing each sheet.
+
+What the prompt taught, each seen in a run before it was changed:
+
+- Given file names, a model copies them (44% of lines); it is given only each tile's pack.
+- Given an example line, it copies it; the examples are things no game library holds (a garden hose, a traffic cone).
+- Given a list of styles, it puts the first on most things ("medieval fantasy" on 70%); it is told to take the
+  style from the pack's name and the picture.
+- `use:` is decided by the size printed on the tile (over 4 m a building, under 0.5 m a small prop), though small
+  models still miss it at times.
+- `also:` asks for one or two places a thing belongs (cellar, tavern, street), which is what theme questions ask.
+
 **Picking.** An agent (Claude Sonnet) was given six broad game ideas and asked to pick a set of assets for each,
 with one of three setups, from a library of 21 packs (about 34,000 assets). The descriptions, also Sonnet's, reached
 about nine models in ten and three interface pieces in four, and no sounds or animations. Graded blind by Claude

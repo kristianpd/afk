@@ -169,7 +169,8 @@ also helps.
 
 ### 12. No spend, nothing sent
 
-afk makes no call to any service but an afk server its user signed in to. No describing or labelling that
+afk makes no call to any service but an afk server its user signed in to. An optional tool in `tools/` may call a
+model, only at an address its user gives, and downloads none; afk does not need it. No describing or labelling that
 costs money is run without the owner's yes, and never over a whole library.
 
 ### 13. One place for each truth

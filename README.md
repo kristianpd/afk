@@ -108,6 +108,20 @@ Measurements cannot say style or mood; a vision model can. afk never calls one: 
 choose (`afk describe help`), and each describer's words are kept apart under its own name and searched just below
 names. Nothing depends on them.
 
+**A model on your own machine.** `tools/describe/describe.py` runs that loop with a vision model you download and
+run yourself: Ollama, or any server with an OpenAI-style API (LM Studio, llama.cpp, vLLM). It sends sheets only to
+the address you give, nine pictures at a time, and stops at 200 assets unless told otherwise.
+
+```
+ollama pull qwen2.5vl:3b
+python3 -I tools/describe/describe.py --model qwen2.5vl:3b -p SOME_PACK
+AFK_WORDS=qwen2_5vl-3b afk find "rusty lantern"
+```
+
+On a laptop the 3B describes about one asset a second. On the find trial its words close about 40% of the gap
+between no words and Claude Sonnet's; a 7B or 12B model did no better
+([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+
 ## Ranking
 
 BM25 over weighted fields. `afk score GOLD.tsv` runs a gold file of questions and right answers through `find` and
@@ -135,7 +149,7 @@ says what got better or worse. What was measured of speed, describers and pickin
 | `skill/afk` | the agent skill |
 | `nas/` | containers that import new packages and run the server |
 | `site/` | the project's web page |
-| `tools/` | `trial.py` (a build tried on a copy of afk's home), `rebuild` (Godot check), `verify-unity-import` (Unity check) |
+| `tools/` | `trial.py` (a build tried on a copy of afk's home), `rebuild` (Godot check), `verify-unity-import` (Unity check), `describe` (a vision model you run yourself, through `afk describe`) |
 | `docs/` | [API.md](docs/API.md), [INDEX.md](docs/INDEX.md), [BENCHMARKS.md](docs/BENCHMARKS.md) |
 | [`AGENTS.md`](AGENTS.md) | the rules afk is built under: generic, read only, files untrusted, two dependencies |
 
@@ -148,6 +162,7 @@ env -u AFK_WORDS cargo test --release
 python3 -I tools/trial_test.py
 python3 -I tools/rebuild/rebuild_test.py
 python3 -I tools/verify-unity-import/verify_test.py
+python3 -I tools/describe/describe_test.py
 ```
 
 With Unity installed and signed in once, `python3 -I tools/verify-unity-import/verify.py --work DIR` runs the Unity
