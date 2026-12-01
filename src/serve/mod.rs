@@ -17,6 +17,8 @@ pub const MOST_AT_ONCE: usize = 64;
 pub const MOST_FROM_ONE: usize = 16;
 /// Gets made and sent at once; past this one is turned away with 429. Each holds its staged files on disk, not in memory.
 pub const MOST_GETS: usize = 8;
+/// What is read and let go of a caller turned away, at most, before its socket closes.
+const MOST_REFUSED_READ: usize = 2 * 1024 * 1024;
 
 /// A place among the gets, given back when dropped: when the get's tar has been sent or its caller has gone.
 pub struct Slot(Arc<AtomicUsize>);
@@ -191,6 +193,8 @@ pub fn run(home: PathBuf, bind: &str, port: u16, web: Option<PathBuf>, hosts: Ve
     println!("afk serve: listening on http://{at}");
     let _ = out;
     let active = Arc::new(AtomicUsize::new(0));
+    // callers being turned away now, each on a short thread of its own; past `MOST_AT_ONCE` one is dropped unanswered
+    let refusing = Arc::new(AtomicUsize::new(0));
     let from: Arc<Mutex<std::collections::HashMap<std::net::IpAddr, usize>>> = Arc::default();
     for s in l.incoming() {
         let Ok(mut s) = s else { continue };
@@ -207,8 +211,20 @@ pub fn run(home: PathBuf, bind: &str, port: u16, web: Option<PathBuf>, hosts: Ve
         }
         let d = Done(active.clone(), from.clone(), ip);
         if full {
-            let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(2)));
-            http::write(&mut s, Response::error(429, "too many at once; try again"));
+            drop(d);
+            // the answer is written, then what the caller sent is read and let go before the socket closes: closed with
+            // its request unread, the caller would see a reset and not the 429 it can ask again after
+            let Some(r) = Slot::take(&refusing, MOST_AT_ONCE) else { continue };
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _r = r;
+                let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+                http::write(&mut s, Response::error(429, "too many at once; try again"));
+                let _ = s.shutdown(std::net::Shutdown::Write);
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+                let mut b = [0u8; 16 * 1024];
+                let mut n = 0;
+                while n < MOST_REFUSED_READ { match std::io::Read::read(&mut s, &mut b) { Ok(0) | Err(_) => break, Ok(k) => n += k } }
+            });
             continue;
         }
         let sv = server.clone();

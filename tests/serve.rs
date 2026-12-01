@@ -782,3 +782,40 @@ fn several_gets_are_sent_at_once_and_a_ninth_waits() {
     for _ in 0..50 { if staged() == 0 { break; } std::thread::sleep(std::time::Duration::from_millis(100)); }
     assert_eq!(staged(), 0);
 }
+
+#[test]
+fn a_caller_turned_away_hears_why_and_a_signed_in_machine_asks_again() {
+    let l = Lib::new("full");
+    let t = l.token("team", "look");
+    let sv = l.serve(&[]);
+    // sixteen connections from this address that say nothing hold every place it has
+    let idle: Vec<TcpStream> = (0..16).map(|_| TcpStream::connect(&sv.at).unwrap()).collect();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    // a seventeenth, with a body the server never needs, is answered 429 whole, not reset
+    let body = format!("{{\"q\":\"{}\"}}", "x".repeat(200_000));
+    for _ in 0..5 {
+        let full = sv.ask("POST", "/api/v1/find", &[&bearer(&t)], &body);
+        assert_eq!(full.status, 429, "{}", full.head);
+        assert!(full.text().contains("try again"), "{}", full.text());
+    }
+    // a machine signed in waits for a place: the idle ones go a moment after it asks
+    let far = l.dir.join("far");
+    std::fs::create_dir_all(far.join("tmp")).unwrap();
+    let afk = |args: &[&str], input: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).current_dir(&far);
+        let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        p
+    };
+    drop(idle);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(afk(&["login", &format!("http://{}", sv.at)], &format!("{t}\n")).wait().unwrap().success());
+    let idle: Vec<TcpStream> = (0..16).map(|_| TcpStream::connect(&sv.at).unwrap()).collect();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let found = afk(&["find", "crate"], "");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    drop(idle);
+    let o = found.wait_with_output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("SM_Prop_Crate_01"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+}

@@ -20,7 +20,8 @@ an asset file is run, the library is read only, and the server writes one folder
   again for about 30 s), 503 no index yet.
 - A request is asked for by an address, `localhost`, or a name given with `--host` (`--host nas.local`); any other
   name in `Host` is answered 421, so a page of another site that took a name over reaches nothing.
-- At most 64 connections at once and 16 from one address (a browser holds six and a few opened ahead). A request is refused past 16 KB of headers or 1 MB of
+- At most 64 connections at once and 16 from one address (a browser holds six and a few opened ahead); one past them is
+  answered 429 whole, its request read and let go first, so the caller hears it rather than a reset. A request is refused past 16 KB of headers or 1 MB of
   body (4 MB for `/get` and `/words`), and dropped when its headers take more than 10 s, after 30 s of silence, or after 60 s in all.
   A body is sent whole with a `Content-Length` (no chunks) and is one JSON value with
   `Content-Type: application/json`; a form a page of another site could send is refused. One request a
