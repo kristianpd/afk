@@ -12,7 +12,8 @@ mood only where a describer wrote them (`is:` lines): you judge those, and pictu
 ## Choose
 
 1. **Theme.** `afk theme "pirate tavern"`: the packs that hold it, best first (`has:`, `no:`, `holds:`, `goes with:`),
-   and a sheet a row a pack (first line `sheet: PATH`: read it). Choose the pack whose look is the scene's.
+   and a sheet a row a pack (first line `sheet: PATH`: read it). Choose the pack whose look is the scene's. A theme
+   with a kind's word (`"spooky music"`, `"space sfx"`, `"fantasy icons"`) is answered with packs of that kind.
 2. **The pack whole.** `afk packs PACK` lists it a folder a line: the scene's roles, and what it holds that you had not
    thought of. One look matters more than any single piece.
 3. **Find every role at once, and look.** Two or three words a role, split by commas, saying what the thing is:

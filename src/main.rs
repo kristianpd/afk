@@ -96,6 +96,8 @@ const REST: &str = "  afk find \"guard tower, sandbag wall\"   search; each part
       also: sounds, UI and animations outside these packs with the words, and the find that lists them
       one sheet, a row a pack: four things with the theme's words, then its look, biggest first across its folders;
       a pack with under 3 things to draw says (nothing to draw)
+      a theme that names a kind is of that kind, said in its first line: \"rock music\" and \"space sfx\" sounds, \"stone
+      texture\" textures, \"fantasy icons\" UI (animation is not: its clips are mostly in models)
       -n 5  packs a theme     -k KIND  count only that kind     --no-sheet  text only     -o FILE.png  --cell
       then: find the things the scene needs inside a look: afk find \"...\" --near PACK --sheet (-p PACK only to stay in it)
   afk like ID|NAME        what looks, sounds or is shaped most like it   (-n, -p and the rest work here)

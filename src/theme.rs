@@ -78,6 +78,18 @@ fn said_counts(counts: &str) -> String {
     counts.split(", ").filter(|c| c.trim().split_once(' ').is_some_and(|(_, k)| SAID.contains(&k))).collect::<Vec<_>>().join(", ")
 }
 
+/// The kind a theme is answered with: `-k`, else one a word of the theme names, as `find` reads it ("rock music" is
+/// sounds, "stone texture" textures). A word that names only the kind (sfx, texture) is dropped from the theme; one that
+/// is also what the sound is (music, ambience) stays. None: the kinds of a scene's look. Animation is not such a word:
+/// "zombie animation" is a body's, and the clips of most packs are in their models.
+fn kind_of(asked: Option<String>, ws: Vec<String>) -> (Option<String>, Vec<String>) {
+    if asked.is_some() { return (asked, ws); }
+    let named = |w: &String| if words::sound_named(w) { Some("sound") } else { words::kind_named(w).filter(|k| *k != "anim") };
+    let Some(k) = ws.iter().find_map(named) else { return (None, ws) };
+    let left: Vec<String> = ws.iter().filter(|w| words::sound_named(w) || named(w).is_none()).cloned().collect();
+    (Some(k.to_string()), if left.is_empty() { ws } else { left })
+}
+
 /// Whether every word of a question is in some pack's name or labels (`find` then says it may be a theme).
 pub fn named_by_packs(ix: &Index, q: &str) -> bool {
     let ws = theme_words(q);
@@ -96,8 +108,7 @@ pub fn run(a: &Args, cx: &crate::ctx::Ctx, out: &mut String) -> Result<i32, Stri
 pub fn run_into(a: &Args, cx: &crate::ctx::Ctx, out: &mut String, got: &mut Option<(Vec<Pack>, Vec<Also>)>) -> Result<i32, String> {
     let ix = cx.index()?;
     let want: usize = a.get("n").map(|s| s.parse().ok().filter(|n| *n > 0).ok_or(format!("-n {s}: a number from 1"))).transpose()?.unwrap_or(5);
-    let kind = crate::kind(a)?;
-    let counted: Vec<&str> = match &kind { Some(k) => KINDS.iter().copied().filter(|x| x == k).collect(), None => LOOK.to_vec() };
+    let asked = crate::kind(a)?;
     let table = crate::pack_table();
     let by_name: HashMap<&str, usize> = table.iter().enumerate().map(|(i, p)| (p[0].as_str(), i)).collect();
     let names: Vec<HashSet<String>> = table.iter().map(pack_words).collect();
@@ -110,7 +121,9 @@ pub fn run_into(a: &Args, cx: &crate::ctx::Ctx, out: &mut String, got: &mut Opti
     let mut any = false;
     for (ti, t) in themes.iter().enumerate() {
         if ti > 0 { out.push('\n'); }
-        let ws: Vec<Word> = theme_words(t).into_iter().map(|w| { let held = ix.held_by(&w, &groups, plain); Word { w, held } }).collect();
+        let (kind, ws) = kind_of(asked.clone(), theme_words(t));
+        let counted: Vec<&str> = match &kind { Some(k) => KINDS.iter().copied().filter(|x| x == k).collect(), None => LOOK.to_vec() };
+        let ws: Vec<Word> = ws.into_iter().map(|w| { let held = ix.held_by(&w, &groups, plain); Word { w, held } }).collect();
         // each pack's designs with each word, of every kind (the kinds not counted go on the also line)
         let mut by_pack: HashMap<usize, Vec<HashMap<u32, (u32, bool, u32)>>> = HashMap::new();
         for (i, w) in ws.iter().enumerate() {
@@ -149,13 +162,16 @@ pub fn run_into(a: &Args, cx: &crate::ctx::Ctx, out: &mut String, got: &mut Opti
         }
         fits.sort_by(|a, b| b.score.total_cmp(&a.score).then(table[a.pack][0].cmp(&table[b.pack][0])));
         if fits.is_empty() {
-            let _ = writeln!(out, "# theme: {t}: no pack holds it; afk find the things a {t} needs");
+            match &kind {
+                Some(k) => { let said = ws.iter().map(|w| w.w.as_str()).collect::<Vec<_>>().join(" "); let _ = writeln!(out, "# theme: {t}: no pack of {k} holds it; afk find \"{said}\" -k {k}"); }
+                None => { let _ = writeln!(out, "# theme: {t}: no pack holds it; afk find the things a {t} needs"); }
+            }
             continue;
         }
         any = true;
         let more = fits.len().saturating_sub(want);
         fits.truncate(want);
-        let _ = writeln!(out, "# theme: {t}: {} pack{}{}", fits.len(), if fits.len() == 1 { "" } else { "s" }, if more > 0 { format!(", {more} more fit (-n {})", want + more.min(5)) } else { String::new() });
+        let _ = writeln!(out, "# theme: {t}: {} pack{}{}{}", fits.len(), if fits.len() == 1 { "" } else { "s" }, match (&asked, &kind) { (None, Some(k)) => format!(" of {k} (-k {k})"), _ => String::new() }, if more > 0 { format!(", {more} more fit (-n {})", want + more.min(5)) } else { String::new() });
         for (rank, f) in fits.iter().enumerate() {
             let p = &table[f.pack];
             let _ = writeln!(out, "{}  {}{}  {}", rank + 1, p[0], if p[2].is_empty() { String::new() } else { format!("  [{}]", p[2]) }, said_counts(&p[1]));
@@ -209,7 +225,7 @@ pub fn run_into(a: &Args, cx: &crate::ctx::Ctx, out: &mut String, got: &mut Opti
             if let Some((_, al)) = got.as_mut() { al.push(Also { kind: KINDS[*k as usize], count: v.iter().sum(), words: said.iter().map(|x| x.1.to_string()).collect() }); }
             let _ = writeln!(out, "also: {} {}  (afk find \"{}\" -k {})", KINDS[*k as usize], said.iter().map(|(n, w)| format!("{n} with {w}")).collect::<Vec<_>>().join(", "), said[0].1, KINDS[*k as usize]);
         }
-        let _ = writeln!(out, "{}", words::SCENE_NEEDS);
+        if kind.is_none() { let _ = writeln!(out, "{}", words::SCENE_NEEDS); }
     }
     if !rows.iter().any(|r| !r.1.is_empty()) { return Ok(if any { 0 } else { 1 }); }
     // the drawing puts where it is above the text

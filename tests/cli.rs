@@ -2586,6 +2586,27 @@ fn a_theme_is_answered_with_packs() {
     assert_eq!((c, o.as_str()), (1, "# theme: zeppelin: no pack holds it; afk find the things a zeppelin needs\n"));
 }
 #[test]
+fn a_theme_that_names_a_kind_is_answered_with_that_kind() {
+    let b = Box_::new("themekind");
+    themed(&b);
+    b.put("lib/sea-pack/Boats/Music_Rock_Stage_01.fbx", &fixture::cube(50.0, 120.0, 100.0, 1.0, true, true));
+    b.put("lib/riff-pack/rock_music_loop.wav", &fixture::wav_bytes(800));
+    b.ok(&["index"]);
+    // music is a sound, so the packs of sound answer it, and a scene's other needs are not said
+    let o = b.ok(&["theme", "rock music", "--no-sheet"]);
+    assert_eq!(ranked(&o), ["riff-pack"], "{o}");
+    assert!(o.starts_with("# theme: rock music: 1 pack of sound (-k sound)\n") && !o.contains("a scene also needs"), "{o}");
+    // a word that only names the kind is not looked for; a miss says the find that would answer it
+    let (c, o) = b.afk(&["theme", "zeppelin sfx", "--no-sheet"]);
+    assert_eq!((c, o.as_str()), (1, "# theme: zeppelin sfx: no pack of sound holds it; afk find \"zeppelin\" -k sound\n"));
+    // an animation is of a body: the look still answers it
+    let o = b.ok(&["theme", "cellar animation", "--no-sheet"]);
+    assert!(o.starts_with("# theme: cellar animation: 3 packs\n"), "{o}");
+    // -k still decides
+    let o = b.ok(&["theme", "rock music", "-k", "model", "--no-sheet"]);
+    assert_eq!(ranked(&o)[0], "sea-pack", "{o}");
+}
+#[test]
 fn a_theme_counts_described_words() {
     let b = Box_::new("themesaid");
     themed(&b);
