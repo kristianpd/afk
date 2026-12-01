@@ -15,6 +15,18 @@ use std::sync::{Arc, Mutex};
 /// Connections answered at once, and from one address; past these one is turned away with 429.
 pub const MOST_AT_ONCE: usize = 64;
 pub const MOST_FROM_ONE: usize = 16;
+/// Gets made and sent at once; past this one is turned away with 429. Each holds its staged files on disk, not in memory.
+pub const MOST_GETS: usize = 8;
+
+/// A place among the gets, given back when dropped: when the get's tar has been sent or its caller has gone.
+pub struct Slot(Arc<AtomicUsize>);
+impl Slot {
+    /// A place among `most`, or None when all are taken.
+    pub fn take(n: &Arc<AtomicUsize>, most: usize) -> Option<Slot> {
+        n.try_update(Ordering::SeqCst, Ordering::SeqCst, |k| (k < most).then_some(k + 1)).ok().map(|_| Slot(n.clone()))
+    }
+}
+impl Drop for Slot { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); } }
 
 pub struct Server {
     pub home: PathBuf,
@@ -25,8 +37,8 @@ pub struct Server {
     /// (DNS rebinding) is refused.
     pub hosts: Vec<String>,
     pub keys: Keys,
-    /// One `get` at a time: it holds the files in memory.
-    pub getting: Mutex<()>,
+    /// How many gets are being made or sent now: at most `MOST_GETS`.
+    pub gets: Arc<AtomicUsize>,
     ix: Mutex<Option<(Stamp, Arc<Index>)>>,
     /// One writer of notes and sets at a time.
     writing: Mutex<()>,
@@ -37,7 +49,7 @@ type Stamp = (Option<std::time::SystemTime>, u64, Vec<(std::ffi::OsString, u64, 
 impl Server {
     pub fn new(home: PathBuf, web: Option<PathBuf>, hosts: Vec<String>) -> Result<Server, String> {
         let dir = keys::folder(&home)?;
-        Ok(Server { keys: Keys::new(dir.clone()), home, dir, web, hosts, getting: Mutex::new(()), ix: Mutex::new(None), writing: Mutex::new(()) })
+        Ok(Server { keys: Keys::new(dir.clone()), home, dir, web, hosts, gets: Arc::default(), ix: Mutex::new(None), writing: Mutex::new(()) })
     }
     fn stamp(&self) -> Stamp {
         let m = std::fs::metadata(self.home.join("index.bin")).ok();
@@ -159,12 +171,12 @@ fn page(root: &Path, path: &str) -> Response {
 pub fn connection(mut s: std::net::TcpStream, answer: &(dyn Fn(&Request) -> Response + Sync)) {
     let r = match http::read(&mut s) {
         Ok(r) => r,
-        Err(http::Bad::Answer(a)) => { http::write(&mut s, &a); return; }
+        Err(http::Bad::Answer(a)) => { http::write(&mut s, a); return; }
         Err(http::Bad::Gone) => return,
     };
     let mut a = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&r))).unwrap_or_else(|_| Response::error(500, "the server failed on this request"));
-    if r.method == "HEAD" { a.body.clear(); }
-    http::write(&mut s, &a);
+    if r.method == "HEAD" { a.body.clear(); a.tail = None; }
+    http::write(&mut s, a);
 }
 
 /// Listens until killed.
@@ -196,7 +208,7 @@ pub fn run(home: PathBuf, bind: &str, port: u16, web: Option<PathBuf>, hosts: Ve
         let d = Done(active.clone(), from.clone(), ip);
         if full {
             let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(2)));
-            http::write(&mut s, &Response::error(429, "too many at once; try again"));
+            http::write(&mut s, Response::error(429, "too many at once; try again"));
             continue;
         }
         let sv = server.clone();

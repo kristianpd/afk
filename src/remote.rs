@@ -52,8 +52,11 @@ impl Answer {
 
 impl Remote {
     fn names(&self) -> (&str, &str) { self.host.split_once('\n').unwrap_or((&self.host, &self.host)) }
-    /// One request on its own connection.
+    /// One request on its own connection, asked again while the server says it has too many at once (429).
     pub fn ask(&self, method: &str, path: &str, body: Option<&str>, wait: Duration) -> Result<Answer, String> {
+        patient(|| self.once(method, path, body, wait), std::thread::sleep)
+    }
+    fn once(&self, method: &str, path: &str, body: Option<&str>, wait: Duration) -> Result<Answer, String> {
         let (host, name) = self.names();
         let addr = (name.trim_start_matches('[').trim_end_matches(']'), self.port);
         let addrs: Vec<_> = std::net::ToSocketAddrs::to_socket_addrs(&addr).map_err(|e| format!("{}: {e}", self.url))?.collect();
@@ -69,6 +72,22 @@ impl Remote {
         let a = self.ask(method, path, body, Duration::from_secs(120))?;
         if a.status != 200 { return Err(format!("{}: {}", self.url, a.said())); }
         Json::whole(&a.body).ok_or_else(|| format!("{}: an answer that is not JSON", self.url))
+    }
+}
+
+/// How long all the waits for a server with too many at once come to, at most.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// `ask` asked again after a 429, waiting 0.2 s and twice as long each time (at most 5 s), until about `PATIENCE`
+/// has passed in waits; then the last answer is given as it is. Nothing is said of a wait.
+fn patient(mut ask: impl FnMut() -> Result<Answer, String>, mut wait: impl FnMut(Duration)) -> Result<Answer, String> {
+    let (mut pause, mut waited) = (Duration::from_millis(200), Duration::ZERO);
+    loop {
+        let a = ask()?;
+        if a.status != 429 || waited >= PATIENCE { return Ok(a); }
+        let p = pause.min(PATIENCE - waited);
+        wait(p);
+        waited += p;
+        pause = (pause * 2).min(Duration::from_secs(5));
     }
 }
 
@@ -356,4 +375,31 @@ pub fn set(r: &Remote, words: &[String], out: &mut String) -> Result<i32, String
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn said(status: u16) -> Result<Answer, String> { Ok(Answer { status, kind: String::new(), body: vec![] }) }
+
+    #[test]
+    fn a_server_with_too_many_at_once_is_asked_again() {
+        // two 429s, then the answer: it comes back with nothing said, after short waits
+        let mut n = 0;
+        let mut waits = vec![];
+        let a = patient(|| { n += 1; said(if n < 3 { 429 } else { 200 }) }, |d| waits.push(d)).unwrap();
+        assert_eq!((a.status, n), (200, 3));
+        assert_eq!(waits, [Duration::from_millis(200), Duration::from_millis(400)]);
+        // one that stays full is given up on after about 30 s of waits, its 429 given as it is
+        let mut waits = vec![];
+        let a = patient(|| said(429), |d| waits.push(d)).unwrap();
+        assert_eq!(a.status, 429);
+        assert_eq!(waits.iter().sum::<Duration>(), PATIENCE);
+        assert!(waits.iter().all(|w| *w <= Duration::from_secs(5)), "{waits:?}");
+        // another status, or no answer at all, is not asked again
+        let mut n = 0;
+        assert_eq!(patient(|| { n += 1; said(400) }, |_| panic!("no wait")).unwrap().status, 400);
+        assert!(patient(|| Err("gone".into()), |_| panic!("no wait")).is_err());
+        assert_eq!(n, 1);
+    }
 }

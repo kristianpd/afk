@@ -7,6 +7,7 @@ use crate::ctx::Ctx;
 use crate::index::Rec;
 use crate::notes::{self, Notes};
 use crate::search::Index;
+use crate::tar::Part;
 use crate::util::{json_str, Json};
 use crate::Args;
 use std::collections::{BTreeMap, HashMap};
@@ -605,11 +606,11 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     if at.len() > 1024 || (!at.is_empty() && at.split('/').any(|c| c.is_empty() || c == "." || c == ".." || c.len() > 255 || c.chars().any(|x| x.is_control() || matches!(x, '\\' | ':')))) || at.split('/').count() > 32 {
         return Err(Response::error(400, "at: DEST's folders from its project's root, split by /"));
     }
-    let _one = sv.getting.try_lock().map_err(|_| Response::error(429, "one get at a time; try again"))?;
+    let slot = super::Slot::take(&sv.gets, super::MOST_GETS).ok_or_else(|| Response::error(429, &format!("too many gets at once (at most {}); try again", super::MOST_GETS)))?;
     let base = sv.dir.join("get").join(crate::util::random_hex(16).map_err(|e| Response::error(500, &e))?);
     struct Gone(PathBuf);
     impl Drop for Gone { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-    let _gone = Gone(base.clone());
+    let gone = Gone(base.clone());
     let dest = if at.is_empty() { base.join("dest") } else { base.join("dest").join(at) };
     std::fs::create_dir_all(&dest).map_err(|e| Response::error(500, &e.to_string()))?;
     let made = match project {
@@ -637,15 +638,17 @@ fn get(sv: &Server, r: &Request, who: &Who) -> Result<Response, Response> {
     packed(&dest, &sent, &mut files, &mut total).map_err(|e| Response::error(413, &e))?;
     // a get that failed part way sends what it wrote, and says what failed
     let failed = match ran { Ok(_) => None, Err(e) if files.is_empty() => return Err(Response::error(400, &unsaid(&cx, &e.replace(&here, "DEST")))), Err(e) => Some(unsaid(&cx, &e.replace(&here, "DEST"))) };
-    if let Some(e) = failed { files.push((FAILED.to_string(), e.into_bytes())); }
-    files.sort();
+    if let Some(e) = failed { files.push((FAILED.to_string(), Part::Bytes(e.into_bytes()))); }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
     // what it said, but for what the caller says itself: the files it unpacks and where the credits and the manifest went
     let said: String = unsaid(&cx, &out.replace(&here, "DEST")).lines()
         .filter(|l| !["copied ", "wrote ", "credit ", "manifest "].iter().any(|p| l.starts_with(p)))
         .map(|l| format!("{l}\n")).collect();
-    if !said.is_empty() { files.insert(0, (REPORT.to_string(), said.into_bytes())); }
-    let t = crate::tar::write(&files).map_err(|e| Response::error(500, &e))?;
-    Ok(Response::bytes("application/x-tar", t))
+    if !said.is_empty() { files.insert(0, (REPORT.to_string(), Part::Bytes(said.into_bytes()))); }
+    // the tar is written as it is sent, each file read from the staged folder, which is removed and the place among the
+    // gets given back once it has gone out (or the caller has)
+    let len = crate::tar::length(&files).map_err(|e| Response::error(500, &e))?;
+    Ok(Response::streamed("application/x-tar", len, Box::new(move |w| { let (_gone, _slot) = (gone, slot); crate::tar::send(&files, w) })))
 }
 /// What the caller's DEST holds, put in this DEST as stand-ins: an empty file for each path in `have`, a note with
 /// its guid for each of `guids`, and the bytes of each of `texts`. A get here is then shaped by them as one there
@@ -675,8 +678,8 @@ fn stage(j: &Json, dest: &Path) -> Result<(), Response> {
     }
     Ok(())
 }
-/// The files of `wrote` under `base`, once each, from `base`.
-fn packed(base: &Path, wrote: &[PathBuf], out: &mut Vec<(String, Vec<u8>)>, total: &mut u64) -> Result<(), String> {
+/// The files of `wrote` under `base`, once each, from `base`, and how long each is: read when sent.
+fn packed(base: &Path, wrote: &[PathBuf], out: &mut Vec<(String, Part)>, total: &mut u64) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for p in wrote {
         let Ok(rel) = p.strip_prefix(base) else { continue };
@@ -685,7 +688,7 @@ fn packed(base: &Path, wrote: &[PathBuf], out: &mut Vec<(String, Vec<u8>)>, tota
         if !m.is_file() || !seen.insert(rel.clone()) { continue; }
         *total += m.len();
         if *total > MOST_TAR { return Err(format!("more than {} MB at once; get fewer", MOST_TAR >> 20)); }
-        out.push((rel, std::fs::read(p).map_err(|e| e.to_string())?));
+        out.push((rel, Part::File(p.clone(), m.len())));
     }
     Ok(())
 }

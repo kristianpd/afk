@@ -16,7 +16,8 @@ an asset file is run, the library is read only, and the server writes one folder
 - An id is 8 hex digits, the same id the command line prints. A route never takes a path on the server's machine; the names a get sends of files inside the caller's game are checked like any untrusted path.
 - A failure is a status and one plain sentence: `{"error": "no asset a955ac5e"}`. 400 a bad question, 401 no
   key, 403 a key that may not do this (`"needs": "get"` says which ability), 404 nothing of that name,
-  405 a route that is not asked that way, 413 a body over the limit, 429 too many at once, 503 no index yet.
+  405 a route that is not asked that way, 413 a body over the limit, 429 too many at once (the command line asks
+  again for about 30 s), 503 no index yet.
 - A request is asked for by an address, `localhost`, or a name given with `--host` (`--host nas.local`); any other
   name in `Host` is answered 421, so a page of another site that took a name over reaches nothing.
 - At most 64 connections at once and 16 from one address (a browser holds six and a few opened ahead). A request is refused past 16 KB of headers or 1 MB of
@@ -251,8 +252,11 @@ to the caller, who knows where they went. A get that said nothing has no
 A get that failed part way still answers its tar, of what was written, with `.afk/failed.txt` saying what failed
 (the command line says it and exits 2 once the rest is in place). One that wrote nothing is 400.
 
-One `get` runs at a time (429 to another) and sends at most 256 MB. Who receives it treats it as untrusted: nothing
-is written outside the destination and nothing is overwritten without being told to.
+Up to 8 gets are made and sent at once; a ninth is 429 ("too many gets at once") until one has been sent. Each sends
+at most 256 MB, written to the caller as it goes from the files the get wrote, with its exact `Content-Length` said
+first: a tar cut short means the get failed. The command line signed in to a server asks again after a 429, waiting
+0.2 s and twice as long each time, for about 30 s in all, before it says the error. Who receives it treats it as
+untrusted: nothing is written outside the destination and nothing is overwritten without being told to.
 
 ## A describer's words
 

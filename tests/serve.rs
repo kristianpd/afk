@@ -726,3 +726,59 @@ fn a_get_through_a_server_into_a_project_root_keeps_the_project() {
     assert!(o.status.code() == Some(2) && said.contains("wrote ") && said.contains("Hero.fbx") && m.contains(&format!("{hero}\tmodel\tHero")) && !m.contains("hero/Textures/Skin.png"), "{said}{m}");
     assert!(std::fs::read_to_string(dest.join("CREDITS.md")).unwrap_or_default().contains("- Hero from hero-pack"), "{said}");
 }
+
+#[test]
+fn several_gets_are_sent_at_once_and_a_ninth_waits() {
+    let l = Lib::new("many");
+    // a sound too large to sit in a socket's buffers: a caller that does not read holds its get open
+    let big = l.dir.join("lib/audio/noise-pack/engine_hum_long.wav");
+    std::fs::write(&big, fixture::wav_bytes(3_000_000)).unwrap();
+    l.ok(&["index"]);
+    let t = l.token("team", "look,get");
+    let sv = l.serve(&[]);
+    let hum = l.id("engine hum");
+    let crate_ = l.id("crate");
+    let req = |id: &str| { let b = format!("{{\"ids\":[\"{id}\"]}}"); format!("POST /api/v1/get HTTP/1.1\r\nHost: {}\r\n{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", sv.at, bearer(&t), b.len()) };
+    // eight at once: each is answered, its tar coming as the caller reads it
+    let held: Vec<TcpStream> = (0..8).map(|_| {
+        let mut s = TcpStream::connect(&sv.at).unwrap();
+        s.write_all(req(&hum).as_bytes()).unwrap();
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") { assert_eq!(s.read(&mut b).unwrap(), 1, "{}", String::from_utf8_lossy(&head)); head.push(b[0]); }
+        let head = String::from_utf8_lossy(&head).into_owned();
+        assert!(head.starts_with("HTTP/1.1 200") && head.contains("application/x-tar"), "{head}");
+        s
+    }).collect();
+    // a ninth is turned away while they are sent
+    let ninth = sv.ask("POST", "/api/v1/get", &[&bearer(&t)], &format!("{{\"ids\":[\"{crate_}\"]}}"));
+    assert!(ninth.status == 429 && ninth.text().contains("too many gets at once"), "{} {}", ninth.status, ninth.text());
+    // a machine signed in waits for a place: one is let go a moment after it asks
+    let far = l.dir.join("far");
+    std::fs::create_dir_all(far.join("tmp")).unwrap();
+    std::fs::create_dir_all(far.join("game")).unwrap();
+    let afk = |args: &[&str], input: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_afk"));
+        c.args(args).env("AFK_HOME", far.join("home")).env("TMPDIR", far.join("tmp")).current_dir(far.join("game"));
+        let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        p
+    };
+    assert!(afk(&["login", &format!("http://{}", sv.at)], &format!("{t}\n")).wait().unwrap().success());
+    let got = afk(&["get", &crate_, "out"], "");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    drop(held);
+    let o = got.wait_with_output().unwrap();
+    assert!(o.status.success() && far.join("game/out/SM_Prop_Crate_01.fbx").is_file(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("429"), "a wait that ends well says nothing");
+    // one read whole is the file, and every staged folder is gone once its tar has been sent or its caller has left
+    let whole = sv.ask("POST", "/api/v1/get", &[&bearer(&t)], &format!("{{\"ids\":[\"{hum}\"]}}"));
+    assert_eq!(whole.status, 200, "{}", whole.text());
+    let len: usize = whole.head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").map(|v| v.parse().unwrap())).unwrap();
+    assert_eq!(whole.body.len(), len);
+    let size = std::fs::metadata(&big).unwrap().len() as usize;
+    assert!(whole.body.windows(4).position(|w| w == b"RIFF").is_some_and(|i| whole.body[i..i + size] == std::fs::read(&big).unwrap()[..]));
+    let staged = || std::fs::read_dir(l.dir.join("home/serve/get")).map(|d| d.count()).unwrap_or(0);
+    for _ in 0..50 { if staged() == 0 { break; } std::thread::sleep(std::time::Duration::from_millis(100)); }
+    assert_eq!(staged(), 0);
+}

@@ -56,7 +56,8 @@ fn split(path: &str) -> Result<(&str, &str), String> {
     Err(format!("path too long for tar: {:?}", path))
 }
 
-/// Makes a tar of these files: relative `/` paths and their bytes.
+/// Makes a tar of these files: relative `/` paths and their bytes. What `send` streams is checked against it.
+#[cfg(test)]
 pub fn write(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     for (path, data) in entries {
@@ -71,6 +72,64 @@ pub fn write(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     }
     out.resize(out.len() + 2 * BLOCK, 0);
     Ok(out)
+}
+
+/// What one file of a streamed tar holds: bytes at hand, or a file on disk of this many bytes.
+pub enum Part {
+    Bytes(Vec<u8>),
+    File(PathBuf, u64),
+}
+impl Part {
+    fn len(&self) -> u64 {
+        match self { Part::Bytes(b) => b.len() as u64, Part::File(_, n) => *n }
+    }
+}
+
+/// How long the tar of these files is, every name checked as `write` checks it: known before a byte is sent.
+pub fn length(entries: &[(String, Part)]) -> Result<u64, String> {
+    let mut n = 2 * BLOCK as u64;
+    for (path, data) in entries {
+        clean(path)?;
+        split(path)?;
+        if data.len() > 0o77777777777 {
+            return Err(format!("file too big for tar: {:?}", path));
+        }
+        n += BLOCK as u64 + data.len().div_ceil(BLOCK as u64) * BLOCK as u64;
+    }
+    Ok(n)
+}
+
+/// Writes the tar of these files to `w` as `write` makes it, a file's bytes read from disk a piece at a time: what is
+/// held at once is one piece, whatever the size. Check the names with `length` first. A file that is shorter now
+/// than it was said to be is an error, and one that is longer is cut at its size, so the length said holds.
+pub fn send(entries: &[(String, Part)], w: &mut dyn std::io::Write) -> std::io::Result<()> {
+    use std::io::Read;
+    let bad = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, e);
+    let mut buf = vec![0u8; 64 * 1024];
+    for (path, data) in entries {
+        let (prefix, name) = split(path).map_err(bad)?;
+        let size = data.len();
+        w.write_all(&header(name, prefix, size, b'0'))?;
+        match data {
+            Part::Bytes(b) => w.write_all(b)?,
+            Part::File(p, n) => {
+                let mut f = std::fs::File::open(p)?.take(*n);
+                let mut sent = 0u64;
+                loop {
+                    let k = f.read(&mut buf)?;
+                    if k == 0 { break; }
+                    w.write_all(&buf[..k])?;
+                    sent += k as u64;
+                }
+                if sent != *n {
+                    return Err(bad(format!("{path}: shorter than it was")));
+                }
+            }
+        }
+        let pad = (BLOCK - (size % BLOCK as u64) as usize) % BLOCK;
+        w.write_all(&[0u8; BLOCK][..pad])?;
+    }
+    w.write_all(&[0u8; 2 * BLOCK])
 }
 
 /// A text field up to its first NUL.
@@ -308,5 +367,35 @@ mod tests {
         assert!(!d.join("fine").exists());
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&away).unwrap();
+    }
+
+    #[test]
+    fn a_streamed_tar_is_the_tar_write_makes() {
+        let d = fresh("stream");
+        let long = format!("{}/{}/f.bin", "a".repeat(60), "b".repeat(60));
+        let es: Vec<(String, Vec<u8>)> = vec![
+            (".afk/report.txt".to_string(), b"said\n".to_vec()),
+            ("one.txt".to_string(), b"hello".to_vec()),
+            ("dir/sub/two.bin".to_string(), (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect()),
+            (long, vec![9u8; 512]),
+            ("empty".to_string(), vec![]),
+        ];
+        // the first from memory, the rest from disk
+        let parts: Vec<(String, Part)> = es.iter().enumerate().map(|(i, (n, b))| {
+            if i == 0 { return (n.clone(), Part::Bytes(b.clone())); }
+            let p = d.join(format!("f{i}"));
+            fs::write(&p, b).unwrap();
+            (n.clone(), Part::File(p, b.len() as u64))
+        }).collect();
+        let want = write(&es).unwrap();
+        let mut got = Vec::new();
+        send(&parts, &mut got).unwrap();
+        assert_eq!(length(&parts).unwrap(), want.len() as u64);
+        assert!(got == want, "{} bytes streamed, {} written", got.len(), want.len());
+        // a file shorter than it was said to be stops it; a bad name is refused before a byte is sent
+        let short = vec![("x".to_string(), Part::File(d.join("f1"), 6))];
+        assert!(send(&short, &mut Vec::new()).is_err());
+        assert!(length(&[("../x".to_string(), Part::Bytes(vec![]))]).is_err());
+        fs::remove_dir_all(&d).unwrap();
     }
 }

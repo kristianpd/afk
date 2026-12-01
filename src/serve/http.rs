@@ -36,13 +36,18 @@ impl Request {
     pub fn q(&self, k: &str) -> Option<&str> { self.query.get(k).map(|s| s.as_str()) }
 }
 
-pub struct Response { pub status: u16, pub kind: &'static str, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
+pub struct Response { pub status: u16, pub kind: &'static str, pub headers: Vec<(String, String)>, pub body: Vec<u8>, pub tail: Option<Tail> }
+/// A body written as it is sent, not held: its length, known before, and what writes exactly that many bytes. What it
+/// owns (a folder to remove, a place among the gets) is let go once it has been sent or the caller has gone.
+pub struct Tail { pub len: u64, pub send: Box<dyn FnOnce(&mut dyn Write) -> std::io::Result<()>> }
 impl Response {
-    pub fn json(status: u16, body: String) -> Response { Response { status, kind: "application/json; charset=utf-8", headers: vec![], body: body.into_bytes() } }
+    pub fn json(status: u16, body: String) -> Response { Response { status, kind: "application/json; charset=utf-8", headers: vec![], body: body.into_bytes(), tail: None } }
     /// A failure: a status and one plain sentence.
     pub fn error(status: u16, said: &str) -> Response { Response::json(status, format!("{{\"error\":{}}}\n", crate::util::json_str(said))) }
-    pub fn empty(status: u16) -> Response { Response { status, kind: "", headers: vec![], body: vec![] } }
-    pub fn bytes(kind: &'static str, body: Vec<u8>) -> Response { Response { status: 200, kind, headers: vec![], body } }
+    pub fn empty(status: u16) -> Response { Response { status, kind: "", headers: vec![], body: vec![], tail: None } }
+    pub fn bytes(kind: &'static str, body: Vec<u8>) -> Response { Response { status: 200, kind, headers: vec![], body, tail: None } }
+    /// A body of `len` bytes written by `send` as it goes out.
+    pub fn streamed(kind: &'static str, len: u64, send: Box<dyn FnOnce(&mut dyn Write) -> std::io::Result<()>>) -> Response { Response { status: 200, kind, headers: vec![], body: vec![], tail: Some(Tail { len, send }) } }
     pub fn with(mut self, k: &str, v: &str) -> Response { self.headers.push((k.into(), v.into())); self }
 }
 
@@ -136,9 +141,21 @@ pub fn decode(s: &str, plus: bool) -> Option<String> {
     String::from_utf8(o).ok().filter(|s| !s.contains('\0'))
 }
 
+/// A socket written within a deadline: each write may wait no longer than what is left of it, and at most `QUIET`.
+struct Paced<'a> { s: &'a mut TcpStream, start: Instant, most: Duration }
+impl Write for Paced<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let Some(l) = self.most.checked_sub(self.start.elapsed()).filter(|l| !l.is_zero()) else { return Err(std::io::ErrorKind::TimedOut.into()) };
+        let _ = self.s.set_write_timeout(Some(l.min(QUIET)));
+        self.s.write(&b[..b.len().min(64 * 1024)])
+    }
+    fn flush(&mut self) -> std::io::Result<()> { self.s.flush() }
+}
+
 /// Writes the answer and closes. What is sent with every answer keeps a browser from guessing or framing it.
-pub fn write(s: &mut TcpStream, r: &Response) {
-    let mut h = format!("HTTP/1.1 {} {}\r\nConnection: close\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n", r.status, reason(r.status), r.body.len());
+pub fn write(s: &mut TcpStream, r: Response) {
+    let len = r.tail.as_ref().map_or(r.body.len() as u64, |t| t.len);
+    let mut h = format!("HTTP/1.1 {} {}\r\nConnection: close\r\nContent-Length: {len}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n", r.status, reason(r.status));
     if !r.kind.is_empty() { h.push_str(&format!("Content-Type: {}\r\n", r.kind)); }
     if !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cache-control")) { h.push_str("Cache-Control: no-store\r\n"); }
     for (k, v) in &r.headers {
@@ -149,15 +166,12 @@ pub fn write(s: &mut TcpStream, r: &Response) {
     h.push_str("\r\n");
     // a caller that reads slowly has the answer for as long as it would take at 64 KB a second, and a minute more
     let start = Instant::now();
-    let most = Duration::from_secs(60 + r.body.len() as u64 / 65536);
-    let _ = s.set_write_timeout(Some(QUIET));
-    if s.write_all(h.as_bytes()).is_err() { return; }
-    for c in r.body.chunks(64 * 1024) {
-        let Some(l) = most.checked_sub(start.elapsed()).filter(|l| !l.is_zero()) else { return };
-        let _ = s.set_write_timeout(Some(l.min(QUIET)));
-        if s.write_all(c).is_err() { return; }
-    }
-    let _ = s.flush();
+    let most = Duration::from_secs(60 + len / 65536);
+    let mut w = Paced { s, start, most };
+    if w.write_all(h.as_bytes()).is_err() || w.write_all(&r.body).is_err() { return; }
+    // a body that cannot be sent whole is cut off: the caller sees fewer bytes than the length said
+    if let Some(t) = r.tail { if (t.send)(&mut w).is_err() { return; } }
+    let _ = w.flush();
 }
 
 #[cfg(test)]
