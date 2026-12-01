@@ -296,13 +296,16 @@ pub fn measure(p: &Pcm) -> Option<Sound> {
     }
     Some(s)
 }
+/// Every word `Sound::tags` may say: how a sound sounds, as measured, not what it is.
+pub const MEASURED: [&str; 24] = ["silent", "mono", "stereo", "wide", "short", "long", "loop", "quiet", "loud", "clipped", "deep", "muffled",
+    "bright", "rumbling", "tonal", "noisy", "punchy", "swelling", "ringing", "steady", "rapid", "repeated", "rising", "falling"];
 impl Sound {
     /// One word for each thing that stands out; a sound in the middle of a scale has no word for it.
     pub fn tags(&self) -> Vec<&'static str> {
         if self.peak <= -80.0 { return vec!["silent"]; }
         let mut t = Vec::new();
         let body = self.seconds - self.lead - self.tail;
-        let mut put = |on: bool, w: &'static str| if on { t.push(w) };
+        let mut put = |on: bool, w: &'static str| { debug_assert!(MEASURED.contains(&w), "{w} is not in MEASURED"); if on { t.push(w) } };
         put(self.channels == 1, "mono");
         put(self.wide.is_some_and(|w| w < 1e-4), "mono");
         put(self.wide.is_some_and(|w| w >= 1e-4), "stereo");

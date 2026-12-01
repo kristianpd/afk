@@ -677,7 +677,9 @@ impl Index {
     /// What has one word of a theme, through the same forms and groups as `find`: the index words it can mean (for
     /// matching pack names and labels), and the rows that have it themselves, in a name, part, folder or material or
     /// in what a describer wrote of them or their design, each with whether it is in its name.
-    pub fn held_by(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Held {
+    pub fn held_by(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool) -> Held { self.held_with(w, groups, plain, false) }
+    /// The same, and with `tags` the rows whose own keywords have it too (`hockey` on a skate's scrape), not a measured word.
+    pub fn held_with(&self, w: &str, groups: &HashMap<String, Vec<String>>, plain: bool, tags: bool) -> Held {
         let mut h = Held::default();
         let (means, inner) = self.meanings_in(w, groups, plain);
         let inside = Inside::new(w);
@@ -687,9 +689,11 @@ impl Index {
             // a word of three letters starts too many others to stand for them (lab, label)
             if w.len() < 4 && t.len() > w.len() && t.starts_with(w.as_bytes()) { continue; }
             h.words.push(String::from_utf8_lossy(t).into_owned());
+            // a tag counts only as a file's own keyword: how a sound measured (loop, deep) is not what it is
+            let tag = if tags && !crate::facts::sound::MEASURED.iter().any(|x| x.as_bytes() == t) { TAG } else { 0 };
             for (r, bits) in self.list(at, n) {
                 let bits = if part && bits & NAME != 0 && !inside.has(self.name_bytes(r)) { bits & !(NAME | HEAD) } else { bits };
-                if bits & (NAME | PART | FOLDER | SKIN | SORT) == 0 { continue; }
+                if bits & (NAME | PART | FOLDER | SKIN | SORT | tag) == 0 { continue; }
                 let e = h.rows.entry(r).or_insert(false);
                 *e |= bits & NAME != 0;
             }

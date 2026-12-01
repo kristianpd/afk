@@ -2599,6 +2599,22 @@ fn a_theme_that_names_a_kind_is_answered_with_that_kind() {
     // a word that only names the kind is not looked for; a miss says the find that would answer it
     let (c, o) = b.afk(&["theme", "zeppelin sfx", "--no-sheet"]);
     assert_eq!((c, o.as_str()), (1, "# theme: zeppelin sfx: no pack of sound holds it; afk find \"zeppelin\" -k sound\n"));
+    // a sound's own keywords count for a theme of sounds
+    let mut scrape = fixture::tone(0.5, 0.3);
+    let info = b"INFOIKEY\x0e\0\0\0sport;hockey\0\0";
+    scrape.extend(b"LIST");
+    scrape.extend((info.len() as u32).to_le_bytes());
+    scrape.extend(info);
+    let riff = (scrape.len() as u32 - 8).to_le_bytes();
+    scrape[4..8].copy_from_slice(&riff);
+    b.put("lib/skate-pack/ice_scrape.wav", &scrape);
+    b.ok(&["index"]);
+    let o = b.ok(&["theme", "hockey sfx", "--no-sheet"]);
+    assert_eq!(ranked(&o), ["skate-pack"], "{o}");
+    assert_eq!(under(&o, "skate-pack")[0], "has: hockey 1 (ice_scrape)", "{o}");
+    // how it measured is not what it is: the tone is tonal, and that is no theme
+    assert!(b.ok(&["show", "ice_scrape"]).contains("tonal"));
+    assert_eq!(b.afk(&["theme", "tonal sfx", "--no-sheet"]).0, 1);
     // an animation is of a body: the look still answers it
     let o = b.ok(&["theme", "cellar animation", "--no-sheet"]);
     assert!(o.starts_with("# theme: cellar animation: 3 packs\n"), "{o}");

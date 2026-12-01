@@ -123,7 +123,9 @@ pub fn run_into(a: &Args, cx: &crate::ctx::Ctx, out: &mut String, got: &mut Opti
         if ti > 0 { out.push('\n'); }
         let (kind, ws) = kind_of(asked.clone(), theme_words(t));
         let counted: Vec<&str> = match &kind { Some(k) => KINDS.iter().copied().filter(|x| x == k).collect(), None => LOOK.to_vec() };
-        let ws: Vec<Word> = ws.into_iter().map(|w| { let held = ix.held_by(&w, &groups, plain); Word { w, held } }).collect();
+        // a sound's tags are its own keywords and how it sounds; a model's are mostly its look, which is not a theme
+        let tags = kind.as_deref() == Some("sound");
+        let ws: Vec<Word> = ws.into_iter().map(|w| { let held = ix.held_with(&w, &groups, plain, tags); Word { w, held } }).collect();
         // each pack's designs with each word, of every kind (the kinds not counted go on the also line)
         let mut by_pack: HashMap<usize, Vec<HashMap<u32, (u32, bool, u32)>>> = HashMap::new();
         for (i, w) in ws.iter().enumerate() {
